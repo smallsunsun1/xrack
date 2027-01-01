@@ -7,7 +7,7 @@ use xrack_painter::{
     Canvas, Color, CompositeOperation, ImageFlags, ImageId, Paint, Path, PixelFormat,
     renderer::{RenderTarget, WGPURenderer},
 };
-use xrack_runtime::{Brush, Value};
+use xrack_runtime::{Brush, PropertyRef};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Colorize<'a> {
@@ -18,16 +18,16 @@ pub(crate) enum Colorize<'a> {
 }
 
 impl<'a> Colorize<'a> {
-    pub(crate) fn from_value(value: Option<&'a Value>) -> Self {
+    pub(crate) fn from_value(value: Option<PropertyRef<'a>>) -> Self {
         match value {
-            Some(Value::Color(tint) | Value::Brush(Brush::Solid(tint))) if tint.0 & 0xff != 0 => {
-                Self::Solid(color(*tint))
-            }
-            Some(Value::Brush(brush @ (Brush::Linear { stops, .. } | Brush::Radial { stops })))
-                if stops.iter().any(|stop| stop.color.0 & 0xff != 0) =>
+            Some(PropertyRef::Color(tint) | PropertyRef::Brush(&Brush::Solid(tint)))
+                if tint.0 & 0xff != 0 =>
             {
-                Self::Gradient(brush)
+                Self::Solid(color(tint))
             }
+            Some(PropertyRef::Brush(
+                brush @ (Brush::Linear { stops, .. } | Brush::Radial { stops }),
+            )) if stops.iter().any(|stop| stop.color.0 & 0xff != 0) => Self::Gradient(brush),
             _ => Self::Original,
         }
     }

@@ -246,7 +246,7 @@ fn project_field(
         });
     }
     if !matches!(record.ty, Type::Record(_)) {
-        let Some((op, ty)) = record.ty.builtin_field(field) else {
+        let Some(decl) = record.ty.builtin_field(field) else {
             let owner = match record.ty {
                 Type::Date => "Date".into(),
                 Type::Time => "Time".into(),
@@ -257,7 +257,7 @@ fn project_field(
         };
         return Ok(ir::Expr {
             value: field.into(),
-            ..ir::Expr::operation(op, ty, vec![record], span)
+            ..ir::Expr::operation(decl.operation, decl.ty, vec![record], span)
         });
     }
     let Type::Record(name) = &record.ty else {
@@ -271,10 +271,7 @@ fn project_field(
         .fields
         .iter()
         .find(|definition| definition.name == field)
-        .ok_or_else(|| Diagnostic {
-            span,
-            message: format!("record `{name}` has no field `{field}`"),
-        })?;
+        .ok_or_else(|| Diagnostic::new(span, format!("record `{name}` has no field `{field}`")))?;
     scope.reference(span, s, s.split('.').count() - 1, definition.span, field);
     let ty = definition.ty.clone();
     Ok(ir::Expr {

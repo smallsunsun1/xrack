@@ -28,13 +28,53 @@ fn point(i: usize) -> Pos {
     )
 }
 
-type Footprints = BTreeMap<Observer, Vec<(usize, u8)>>;
+// A vision sample is a grid cell plus its brightness. Keep the index
+// narrow enough to stream overlapping footprints without padding each
+// byte of brightness out to two machine words.
+const _: () = assert!(SIZE <= u16::MAX as usize + 1);
+type VisibleCells = Vec<(u16, u8)>;
+type Footprints = BTreeMap<Observer, VisibleCells>;
+
+/// One bit covers a short horizontal run. Set bits may block visibility.
+/// Clear bits guarantee flat terrain with no tree cover.
+#[derive(Clone)]
+struct SightRows(Box<[u64]>);
+
+impl SightRows {
+    const STRIDE: usize = W.div_ceil(u64::BITS as usize);
+
+    fn build(heights: &[f64], canopy: &[bool]) -> Self {
+        let mut rows = vec![0; H];
+        for (i, (&height, &wooded)) in heights.iter().zip(canopy).enumerate() {
+            if height != 0. || wooded {
+                rows[i / W] |= 1 << ((i % W) / Self::STRIDE);
+            }
+        }
+        Self(rows.into_boxed_slice())
+    }
+
+    /// All cells crossed by a ray lie in its axis-aligned bounding box.
+    /// Intersect the open horizontal spans of every row in the box. If the
+    /// source block is occupied, the range is empty and every ray is tested.
+    fn open_span(&self, x: usize, y: usize, row: usize) -> std::ops::Range<usize> {
+        let blocked = self.0[y.min(row)..=y.max(row)]
+            .iter()
+            .fold(0, |all, r| all | r);
+        let column = x / Self::STRIDE;
+        let left = blocked & (u64::MAX >> (63 - column));
+        let right = blocked & (u64::MAX << column);
+        let first = (u64::BITS - left.leading_zeros()) as usize;
+        let end = right.trailing_zeros() as usize;
+        first * Self::STRIDE..end * Self::STRIDE
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Vision {
     heights: Vec<f64>,
     custom: Option<(crate::terrain::Ground, std::sync::OnceLock<Cartography>)>,
     canopy: Vec<bool>,
+    sight: SightRows,
     trees: Vec<usize>,
     // Cells lit by an observer are reused until it moves or a tree falls.
     footprints: Footprints,
@@ -93,11 +133,14 @@ fn image(data: Vec<u8>) -> Image {
 
 impl Default for Vision {
     fn default() -> Self {
+        let heights: Vec<_> = (0..SIZE).map(|i| elevation(point(i))).collect();
+        let canopy = vec![false; SIZE];
         Self {
             percent: 0,
             custom: None,
-            heights: (0..SIZE).map(|i| elevation(point(i))).collect(),
-            canopy: vec![false; SIZE],
+            sight: SightRows::build(&heights, &canopy),
+            heights,
+            canopy,
             trees: Vec::new(),
             footprints: BTreeMap::new(),
             light: Arc::new(vec![0; SIZE]),
@@ -116,6 +159,7 @@ impl Vision {
     pub fn use_ground(&mut self, ground: &crate::terrain::Ground) {
         self.heights = (0..SIZE).map(|i| ground.height(point(i))).collect();
         self.footprints.clear();
+        self.sight = SightRows::build(&self.heights, &self.canopy);
         self.custom = Some((ground.clone(), Default::default()));
     }
     fn cartography(&self) -> &Cartography {
@@ -172,19 +216,19 @@ impl Vision {
         self.clear(Self::index(from), Self::index(to), raised)
     }
 
-    fn footprint(&self, source: Observer) -> Vec<(usize, u8)> {
+    fn footprint(&self, source: Observer, cells: &mut VisibleCells) {
         let (x, y, r) = (source.cell % W, source.cell / W, source.radius);
-        let mut cells = Vec::new();
+        cells.clear();
         for v in y.saturating_sub(r)..=(y + r).min(H - 1) {
+            let open = self.sight.open_span(x, y, v);
             for u in x.saturating_sub(r)..=(x + r).min(W - 1) {
                 let i = u + v * W;
                 let d2 = x.abs_diff(u).pow(2) + y.abs_diff(v).pow(2);
-                if d2 < r * r && self.clear(source.cell, i, source.raised) {
-                    cells.push((i, (((r * r - d2) * 255) / (r * 11)).min(255) as u8));
+                if d2 < r * r && (open.contains(&u) || self.clear(source.cell, i, source.raised)) {
+                    cells.push((i as u16, (((r * r - d2) * 255) / (r * 11)).min(255) as u8));
                 }
             }
         }
-        cells
     }
 
     pub fn update(&mut self, bodies: &[Body], sites: &[Site], extra_sight: [usize; 3], night: f64) {
@@ -218,6 +262,7 @@ impl Vision {
                     }
                 }
             }
+            self.sight = SightRows::build(&self.heights, &self.canopy);
         }
         let units = bodies
             .iter()
@@ -285,10 +330,18 @@ impl Vision {
             }
             light
         };
+        // A departed observer's buffer is no longer needed after repair.
+        // Reuse it for a moving observer without retaining a separate pool.
+        for ((_, cells), old) in new
+            .iter_mut()
+            .zip(std::mem::take(&mut self.footprints).into_values())
+        {
+            *cells = old;
+        }
         // Workers see the same terrain and canopy. Reduce in input order on
         // the owner thread so visibility never depends on completion order.
-        let project = |(observer, cells): &mut (Observer, Vec<(usize, u8)>)| {
-            *cells = self.footprint(*observer);
+        let project = |(observer, cells): &mut (Observer, VisibleCells)| {
+            self.footprint(*observer, cells);
         };
         if new.len() >= 4 {
             xrack_ecs::ComputeBudget::current().for_each_adaptive(&mut new, project);
@@ -297,6 +350,7 @@ impl Vision {
         }
         for (observer, cells) in new {
             for &(i, v) in &cells {
+                let i = usize::from(i);
                 brightness[i] = brightness[i].max(v);
             }
             active.insert(observer, cells);
@@ -340,9 +394,10 @@ fn repair_light(light: &mut [u8], removed: &Footprints, retained: &Footprints) {
             }
             let begin = row * W + lo;
             let end = row * W + hi;
-            rest = &rest[rest.partition_point(|&(i, _)| i < begin)..];
-            let n = rest.partition_point(|&(i, _)| i < end);
+            rest = &rest[rest.partition_point(|&(i, _)| usize::from(i) < begin)..];
+            let n = rest.partition_point(|&(i, _)| usize::from(i) < end);
             for &(i, v) in &rest[..n] {
+                let i = usize::from(i);
                 light[i] = light[i].max(v);
             }
             rest = &rest[n..];
@@ -639,6 +694,57 @@ mod tests {
         scout.kind = Kind::Tower;
         vision.update(&[scout], &[], [0; 3], 1.);
         assert!(vision.sees(edge));
+    }
+
+    #[test]
+    fn flat_spans_match_rays_at_map_edges_and_after_occluder_changes() {
+        fn compare(v: &Vision) {
+            // Mark every block occupied to force the precise height test.
+            let mut reference = v.clone();
+            reference.sight.0.fill(u64::MAX);
+            let mut fast = Vec::new();
+            let mut exact = Vec::new();
+            for cell in [
+                0,
+                W - 1,
+                SIZE - 1,
+                Vision::index(Pos(-9., 0.)),
+                Vision::index(Pos(-24., -11.)),
+                Vision::index(Pos(1., 2.)),
+            ] {
+                for raised in [false, true] {
+                    let source = Observer {
+                        cell,
+                        radius: 38,
+                        raised,
+                    };
+                    v.footprint(source, &mut fast);
+                    reference.footprint(source, &mut exact);
+                    assert!(!fast.is_empty());
+                    assert!(fast == exact, "cell={cell}, raised={raised}");
+                    assert!(fast.iter().any(|&(i, _)| usize::from(i) == cell));
+                }
+            }
+        }
+
+        let game = Battle::seeded(7);
+        let mut scout = game.hero().unwrap();
+        scout.pos = Pos(-9., 0.);
+        let tree = Body {
+            pos: Pos(-6., 0.),
+            kind: Kind::Wood,
+            ..scout
+        };
+        let mut vision = Vision::default();
+        vision.update(&[scout], &[], [0; 3], 0.);
+        compare(&vision);
+        vision.update(&[scout, tree], &[], [0; 3], 0.);
+        compare(&vision);
+        let ground = crate::terrain::Ground(Some(Arc::new(crate::terrain::initial().unwrap())));
+        vision.use_ground(&ground);
+        compare(&vision);
+        vision.update(&[scout], &[], [0; 3], 0.);
+        compare(&vision);
     }
 
     #[test]

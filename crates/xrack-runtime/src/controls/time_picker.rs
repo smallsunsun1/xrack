@@ -149,15 +149,13 @@ impl TimePickerOptions {
             let wheel = if let Some((label, model, index)) = self.wheel(time, slot) {
                 let mut wheel = Node::new("Tumbler", None);
                 wheel.set_tumbler_source(Some(model));
-                wheel
-                    .properties
-                    .insert("accessible-name", label.to_owned().into());
-                wheel.properties.insert(Prop::CURRENT_INDEX, index.into());
+                wheel.write_input("accessible-name", label.to_owned());
+                wheel.write_input(Prop::CURRENT_INDEX, index);
                 wheel
             } else {
                 Node::hidden()
             };
-            picker.children.push(wheel);
+            picker.push_child(wheel);
         }
     }
 
@@ -290,7 +288,7 @@ impl TimePopupState {
         let mut picker = Node::new("TimePicker", None);
         let options = TimePickerOptions::from_node(dialog);
         options.populate(&mut picker, draft);
-        for wheel in &mut picker.children {
+        for wheel in picker.children_mut() {
             self.0.stamp(wheel);
         }
         append_picker_dialog(dialog, picker, options.allows(draft));
@@ -432,8 +430,8 @@ mod tests {
         let state = TimePopupState::default();
         let dialog = |maximum: Time| {
             let mut node = Node::new("TimePickerPopup", None);
-            node.properties.insert("open", true.into());
-            node.properties.insert("maximum-time", maximum.into());
+            node.write_input("open", true);
+            node.write_input("maximum-time", maximum);
             node
         };
         let mut disabled = dialog(earlier);

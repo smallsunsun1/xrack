@@ -2,15 +2,34 @@ use super::*;
 use xrack_syntax::item_schema::BindingPlan as Plan;
 use xrack_syntax::property::PropertyId as Prop;
 
-/// Known keys compile to constants. Other declarations resolve their
-/// canonical ID at the Node boundary, without an extra codegen registry.
+/// Specialized dispatch keys are constants. All other declarations
+/// resolve their process-local ID once per binding, on first use.
 pub(super) fn property_key(key: &str) -> TokenStream {
     if let Some(symbol) = Prop::parse(key).and_then(Prop::symbol) {
         let id = format_ident!("{}", symbol);
         quote!(::xrack_runtime::PropertyId::#id)
     } else {
-        quote!(#key)
+        quote!(::xrack_runtime::scene_key!(#key))
     }
+}
+
+/// Ordinary expression values must type check against their receiver's
+/// declaration in generated Rust. Resources, computed state and the placement
+/// of a component instance already have a prepared scene representation.
+fn scene_write(site: ElementSite<'_, '_>, key: &str, value: TokenStream) -> TokenStream {
+    use xrack_syntax::item_schema::fields;
+    let name = site.name;
+    if let Some(kind) = site.element.item_kind()
+        && let Some(id) = Prop::parse(key)
+        && let Some(decl) = kind.declaration().property_by_id(id)
+        && decl.typed_scene_input()
+    {
+        let module = format_ident!("{}", fields::module_name(kind));
+        let field = format_ident!("{}", fields::field_name(id));
+        return quote!(#name.bind_field(::xrack_runtime::fields::#module::#field,#value););
+    }
+    let id = property_key(key);
+    quote!(#name.write_input(#id,#value);)
 }
 
 mod bindings;
@@ -366,7 +385,7 @@ impl<'a> Generator<'a> {
                 let mut #name = ::xrack_runtime::Node::new(::xrack_runtime::ItemKind::#variant, #id);
             });
             if application_window {
-                out.extend(quote!(#name.application_window = true;));
+                out.extend(quote!(#name.set_application_window(true);));
             }
             let handler = element
                 .children_of(OperationKind::Handler)
@@ -401,10 +420,10 @@ impl<'a> Generator<'a> {
             }
             if kind == ItemKind::StackPage {
                 let route = element.attr("id")?;
-                out.extend(quote!(#name.set_property("__stack-route", #route.to_owned().into());));
+                out.extend(quote!(#name.write_input("__stack-route", #route.to_owned());));
             }
             if element.attribute("delegate").is_some() {
-                out.extend(quote!(#name.set_property("__item-delegate", ::xrack_runtime::Value::Bool(true));));
+                out.extend(quote!(#name.write_input("__item-delegate", true);));
             }
             OperationKind::Bind
         };

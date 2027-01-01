@@ -944,7 +944,7 @@ mod tests {
             dynamic.set("travel", Value::Float(distance))?;
             for scene in [native.render_shared(), dynamic.render_shared()] {
                 let view = scene.child_at(0).ok_or("missing viewport")?;
-                let Some(Value::SceneObjects(m)) = view.properties.get("model") else {
+                let Some(xrack::PropertyRef::SceneObjects(m)) = view.properties.get("model") else {
                     return Err("missing hierarchy".into());
                 };
                 if distance > 16384. {

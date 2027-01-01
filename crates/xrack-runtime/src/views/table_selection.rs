@@ -1,4 +1,5 @@
 use crate::PropertyId as Prop;
+pub use crate::data::TableSelectionMethod;
 use crate::table_clipboard::{MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_CELLS};
 use crate::{
     ChangeSignal, ControlAction, KeyModifiers, ListModel, Node, RowKey, TableColumnOrder,
@@ -109,37 +110,7 @@ impl TableSelectionAction {
     }
 }
 
-/// Selection commands with signed positions from XR dialect operands.
-#[derive(Clone, Copy, Debug)]
-#[doc(hidden)]
-pub enum TableSelectionMethod {
-    SelectAll,
-    ClearSelection,
-    SelectRow,
-    ToggleRow,
-    SelectColumn,
-    SelectCell,
-    MoveCell,
-    ToggleCell,
-    SelectRange,
-}
-
 impl TableSelectionMethod {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "select-all" => Self::SelectAll,
-            "clear-selection" => Self::ClearSelection,
-            "select-row" => Self::SelectRow,
-            "toggle-row" => Self::ToggleRow,
-            "select-column" => Self::SelectColumn,
-            "select-cell" => Self::SelectCell,
-            "set-current-cell" => Self::MoveCell,
-            "toggle-cell" => Self::ToggleCell,
-            "select-range" => Self::SelectRange,
-            _ => return None,
-        })
-    }
-
     pub fn action(self, args: &[i64]) -> Option<TableSelectionAction> {
         use TableSelectionAction as Action;
         let index = |value| usize::try_from(value).ok();

@@ -218,6 +218,8 @@ def rendering_targets():
         size = "small",
         srcs = [
             "rendering/damage/paint_nodes.rs",
+            "rendering/damage/parts.rs",
+            "rendering/damage/parts_backends.rs",
             "rendering/damage/window_damage_test.rs",
         ],
         crate_root = "rendering/damage/window_damage_test.rs",
@@ -252,7 +254,8 @@ def rendering_targets():
             "rendering/gpu/gpu_paint_mesh.rs",
             "rendering/gpu/gpu_test.rs",
             "rendering/gpu/gpu_text_scale.rs",
-        ],
+        ] + native.glob(["rendering/gpu/cases/*.rs"]),
+        crate_root = "rendering/gpu/gpu_test.rs",
         crate_features = select({
             "//crates/xrack-media:enabled_config": ["media_backend"],
             "//conditions:default": [],

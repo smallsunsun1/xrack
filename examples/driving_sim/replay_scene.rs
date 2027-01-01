@@ -44,7 +44,7 @@ pub fn viewport_mut<'a>(scene: &'a mut Node, id: &str) -> Option<&'a mut Node> {
         .children
         .iter()
         .position(|child| scene_viewport(child, id).is_some())?;
-    viewport_mut(&mut scene.children[index], id)
+    viewport_mut(&mut scene.children_mut()[index], id)
 }
 
 pub fn configure_common_lighting(view: &mut Node) {
@@ -61,13 +61,11 @@ pub fn configure_common_lighting(view: &mut Node) {
         "fog-near",
         "fog-far",
     ] {
-        view.properties.remove(name);
+        view.remove_input(name);
     }
-    view.properties.insert("shadows", Value::Bool(false));
-    view.properties
-        .insert("ambient-intensity", Value::Float(0.0));
-    view.properties
-        .insert("render-mode", Value::from("offscreen".to_owned()));
+    view.write_input("shadows", false);
+    view.write_input("ambient-intensity", 0.0);
+    view.write_input("render-mode", "offscreen".to_owned());
 }
 
 pub fn initialize_presentation_trace(
@@ -119,6 +117,8 @@ impl<C> MatchedCityReplay<C> {
 }
 
 impl<C: Component> Component for MatchedCityReplay<C> {
+    xrack_runtime::component_capabilities!(WindowController);
+
     fn render(&self) -> Node {
         self.render_shared().as_ref().clone()
     }
@@ -156,7 +156,8 @@ impl<C: Component> Component for MatchedCityReplay<C> {
     fn route_input(&mut self, scene: &Node, path: &[usize], input: InputRoute<'_>) -> bool {
         self.app.route_input(scene, path, input)
     }
-
+}
+impl<C: Component> ::xrack_runtime::capabilities::WindowController for MatchedCityReplay<C> {
     fn publish_window_status(&self, status: WindowStatus) {
         self.app.publish_window_status(status);
     }

@@ -457,10 +457,10 @@ fn isolate_primary_viewport(node: &mut Node) -> Option<()> {
         .children
         .iter()
         .position(|child| scene_viewport(child, "viewport").is_some())?;
-    let mut branch = node.children.remove(index);
+    let mut branch = node.remove_child(index)?;
     isolate_primary_viewport(&mut branch)?;
-    node.children.clear();
-    node.children.push(branch);
+    node.truncate_children(0);
+    node.push_child(branch);
     Some(())
 }
 
@@ -477,14 +477,12 @@ fn measure_scene(
         };
         viewport_mut(&mut scene, "viewport")
             .ok_or("missing viewport")?
-            .properties
-            .insert("scene-exposure", Value::Float(exposure));
+            .write_input("scene-exposure", exposure);
     }
     if let Some(cache) = args.cache {
         viewport_mut(&mut scene, "viewport")
             .ok_or("missing viewport")?
-            .properties
-            .insert("cache-rendering", Value::Bool(cache));
+            .write_input("cache-rendering", cache);
     }
     if matches!(args.profile, Profile::Cockpit) {
         if matches!(args.workload, Workload::CityReview) || args.matched_parking {
@@ -504,11 +502,10 @@ fn measure_scene(
     }
     let mut root = Node::new(ItemKind::Window, None);
     let view = scene_viewport(&scene, "viewport").ok_or("missing viewport")?;
-    root.children.push(matched_view(view.clone(), 0.0));
+    root.push_child(matched_view(view.clone(), 0.0));
     if matches!(args.workload, Workload::Parking) {
         let view = scene_viewport(&scene, "parking-top").ok_or("missing parking top view")?;
-        root.children
-            .push(matched_view(view.clone(), f64::from(PARK_VIEW_SIZE[0])));
+        root.push_child(matched_view(view.clone(), f64::from(PARK_VIEW_SIZE[0])));
     }
     Ok(root)
 }
@@ -521,11 +518,11 @@ fn matched_view(mut view: Node, x: f64) -> Node {
         PropertyId::CLIP,
         PropertyId::BACKGROUND,
     ] {
-        view.properties.remove(name);
+        view.remove_input(name);
     }
     configure_common_lighting(&mut view);
     if x > 0.0 {
-        view.properties.insert(PropertyId::X, Length(x).into());
+        view.write_input(PropertyId::X, Length(x));
     }
     view
 }
@@ -569,7 +566,7 @@ fn trace(
 ) -> Result<Json, Box<dyn std::error::Error>> {
     let workload = args.workload;
     let view = scene_viewport(scene, "viewport").ok_or("missing viewport")?;
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         return Err("missing prepared scene".into());
     };
     let split = matches!(workload, Workload::Parking);
@@ -584,7 +581,7 @@ fn trace(
         },
     )?;
     let mut lights = Vec::new();
-    if let Some(Value::SceneLights(source)) = view.properties.get("lights") {
+    if let Some(xrack_runtime::PropertyRef::SceneLights(source)) = view.properties.get("lights") {
         for light in source.resolve(Some(model)).iter() {
             if let xrack_runtime::scene3d::SceneLightSource::Directional { toward_light } =
                 light.source

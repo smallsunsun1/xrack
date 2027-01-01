@@ -1,28 +1,31 @@
-use super::{ArrangeContext, Item, ItemAction, ItemEvent, ItemPaint, ItemRef, MeasureContext};
+use super::{ArrangeContext, ItemAction, ItemEvent, ItemPaint, ItemRef, MeasureContext, TypedItem};
 use crate::{DialGeometry, NavigationKey, Rect, Size, SliderGeometry, grid::Placement};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node, Orientation, RangeAction, SliderInterval, SliderRange};
 
 pub(super) use xrack_runtime::items::Slider;
 
-impl Item for Slider {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
-        use super::visual::Content;
-        if self.interval {
-            let preview = cx
-                .enabled
-                .then(|| cx.input.interval_preview(cx.node, cx.path))
-                .flatten();
-            return cx.content(Content::Interval { preview });
-        }
-        let active = cx.input.pressed.as_ref().is_some_and(|t| t.path == cx.path)
-            || cx.input.is_scene_control_pressed(cx.path);
-        let preview = if cx.enabled && !cx.node.boolean("live", true) {
-            cx.input.slider_preview(cx.path)
-        } else {
-            None
-        };
-        cx.focus_ring(Content::Slider { active, preview })
+impl TypedItem for Slider {
+    type Properties = xrack_runtime::SliderProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.with_properties(self, |cx, props| {
+            use super::visual::Content;
+            if self.interval {
+                let preview = cx
+                    .enabled
+                    .then(|| cx.input.interval_preview(cx.node, cx.path))
+                    .flatten();
+                return cx.content(Content::Interval { preview });
+            }
+            let active = cx.input.pressed.as_ref().is_some_and(|t| t.path == cx.path)
+                || cx.input.is_scene_control_pressed(cx.path);
+            let preview = if cx.enabled && !props.live {
+                cx.input.slider_preview(cx.path)
+            } else {
+                None
+            };
+            cx.focus_ring(Content::Slider { active, preview })
+        })
     }
 
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
@@ -54,31 +57,33 @@ impl Item for Slider {
     }
 
     fn arrange(&self, cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
-        if self.interval {
-            return Some(arrange_interval(cx));
-        }
-        cx.node.control_part(ItemKind::SliderHandle)?;
-        let geometry = SliderGeometry::with_layout_direction(cx.bounds, cx.node, cx.direction);
-        let range = SliderRange::from_node(cx.node);
-        let preview = cx
-            .input
-            .filter(|_| !cx.node.boolean("live", true))
-            .and_then(|input| input.slider_preview(cx.path));
-        let fraction =
-            preview.map_or_else(|| range.fraction(), |value| range.preview_fraction(value));
-        Some(
-            cx.node
-                .children
-                .iter()
-                .map(|child| {
-                    Placement::plain(if child.kind == ItemKind::SliderHandle {
-                        geometry.thumb_bounds(0, fraction)
-                    } else {
-                        cx.layout.absolute_child(child, cx.bounds)
+        cx.with_properties(self, |cx, props| {
+            if self.interval {
+                return Some(arrange_interval(cx));
+            }
+            cx.node.control_part(ItemKind::SliderHandle)?;
+            let geometry = SliderGeometry::with_layout_direction(cx.bounds, cx.node, cx.direction);
+            let range = SliderRange::from_node(cx.node);
+            let preview = cx
+                .input
+                .filter(|_| !props.live)
+                .and_then(|input| input.slider_preview(cx.path));
+            let fraction =
+                preview.map_or_else(|| range.fraction(), |value| range.preview_fraction(value));
+            Some(
+                cx.node
+                    .children
+                    .iter()
+                    .map(|child| {
+                        Placement::plain(if child.kind == ItemKind::SliderHandle {
+                            geometry.thumb_bounds(0, fraction)
+                        } else {
+                            cx.layout.absolute_child(child, cx.bounds)
+                        })
                     })
-                })
-                .collect(),
-        )
+                    .collect(),
+            )
+        })
     }
 
     fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
@@ -101,8 +106,9 @@ impl Item for Slider {
 
 pub(super) struct Dial;
 
-impl Item for Dial {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Dial {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(Content::Dial {
             active: cx.input.is_focused(cx.path) || cx.input.is_pressed(cx.path),
@@ -143,8 +149,9 @@ impl Item for Dial {
 
 pub(super) struct ColorPlane;
 
-impl Item for ColorPlane {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for ColorPlane {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.focus_ring(Content::ColorPlane)
     }
@@ -165,8 +172,14 @@ impl Item for ColorPlane {
         let ItemEvent::Navigate(key) = event else {
             return None;
         };
-        let saturation = item.node.number("saturation").unwrap_or_default();
-        let brightness = item.node.number("brightness").unwrap_or_default();
+        let saturation = item
+            .node
+            .number(xrack_runtime::PropertyId::SATURATION)
+            .unwrap_or_default();
+        let brightness = item
+            .node
+            .number(xrack_runtime::PropertyId::BRIGHTNESS)
+            .unwrap_or_default();
         let step = 0.01;
         let (x, y) = match key {
             NavigationKey::Left => (saturation - step, brightness),

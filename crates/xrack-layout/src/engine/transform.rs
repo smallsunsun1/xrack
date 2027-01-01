@@ -3,7 +3,7 @@ use nalgebra::{Matrix2, Vector2};
 use std::marker::PhantomData;
 use xrack_runtime::ItemKind;
 use xrack_runtime::PropertyId as Prop;
-use xrack_runtime::{Length, Node, Point2D, Value, is_window_overlay};
+use xrack_runtime::{Length, Node, Point2D, is_window_overlay};
 
 /// The logical coordinates in which a node's layout geometry was calculated.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -211,7 +211,7 @@ impl Transform2D<LayoutSpace, LayoutSpace> {
             return Self::IDENTITY;
         }
         let explicit = match node.properties.get(Prop::TRANSFORM) {
-            Some(Value::Transform2D(value)) => {
+            Some(xrack_runtime::PropertyRef::Transform2D(value)) => {
                 let top_left =
                     Point2D::new(Length(f64::from(bounds.x)), Length(f64::from(bounds.y)));
                 Self::from_coefficients(value.around(top_left).coefficients().map(|x| x as f32))

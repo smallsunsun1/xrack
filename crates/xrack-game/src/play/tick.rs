@@ -30,16 +30,28 @@ pub trait SceneHost {
 }
 
 pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
-    let (next, slides) = prepare_scene(host)?;
-    host.simulate()?;
-    finish_scene(host, next, slides)
+    let committed = host.access().app.time();
+    host.access().app.validate_tick()?;
+    let mut finished = false;
+    let result = (|| {
+        let (next, slides) = prepare_scene(host)?;
+        crate::session::after_simulation(host.simulate(), || {
+            finish_scene(host, next, slides)?;
+            finished = true;
+            Ok(())
+        })
+    })();
+    if !finished {
+        host.access().app.fail_tick(committed);
+    }
+    result
 }
 
 pub fn prepare_scene(
     host: &mut impl SceneHost,
 ) -> Result<(FixedTime, Vec<crate::navigation::SlideCollision>), GameError> {
     let app = host.access().app;
-    app.schedule.validate()?;
+    app.ensure_committed()?;
     let next = app.time().next_tick()?;
     crate::physics::assign_spaces(&mut app.world)?;
     host.inputs()?;

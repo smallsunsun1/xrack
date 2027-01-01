@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 use workbench_ui::AgentWorkbench;
-use xrack_runtime::{Component, LocaleContext};
+use xrack_runtime::{ComponentExt, LocaleContext};
 
 const COMPOSER_FILE: &str = "composer.txt";
 const LANGUAGE_FILE: &str = "language.txt";

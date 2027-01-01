@@ -57,24 +57,34 @@ def exercise(process: subprocess.Popen[bytes], project: Path, source: Path) -> N
 
     session = wait_for(descriptor, "Play descriptor")
 
-    def snapshot() -> dict[str, Any]:
-        state = request(session["socket"])
-        assert "error" not in state, state.get("error")
+    def ready() -> dict[str, Any] | None:
+        if process.poll() is not None:
+            raise AssertionError(
+                f"Play stopped during inspection ({process.returncode})"
+            )
+        # A frame can occupy the UI thread longer than the read-only
+        # inspection channel's deadline, even after the first tree is ready.
+        try:
+            state = request(session["socket"])
+        except (ConnectionError, FileNotFoundError, TimeoutError):
+            return None
+        if "treeError" in state:
+            raise AssertionError(state["treeError"])
+        if "error" in state or not state.get("tree") or "trace" not in state:
+            return None
         return state
 
-    def ready() -> dict[str, Any] | None:
-        try:
-            state = snapshot()
-            return state if state.get("tree") and "trace" in state else None
-        except (OSError, AssertionError):
-            return None
+    def snapshot() -> dict[str, Any]:
+        return wait_for(ready, "native frame and inspection tree")
 
-    initial = wait_for(ready, "native frame and inspection tree")
+    initial = snapshot()
     original_width = viewport_width(initial)
     assert original_width > 400, original_width
 
     def click(id: str) -> dict[str, Any]:
         generation = snapshot()["trace"]["generation"]
+        # An input can already have taken effect by the time a reply is
+        # lost. Never issue the same click twice.
         reply = request(
             session["querySocket"],
             {"generation": generation, "input": {"type": "click", "id": id}},
@@ -107,7 +117,9 @@ def exercise(process: subprocess.Popen[bytes], project: Path, source: Path) -> N
         )
 
         def reloaded() -> dict[str, Any] | None:
-            state = snapshot()
+            state = ready()
+            if state is None:
+                return None
             values = property_values(state)
             if (
                 values.get("light-yaw") == "-58"

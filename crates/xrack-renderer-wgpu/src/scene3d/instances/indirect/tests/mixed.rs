@@ -48,19 +48,25 @@ fn measure_joint_view_against_static_schedule() -> Result<()> {
         (1280, 720)
     };
     let mut root = super::screen::lit_scene(width, height, true)?;
-    root.children[0].set_properties([
+    root.children_mut()[0].write_inputs([
         ("lights", super::compiler::scene_lights()),
-        ("shadow-map-size", Value::Int(512)),
-        ("ao-softness", Value::Float(10.)),
-        ("ssgi-scale", Value::Float(0.5)),
-        ("ssgi-occlusion", Value::Float(0.)),
-        ("bloom", Value::Bool(true)),
-        ("lens-flare", Value::Bool(true)),
-        ("bloom-levels", Value::Int(5)),
-        ("lens-flare-blur-levels", Value::Int(3)),
-        ("bloom-threshold", Value::Float(0.2)),
-        ("lens-flare-threshold", Value::Float(0.48)),
-        ("multisampling", Value::Bool(false)),
+        ("shadow-map-size", xrack_runtime::PropertyValue::Int(512)),
+        ("ao-softness", xrack_runtime::PropertyValue::Float(10.)),
+        ("ssgi-scale", xrack_runtime::PropertyValue::Float(0.5)),
+        ("ssgi-occlusion", xrack_runtime::PropertyValue::Float(0.)),
+        ("bloom", xrack_runtime::PropertyValue::Bool(true)),
+        ("lens-flare", xrack_runtime::PropertyValue::Bool(true)),
+        ("bloom-levels", xrack_runtime::PropertyValue::Int(5)),
+        (
+            "lens-flare-blur-levels",
+            xrack_runtime::PropertyValue::Int(3),
+        ),
+        ("bloom-threshold", xrack_runtime::PropertyValue::Float(0.2)),
+        (
+            "lens-flare-threshold",
+            xrack_runtime::PropertyValue::Float(0.48),
+        ),
+        ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
     ]);
     let target = e[0].device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Joint view"),
@@ -213,9 +219,9 @@ fn measure_joint_view_against_static_schedule() -> Result<()> {
     let mut history = crate::rdg::FrameHistory::new(6);
     for k in 0..6 {
         camera(&mut root, k as f64 * 1.1 - 3., true);
-        root.children[0].set_property(
+        root.children_mut()[0].write_input(
             "shadow-map-size",
-            Value::Int(if k % 2 == 0 { 256 } else { 512 }),
+            xrack_runtime::PropertyValue::Int(if k % 2 == 0 { 256 } else { 512 }),
         );
         let mut before = None;
         for (i, r) in e.iter_mut().enumerate() {

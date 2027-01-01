@@ -1,6 +1,6 @@
 use app_ui::App;
 use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::mpsc, time::Duration};
-use xrack_runtime::{Color, ColorScheme, Component, EventLoopError, EventLoopRegistration};
+use xrack_runtime::{Color, ColorScheme, ComponentExt, EventLoopError, EventLoopRegistration};
 use xrack_testing::{Size, UiDriver};
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;

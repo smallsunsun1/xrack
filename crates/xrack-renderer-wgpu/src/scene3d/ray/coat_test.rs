@@ -238,29 +238,32 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
     );
     let mut root = Node::new("Window", None);
     let mut view = Node::new("SceneView3D", None);
-    for (k, v) in [
-        ("width", Value::Length(Length(192.))),
-        ("height", Value::Length(Length(128.))),
-        ("ray-tracing", Value::Bool(true)),
-        ("model", Value::SceneObjects(model)),
-        ("light-yaw", Value::Float(yaw)),
-        ("light-elevation", Value::Float(15.)),
-        ("ambient-intensity", Value::Float(0.08)),
-        ("scene-background", Value::Color(Color(0x000000ff))),
-    ] {
-        view.properties.insert(k, v);
-    }
+    view.write_inputs([
+        ("width", xrack_runtime::PropertyValue::Length(Length(192.))),
+        ("height", xrack_runtime::PropertyValue::Length(Length(128.))),
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(true)),
+        ("model", xrack_runtime::PropertyValue::SceneObjects(model)),
+        ("light-yaw", xrack_runtime::PropertyValue::Float(yaw)),
+        ("light-elevation", xrack_runtime::PropertyValue::Float(15.)),
+        (
+            "ambient-intensity",
+            xrack_runtime::PropertyValue::Float(0.08),
+        ),
+        (
+            "scene-background",
+            xrack_runtime::PropertyValue::Color(Color(0x000000ff)),
+        ),
+    ]);
     if flat {
-        view.properties
-            .insert("ambient-intensity", Value::Float(0.));
-        view.properties.insert("light-elevation", Value::Float(0.));
+        view.write_input("ambient-intensity", 0.);
+        view.write_input("light-elevation", 0.);
     }
     if mirror || flat {
-        view.properties.insert("camera-yaw", Value::Float(0.));
-        view.properties.insert("camera-pitch", Value::Float(0.));
-        view.properties.insert("camera-distance", Value::Float(6.));
+        view.write_input("camera-yaw", 0.);
+        view.write_input("camera-pitch", 0.);
+        view.write_input("camera-distance", 6.);
     }
-    root.children.push(view);
+    root.push_child(view);
     root
 }
 
@@ -558,22 +561,29 @@ fn sampled_ribbons(samples: i64) -> Node {
 fn front_view(objects: Vec<RecordValue>, samples: i64) -> Node {
     let model = record_objects(&RecordList::new("Object", objects), |_| None, |_| None);
     let mut view = Node::new("SceneView3D", None);
-    for (k, v) in [
-        ("width", Value::Length(Length(192.))),
-        ("height", Value::Length(Length(128.))),
-        ("model", Value::SceneObjects(model)),
-        ("ray-tracing", Value::Bool(true)),
-        ("multisample-count", Value::Int(samples)),
-        ("camera-yaw", Value::Float(0.)),
-        ("camera-pitch", Value::Float(0.)),
-        ("camera-distance", Value::Float(6.)),
-        ("camera-orthographic-height", Value::Float(4.)),
-        ("scene-background", Value::Color(Color(0x101010ff))),
-    ] {
-        view.properties.insert(k, v);
-    }
+    view.write_inputs([
+        ("width", xrack_runtime::PropertyValue::Length(Length(192.))),
+        ("height", xrack_runtime::PropertyValue::Length(Length(128.))),
+        ("model", xrack_runtime::PropertyValue::SceneObjects(model)),
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(true)),
+        (
+            "multisample-count",
+            xrack_runtime::PropertyValue::Int(samples),
+        ),
+        ("camera-yaw", xrack_runtime::PropertyValue::Float(0.)),
+        ("camera-pitch", xrack_runtime::PropertyValue::Float(0.)),
+        ("camera-distance", xrack_runtime::PropertyValue::Float(6.)),
+        (
+            "camera-orthographic-height",
+            xrack_runtime::PropertyValue::Float(4.),
+        ),
+        (
+            "scene-background",
+            xrack_runtime::PropertyValue::Color(Color(0x101010ff)),
+        ),
+    ]);
     let mut root = Node::new("Window", None);
-    root.children.push(view);
+    root.push_child(view);
     root
 }
 
@@ -688,12 +698,8 @@ fn glass_slabs(width: f64, core: f64, tint: u32) -> Node {
         objects.push(slab("core", 0., core, 1.33, 0xffffffff, false));
     }
     let mut root = front_view(objects, 1);
-    root.children[0]
-        .properties
-        .insert("light-intensity", Value::Float(0.));
-    root.children[0]
-        .properties
-        .insert("ambient-intensity", Value::Float(0.));
+    root.children_mut()[0].write_input("light-intensity", 0.);
+    root.children_mut()[0].write_input("ambient-intensity", 0.);
     root
 }
 

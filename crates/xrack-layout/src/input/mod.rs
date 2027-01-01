@@ -109,11 +109,11 @@ use xrack_runtime::{
     RowSelection, ScrollAction, ScrollAlignment, ScrollBarRange, ScrollRequest, ScrollSnapMode,
     SelectionTarget, SliderInterval, SliderRange, SpinAction, SpinDecimal, StandardButtonKind,
     SwipePreviewHandle, SwipeSide, TableEditPosition, TableSelectionAction, TextCommand,
-    TextCommandAvailability, TreeAction, Tumbler, Value, ViewportHandle, ViewportMotion,
-    combo_editable, combo_index, decimal_separator, delay_millis, dialog_button_action,
-    editable_table_cell, group_index, group_item, is_multiline_text_input, is_spin_box,
-    is_text_input, is_toggle, is_window_overlay, radio_value, resizable_table_column,
-    search_suggestion, spin_editable, spin_text, spin_text_is_valid, text_input_value,
+    TextCommandAvailability, TreeAction, Tumbler, ViewportHandle, ViewportMotion, combo_editable,
+    combo_index, decimal_separator, delay_millis, dialog_button_action, editable_table_cell,
+    group_index, group_item, is_multiline_text_input, is_spin_box, is_text_input, is_toggle,
+    is_window_overlay, radio_value, resizable_table_column, search_suggestion, spin_editable,
+    spin_text, spin_text_is_valid, text_input_value,
 };
 
 pub(crate) use xrack_runtime::ElementId;
@@ -1539,7 +1539,7 @@ fn tab_close_identity(scene: &Node, path: &[usize]) -> Option<(xrack_runtime::Ta
 }
 
 fn tree_indicator_hit(node: &Node, item: &LayoutNode, point: Point) -> bool {
-    node.boolean("tree-has-children", false)
+    node.boolean(xrack_runtime::PropertyId::TREE_HAS_CHILDREN, false)
         && item.contains_clip_point(point)
         && TreeRowGeometry::for_layout(node, item)
             .zip(item.map_from_window(point))

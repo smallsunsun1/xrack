@@ -23,8 +23,8 @@ use xrack_mlir::{Module, OperationRef};
 use xrack_runtime::{
     Image, ImageAsset,
     scene3d::{
-        InstanceTable3D, MeshImportOptions, ParticlePointCloud, TextureAsset3D,
-        environment_resource_key, mesh_resource_key, texture_resource_key,
+        MeshImportOptions, ParticlePointCloud, TextureAsset3D, environment_resource_key,
+        mesh_resource_key, texture_resource_key,
     },
 };
 
@@ -119,7 +119,7 @@ fn resolve(
     let mut imports = ImportSession::new(cache);
     let mut lut_images = Vec::new();
     let mut effect_kinds = BTreeMap::new();
-    let mut table_files = BTreeMap::<PathBuf, InstanceTable3D>::new();
+    let mut table_files = BTreeMap::<PathBuf, _>::new();
     let mut point_files = BTreeMap::<PathBuf, ParticlePointCloud>::new();
     let mut texture_files = BTreeMap::<(PathBuf, TextureMipmaps), TextureAsset3D>::new();
     let mut cube_files = BTreeMap::<([PathBuf; 6], TextureMipmaps), TextureAsset3D>::new();
@@ -197,20 +197,7 @@ fn resolve(
                         declared.as_ref(),
                         "3D instance table",
                     )?;
-                    let table = match table_files.entry(path.clone()) {
-                        std::collections::btree_map::Entry::Occupied(table) => table.get().clone(),
-                        std::collections::btree_map::Entry::Vacant(table) => {
-                            let binary = match path.extension().and_then(|name| name.to_str()) {
-                                Some(ext) if ext.eq_ignore_ascii_case("bin") => true,
-                                Some(ext) if ext.eq_ignore_ascii_case("xml") => false,
-                                _ => return Err("expected an XML or QtIR .bin table".into()),
-                            };
-                            let bytes = read_asset(&path, "3D instance table")?;
-                            table
-                                .insert(crate::instance_table::decode(&bytes, binary)?)
-                                .clone()
-                        }
-                    };
+                    let table = crate::instance_table::load(&path, &mut table_files)?;
                     Ok::<_, String>((path, table))
                 };
                 let (path, table) = resolve().map_err(|error| {

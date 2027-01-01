@@ -86,7 +86,7 @@ impl<'a> Source<'a> {
             })
             .map(gpu_blend_constant);
         let model = match node.properties.get("model") {
-            Some(Value::SceneObjects(model)) => Some(model),
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => Some(model),
             _ => None,
         };
         Self {

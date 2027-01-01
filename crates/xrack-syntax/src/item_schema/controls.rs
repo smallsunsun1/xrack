@@ -189,7 +189,7 @@ builtin_item!(
         "current-index": Int => TwoWay,
         "dot-size": Length => Binding,
         "enabled": Bool => Binding,
-        "interactive": Bool => Binding,
+        "interactive": Bool => Binding default Bool(false),
         "orientation": Orientation => Binding,
         "spacing": Length => Binding,
     }

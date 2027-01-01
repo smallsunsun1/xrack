@@ -1,6 +1,6 @@
 use ironwood_ui::Ironwood;
 use xrack_interpreter::Program;
-use xrack_runtime::{Component, KeyEvent, Value};
+use xrack_runtime::{Component, ComponentExt, KeyEvent, Value};
 use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
 
 fn gesture<C: Component>(
@@ -1065,7 +1065,7 @@ fn spell_mesh_tracks_pose_and_retirement_in_both_hosts() -> Result<(), Box<dyn s
     assert!(model.is_loaded());
     let mut native = Ironwood::new();
     fn find(node: &Node) -> Option<&Node> {
-        if matches!(node.properties.get("mesh-asset"),Some(Value::MeshAsset3D(m)) if m.is_loaded())
+        if matches!(node.properties.get("mesh-asset"),Some(xrack_runtime::PropertyRef::MeshAsset3D(m)) if m.is_loaded())
         {
             return Some(node);
         }
@@ -1087,8 +1087,8 @@ fn spell_mesh_tracks_pose_and_retirement_in_both_hosts() -> Result<(), Box<dyn s
         let b = find(&b).unwrap();
         let clock = a.properties.get("instance-data").unwrap();
         assert_eq!(Some(clock), b.properties.get("instance-data"));
-        assert_ne!(previous.as_ref(), Some(clock));
-        previous = Some(clock.clone());
+        assert_ne!(previous, Some(clock.to_input()));
+        previous = Some(clock.to_input());
     }
     native.set_river_mesh(Default::default());
     live.set("river-mesh", Value::MeshAsset3D(Default::default()))?;
@@ -1153,7 +1153,7 @@ fn spell_mesh_tracks_pose_and_retirement_in_both_hosts() -> Result<(), Box<dyn s
         }
         assert_eq!(
             first.properties.get("mesh-asset"),
-            Some(&Value::MeshAsset3D(model.clone()))
+            Some(xrack_runtime::PropertyRef::MeshAsset3D(model))
         );
         assert_eq!(first.opacity(), alpha as f32);
         assert_eq!(first.opacity(), second.opacity());
@@ -1274,10 +1274,10 @@ fn projectile_motion_and_impact_match_in_both_hosts() -> Result<(), Box<dyn std:
             assert_eq!(node.children[4].is_visible(), landed);
         }
         if let Some((previous, origin)) = prior {
-            assert_ne!(transform, &previous);
+            assert_ne!(transform.to_input(), previous);
             assert_ne!(left.length("x"), origin);
         }
-        prior = Some((transform.clone(), left.length("x")));
+        prior = Some((transform.to_input(), left.length("x")));
     }
     Ok(())
 }

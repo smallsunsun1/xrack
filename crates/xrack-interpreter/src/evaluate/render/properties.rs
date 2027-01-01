@@ -11,14 +11,14 @@ impl Instance {
             let value = self
                 .read_row_field(field)?
                 .ok_or_else(|| evaluation("row field no longer exists"))?;
-            node.set_property(name, scene_value(value));
+            apply_input(node, name, value)?;
             if !element.delegate {
                 let flag = if name == "text" {
                     "editable"
                 } else {
                     "table-editor"
                 };
-                node.set_property(flag, true.into());
+                node.write_input(flag, true);
             }
         }
         for control in &element.controls {
@@ -33,14 +33,12 @@ impl Instance {
                     };
                     node.set_editable_styled_text(value);
                 } else {
-                    node.set_property(name, scene_value(value));
+                    apply_input(node, name, value)?;
                 }
             }
         }
         if matches!(element.visual, Visual::Builtin(ItemKind::StandardButton)) {
-            node.properties
-                .entry("kind")
-                .or_insert(xrack_runtime::StandardButtonKind::Ok.into());
+            node.write_default_input("kind", || xrack_runtime::StandardButtonKind::Ok);
         }
         if let Some(combo) = &element.record_combo {
             self.render_combo(element, combo, node)?;
@@ -70,16 +68,15 @@ impl Instance {
         Ok(())
     }
 
-    pub(super) fn apply_state_properties(
-        &self,
-        element: &Element,
-        node: &mut Node,
-        is_instance: bool,
-    ) -> Result<()> {
+    pub(super) fn apply_state_properties(&self, element: &Element, node: &mut Node) -> Result<()> {
         for (&name, cases) in &element.state_bindings {
             let selected = self.rendered_state(cases[0].selector)?;
-            let value = match node.action_state_override(name) {
-                Some(value) => Some(value),
+            let value = match Prop::parse(name) {
+                Some(Prop::ENABLED) => node.action_enabled_override(),
+                _ => None,
+            };
+            let value = match value {
+                Some(value) => Some(Value::Bool(value)),
                 None if self.caches_action_flag(element, name, cases) => {
                     self.cached_action_flag(element, name, cases)?
                 }
@@ -89,11 +86,7 @@ impl Instance {
                 },
             };
             if let Some(value) = value {
-                if is_instance {
-                    node.set_instance_layout_property(name, scene_value(value));
-                } else {
-                    node.set_property(name, scene_value(value));
-                }
+                apply_input(node, name, value)?;
             }
         }
         for (&name, specs) in &element.state_timings {
@@ -199,8 +192,17 @@ impl Instance {
             );
         }
         if element.delegate {
-            node.set_property("__item-delegate", Value::Bool(true));
+            node.write_input("__item-delegate", true);
         }
         Ok(())
     }
+}
+
+fn apply_input(node: &mut Node, name: &'static str, value: Value) -> Result<()> {
+    let id =
+        Prop::parse(name).ok_or_else(|| evaluation(format!("unknown scene property {name}")))?;
+    xrack_runtime::InputField::resolve(node.kind, id)
+        .write(node, value)
+        .map_err(|err| evaluation(err.to_string()))?;
+    Ok(())
 }

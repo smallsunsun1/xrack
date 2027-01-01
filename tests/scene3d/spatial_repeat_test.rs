@@ -13,7 +13,7 @@ const VIEWPORT: [f64; 2] = [360.0, 260.0];
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn model(view: &xrack_runtime::Node) -> &SceneModel {
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         panic!("the viewport should have a prepared scene model");
     };
     model

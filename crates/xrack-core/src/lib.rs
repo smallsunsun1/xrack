@@ -6,6 +6,13 @@ pub mod sampling;
 pub mod scene_effect;
 pub mod shader_uniforms;
 
+/// RGBA8 payload limits shared by MLIR validation and runtime constructors.
+pub mod texture_limits {
+    pub const IMAGE_PIXELS: u32 = i32::MAX as u32 / 4;
+    pub const VOLUME_SIDE: u32 = 256;
+    pub const VOLUME_BYTES: usize = 16 * 1024 * 1024;
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Length(pub f64);
 

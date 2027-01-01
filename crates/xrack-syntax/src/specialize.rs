@@ -23,10 +23,7 @@ struct Specializer {
 }
 
 fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        span,
-        message: message.into(),
-    }
+    Diagnostic::new(span, message.into())
 }
 
 // These spellings come from typeArguments and typeParameters, so the grammar

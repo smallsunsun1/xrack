@@ -2,7 +2,7 @@ use duo_relay_ui::DuoRelay;
 use gamepad_router_probe_ui::GamepadRouterProbe;
 use split_screen_probe_ui::SplitScreenProbe;
 use xrack_interpreter::{Instance, Program};
-use xrack_runtime::{Component, GamepadEvent, Value, Vector3D};
+use xrack_runtime::{ComponentExt, GamepadEvent, Value, Vector3D};
 use xrack_testing::{Size, UiDriver};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

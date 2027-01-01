@@ -43,10 +43,7 @@ pub(super) fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Resul
                 .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite())
-                .ok_or_else(|| Diagnostic {
-                    span,
-                    message: "gradient angle must be finite".into(),
-                })?;
+                .ok_or_else(|| Diagnostic::new(span, "gradient angle must be finite".into()))?;
             let mut args = vec![ir::Expr::literal(Type::Float, degrees.to_string(), span)];
             args.extend(gradient_stops(stops, scope, owner, span)?);
             ir::Expr::operation("linear_gradient", Type::Brush, args, span)

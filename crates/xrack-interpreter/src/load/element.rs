@@ -346,7 +346,7 @@ impl<'m> Loader<'m> {
         if table.is_some()
             && (bindings
                 .iter()
-                .any(|binding| binding.id == Prop::EDIT_ON_TAB)
+                .any(|binding| binding.input.id() == Prop::EDIT_ON_TAB)
                 || state_bindings.contains_key("edit-on-tab"))
         {
             self.viewport_targets.insert(key.into());
@@ -390,7 +390,7 @@ impl<'m> Loader<'m> {
             && controls.is_empty()
             && bindings.iter().all(|binding| {
                 matches!(
-                    binding.id,
+                    binding.input.id(),
                     Prop::X
                         | Prop::Y
                         | Prop::WIDTH
@@ -404,6 +404,7 @@ impl<'m> Loader<'m> {
         let literal_properties =
             if state_bindings.is_empty() && controls.is_empty() && !static_subtree {
                 prepare_literal_properties(&visual, &mut bindings)
+                    .map_err(|error| invalid(op, &error.to_string()))?
             } else {
                 None
             };
@@ -921,7 +922,7 @@ impl<'m> Loader<'m> {
                     }
                     bindings.push(Binding {
                         plan: xrack_syntax::item_schema::BindingPlan::resolve(op.item_kind(), id),
-                        id,
+                        input: xrack_runtime::InputField::for_binding(op.item_kind(), id),
                         expression,
                         prepared_literal: false,
                         vector_path,

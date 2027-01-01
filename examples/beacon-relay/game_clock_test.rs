@@ -83,14 +83,15 @@ fn verify_board_and_scene(
     let rover = named(&scene, "rover").ok_or("missing rover on the game board")?;
     assert_eq!(
         rover.properties.get("x"),
-        Some(&Value::Length(Length(27.0 + 36.0 * x)))
+        Some(xrack_runtime::PropertyRef::Length(Length(27.0 + 36.0 * x)))
     );
     assert_eq!(
         rover.properties.get("y"),
-        Some(&Value::Length(Length(9.0 + 36.0 * y)))
+        Some(xrack_runtime::PropertyRef::Length(Length(9.0 + 36.0 * y)))
     );
     let stage = named(&scene, "stage").ok_or("missing 3D stage")?;
-    let Some(Value::SceneObjects(model)) = stage.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = stage.properties.get("model")
+    else {
         return Err("missing 3D scene model");
     };
     let position = model
@@ -101,7 +102,9 @@ fn verify_board_and_scene(
     let body = named(&scene, "drone").ok_or("missing drone on the game board")?;
     assert_eq!(
         body.properties.get("x"),
-        Some(&Value::Length(Length(30.0 + 36.0 * drone[0])))
+        Some(xrack_runtime::PropertyRef::Length(Length(
+            30.0 + 36.0 * drone[0]
+        )))
     );
     let world = model
         .map_position("drone-solid", "", Point3D::default())

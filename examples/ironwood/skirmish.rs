@@ -12,7 +12,7 @@ use crate::{
     vision::Vision,
 };
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Bot {
     Passive,
     Easy,

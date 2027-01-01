@@ -501,6 +501,11 @@ impl Editor {
                     return Ok("Restarted play");
                 }
                 "pause" => {
+                    session
+                        .runtime
+                        .app
+                        .ensure_committed()
+                        .map_err(io::Error::other)?;
                     session.pause(!session.runtime.app.paused());
                     if !session.runtime.app.paused() {
                         session.live = false;
@@ -512,6 +517,11 @@ impl Editor {
                     });
                 }
                 "tick" | "step" => {
+                    session
+                        .runtime
+                        .app
+                        .ensure_committed()
+                        .map_err(io::Error::other)?;
                     if action == "step" {
                         session.pause(true);
                     } else if session.runtime.app.paused() {

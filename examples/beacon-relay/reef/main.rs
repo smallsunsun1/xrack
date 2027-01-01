@@ -80,7 +80,7 @@ fn mount(garden: Garden, locale: Option<&str>, realtime: bool) -> Result<Window>
     if let Some(tag) = locale {
         let context = xrack_runtime::LocaleContext::default();
         context.set_locale(tag)?;
-        xrack_runtime::Component::set_locale_context(&ui, context);
+        xrack_runtime::ComponentExt::set_locale_context(&ui, context);
     }
     ui.set_world(world);
     ui.set_particles(particles);

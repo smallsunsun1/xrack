@@ -182,13 +182,13 @@ mod tests {
             ("padding", 5.),
             ("font-size", 15.),
         ] {
-            node.set_property(name, Length(n).into());
+            node.write_input(name, Length(n));
         }
         let value = StyledText::from_markdown(markup).unwrap();
-        node.set_property("text", value.text().to_owned().into());
-        node.set_property("styled-content", value.into());
-        node.set_property("wrap", TextWrap::CharWrap.into());
-        window.children.push(node);
+        node.write_input("text", value.text().to_owned());
+        node.write_input("styled-content", value);
+        node.write_input("wrap", TextWrap::CharWrap);
+        window.push_child(node);
         let frame = layout(&window, Size::new(220., 150.), &mut Cells);
         (window, frame)
     }
@@ -237,11 +237,11 @@ mod tests {
     fn a_multiline_left_cell_cannot_hide_the_top_link_of_a_right_cell() {
         let mut window = Node::new("Window", None);
         let mut node = Node::new("TextArea", Some("editor"));
-        node.set_property("height", Length(60.).into());
-        node.set_property("width", Length(260.).into());
-        node.set_property("padding", Length(0.).into());
+        node.write_input("height", Length(60.));
+        node.write_input("width", Length(260.));
+        node.write_input("padding", Length(0.));
         node.set_editable_styled_text(StyledText::from_html("<table width='100%'><tr><td><a href='#a'>top</a><br>middle<br>more<br>more<br><a href='#b'>bottom</a></td><td><a href='#c'>other</a></td></tr></table>").unwrap());
-        window.children.push(node);
+        window.push_child(node);
         let frame = layout(&window, Size::new(260., 60.), &mut Cells);
         let input = Interaction::default();
         let links = input
@@ -273,7 +273,7 @@ mod tests {
         input.pointer_move(&root, &frame, point);
         input.pointer_press_in_scene(&root, &frame);
         let mut replacement = root.clone();
-        replacement.children[0].set_property("document-revision", 23_i64.into());
+        replacement.children_mut()[0].write_input("document-revision", 23_i64);
         assert!(input.control_part_release(&replacement, &frame).is_none());
     }
 
@@ -296,16 +296,16 @@ mod tests {
         let ctx = TextEditContext::for_clipboard(&input, &root, TextCommand::Copy).unwrap();
         assert_eq!(ctx.selection(), "ort");
         assert!(ctx.selection_html(&root).is_none());
-        root.children[0].set_property("copy-with-formatting", true.into());
+        root.children_mut()[0].write_input("copy-with-formatting", true);
         let html = ctx.selection_html(&root).unwrap();
         let part = StyledText::from_html(&html).unwrap();
         assert_eq!(part.text(), "ort");
         assert!(part.runs()[0].style.bold);
         assert_eq!(part.links()[0].href, "#n");
-        root.children[0].set_property("text", "stale".to_owned().into());
+        root.children_mut()[0].write_input("text", "stale".to_owned());
         assert!(ctx.selection_html(&root).is_none());
-        root.children[0].set_property("text", "North plain".to_owned().into());
-        root.children[0].set_property("document-revision", 17_i64.into());
+        root.children_mut()[0].write_input("text", "North plain".to_owned());
+        root.children_mut()[0].write_input("document-revision", 17_i64);
         assert!(ctx.selection_html(&root).is_none());
     }
 }

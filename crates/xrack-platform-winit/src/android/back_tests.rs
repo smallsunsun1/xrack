@@ -1,6 +1,6 @@
 use crate::*;
 use xrack_layout::{TextMeasurer, layout};
-use xrack_runtime::{DialogRole, Length, Value};
+use xrack_runtime::{DialogRole, Length};
 
 struct Dialogs {
     root: Node,
@@ -8,6 +8,8 @@ struct Dialogs {
 }
 
 impl Component for Dialogs {
+    xrack_runtime::component_capabilities!(InputRouter);
+
     fn render(&self) -> Node {
         self.root.clone()
     }
@@ -15,7 +17,8 @@ impl Component for Dialogs {
     fn dispatch(&mut self, _: &str, _: &str) -> bool {
         false
     }
-
+}
+impl xrack_runtime::capabilities::InputRouter for Dialogs {
     fn control_at(&mut self, scene: &Node, path: &[usize], action: ControlAction) -> bool {
         match action {
             ControlAction::Dialog(DialogRole::Reject) => self.rejected.push(
@@ -31,9 +34,9 @@ impl Component for Dialogs {
         }
         let mut node = &mut self.root;
         for &slot in path {
-            node = &mut node.children[slot];
+            node = &mut node.children_mut()[slot];
         }
-        node.properties.insert("open", false.into());
+        node.write_input("open", false);
         true
     }
 }
@@ -74,10 +77,10 @@ fn back<C: Component>(app: &mut Application<C>, state: ElementState, repeat: boo
 
 fn dialog(id: &'static str, child: Node) -> Node {
     let mut dialog = Node::new("Dialog", Some(id));
-    dialog.properties.insert("open", true.into());
-    dialog.properties.insert("width", Length(320.0).into());
-    dialog.properties.insert("height", Length(250.0).into());
-    dialog.children.push(child);
+    dialog.write_input("open", true);
+    dialog.write_input("width", Length(320.0));
+    dialog.write_input("height", Length(250.0));
+    dialog.push_child(child);
     dialog
 }
 
@@ -89,26 +92,25 @@ fn dispatcher_back_ignores_native_keys_before_and_after_commit() {
     struct Orders(StackState);
 
     impl Component for Orders {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut root = Node::new("Window", None);
             let mut stack = Node::new("StackView", Some("orders"));
             stack.stack_view_mut().snapshot = Some(self.0.snapshot(&PAGES, || "home".into()));
-            stack.properties.insert("width", Length(300.0).into());
-            stack.properties.insert("height", Length(400.0).into());
-            stack
-                .children
-                .extend(PAGES.map(|id| Node::new("StackPage", Some(id))));
-            stack.children[1]
-                .children
-                .push(Node::new("Button", Some("related")));
-            root.children.push(stack);
+            stack.write_input("width", Length(300.0));
+            stack.write_input("height", Length(400.0));
+            stack.extend_children(PAGES.map(|id| Node::new("StackPage", Some(id))));
+            stack.children_mut()[1].push_child(Node::new("Button", Some("related")));
+            root.push_child(stack);
             root
         }
 
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for Orders {
         fn control_at(&mut self, _: &Node, _: &[usize], action: ControlAction) -> bool {
             let ControlAction::StackBack { revision } = action else {
                 return false;
@@ -174,14 +176,11 @@ fn dispatcher_back_ignores_native_keys_before_and_after_commit() {
 #[test]
 fn back_closes_the_choice_then_one_dialog_per_physical_gesture() {
     let mut choice = Node::new("ComboBox", Some("choice"));
-    choice.properties.insert("width", Length(180.0).into());
-    choice.properties.insert("height", Length(44.0).into());
-    choice.properties.insert(
-        "model",
-        Value::StringList(vec!["First".into(), "Second".into()]),
-    );
+    choice.write_input("width", Length(180.0));
+    choice.write_input("height", Length(44.0));
+    choice.write_input("model", vec!["First".to_owned(), "Second".to_owned()]);
     let mut root = Node::new("Window", None);
-    root.children.push(dialog("outer", dialog("inner", choice)));
+    root.push_child(dialog("outer", dialog("inner", choice)));
     let mut app = Application::new(
         Dialogs {
             root,
@@ -215,15 +214,11 @@ fn back_closes_the_choice_then_one_dialog_per_physical_gesture() {
     back(&mut app, ElementState::Pressed, true);
     assert_eq!(app.component.rejected, ["inner"]);
 
-    app.component.root.children[0]
-        .properties
-        .insert("close-on-escape", false.into());
+    app.component.root.children_mut()[0].write_input("close-on-escape", false);
     prepare(&mut app);
     back(&mut app, ElementState::Pressed, false);
     assert_eq!(app.component.rejected, ["inner"]);
-    app.component.root.children[0]
-        .properties
-        .insert("close-on-escape", true.into());
+    app.component.root.children_mut()[0].write_input("close-on-escape", true);
     prepare(&mut app);
     back(&mut app, ElementState::Pressed, false);
     assert_eq!(app.component.rejected, ["inner", "outer"]);
@@ -233,12 +228,12 @@ fn back_closes_the_choice_then_one_dialog_per_physical_gesture() {
 fn a_nonmodal_popup_can_block_back_without_falling_through() {
     let mut popup = Node::new("PopupWindow", Some("popup"));
     for (name, value) in [("open", true), ("modal", false), ("close-on-escape", false)] {
-        popup.properties.insert(name, value.into());
+        popup.write_input(name, value);
     }
-    popup.properties.insert("width", Length(200.0).into());
-    popup.properties.insert("height", Length(160.0).into());
+    popup.write_input("width", Length(200.0));
+    popup.write_input("height", Length(160.0));
     let mut root = Node::new("Window", None);
-    root.children.push(popup);
+    root.push_child(popup);
     let mut app = Application::new(
         Dialogs {
             root,
@@ -251,9 +246,7 @@ fn a_nonmodal_popup_can_block_back_without_falling_through() {
     assert_eq!(app.frame.layout().unwrap().overlay_paths(), [vec![0]]);
     back(&mut app, ElementState::Pressed, false);
     assert!(app.component.root.children[0].boolean("open", false));
-    app.component.root.children[0]
-        .properties
-        .insert("close-on-escape", true.into());
+    app.component.root.children_mut()[0].write_input("close-on-escape", true);
     prepare(&mut app);
     back(&mut app, ElementState::Pressed, false);
     assert!(!app.component.root.children[0].boolean("open", true));

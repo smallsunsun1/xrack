@@ -3,7 +3,7 @@
 use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 use xrack_layout::item::{ItemPaint, ItemPaintSlot, paint};
 use xrack_painter::renderer::DirtyRanges;
-use xrack_runtime::{Node, RenderPlan};
+use xrack_runtime::{Node, PaintComparison, RenderPlan};
 
 const MAX_SLOTS: usize = 4096;
 const MAX_PAGES: usize = 8;
@@ -307,7 +307,7 @@ impl RenderGraph {
                 changed_end = end;
             } else if (pending
                 && plan.local() & (RenderPlan::TEXT | RenderPlan::PAINT | RenderPlan::CLIP) != 0)
-                || !slot.source.same_own_paint_inputs(node)
+                || !slot.source.same_paint_inputs(node, PaintComparison::Item)
             {
                 // A table/model may keep the same handle across a mutation.
                 // A direct paint dependency therefore invalidates its own slot
@@ -436,18 +436,18 @@ mod tests {
                 RenderPlan::PAINT,
                 RenderPlan::PAINT,
             ));
-            root.children.push(node);
+            root.push_child(node);
         }
         let mut graph = RenderGraph::default();
         graph.synchronize(&root);
         assert_eq!(graph.stats().slots, 4100);
-        root.children[4097].set_property("opacity", xrack_runtime::Value::Float(0.5));
+        root.children_mut()[4097].write_input("opacity", 0.5);
         graph.synchronize(&root);
         assert_eq!(graph.stats().dirty_regions, 1);
         assert_eq!(graph.dirty(), &[4098..4099]);
         assert!(graph.visual(&root.children[4097]).is_some());
         assert!(graph.visual(&root).is_none());
-        root.children.swap(0, 1);
+        root.children_mut().swap(0, 1);
         graph.synchronize(&root);
         assert_eq!(graph.stats().slots, 0);
     }
@@ -466,7 +466,7 @@ mod tests {
                 RenderPlan::PAINT,
                 RenderPlan::PAINT,
             ));
-            hud.children.push(digit);
+            hud.push_child(digit);
         }
         let mut world = Node::new("SceneView3D", Some("world"));
         world.set_render_plan(RenderPlan::new(
@@ -475,17 +475,17 @@ mod tests {
             RenderPlan::PAINT,
             RenderPlan::PAINT,
         ));
-        scene.children.extend([hud, world]);
+        scene.extend_children([hud, world]);
         let mut g = RenderGraph::default();
         g.synchronize(&scene);
         assert_eq!((g.stats().regions, g.stats().dirty_regions), (2, 2));
         assert!(g.requires_scope(&scene.children[0]));
         assert!(g.boundary(&scene.children[0]));
-        scene.children[1].set_property("camera-yaw", xrack_runtime::Value::Float(13.));
+        scene.children_mut()[1].write_input("camera-yaw", 13.);
         g.synchronize(&scene);
         assert_eq!(g.stats().dirty_regions, 1);
         assert_eq!(g.stats().skipped, 32);
-        scene.children[0].children[6].set_property("opacity", xrack_runtime::Value::Float(0.7));
+        scene.children_mut()[0].children_mut()[6].write_input("opacity", 0.7);
         g.synchronize(&scene);
         assert_eq!(g.stats().dirty_regions, 1);
         assert_eq!(g.dirty(), &[8..9]);
@@ -535,9 +535,9 @@ mod tests {
                 } else {
                     b.get(|| 0)
                 };
-                label.properties.insert("text", value.to_string().into());
+                label.write_input("text", value.to_string());
                 reads.finish(&mut label);
-                root.children.push(label);
+                root.push_child(label);
             }
             root
         };
@@ -574,15 +574,13 @@ mod tests {
         for i in 1..129 {
             let mut child = Node::new("Rectangle", None);
             child.set_render_plan(RenderPlan::new(i, i + 1, 0, 0));
-            root.children.push(child);
+            root.push_child(child);
         }
         let mut graph = RenderGraph::default();
         graph.synchronize(&root);
         assert_eq!(graph.stats().dirty, 129);
-        for child in root.children.iter_mut().step_by(2) {
-            child
-                .properties
-                .insert("background", xrack_runtime::Color(0xdeadbeff).into());
+        for child in root.children_mut().iter_mut().step_by(2) {
+            child.write_input("background", xrack_runtime::Color(0xdeadbeff));
         }
         graph.synchronize(&root);
         assert_eq!(graph.stats().dirty, 64);
@@ -607,12 +605,12 @@ mod tests {
         ));
         let mut fixed = Node::new("Rectangle", None);
         fixed.set_render_plan(RenderPlan::new(13, 14, 0, 0));
-        root.children.extend([loader, fixed]);
+        root.extend_children([loader, fixed]);
         let mut graph = RenderGraph::default();
         graph.synchronize(&root);
         let mut mounted = Node::new("Rectangle", None);
         mounted.set_render_plan(RenderPlan::new(13, 14, 0, 0));
-        root.children[0].children.push(mounted);
+        root.children_mut()[0].push_child(mounted);
         graph.synchronize(&root);
         assert!(graph.visual(&root.children[0].children[0]).is_none());
         assert!(graph.visual(&root.children[1]).is_some());

@@ -430,6 +430,10 @@ impl Session {
         plan: Plan,
         health: HostHealth,
     ) -> io::Result<Self> {
+        self.runtime
+            .app
+            .ensure_committed()
+            .map_err(io::Error::other)?;
         super::materials::validate(next)?;
         // Compare resolved defaults on both sides. Otherwise an unrelated edit
         // can reset live health or leave a new placement without its skill.
@@ -474,6 +478,10 @@ impl Session {
         id: u32,
         prefab: Option<String>,
     ) -> io::Result<(WorldMap, u32)> {
+        self.runtime
+            .app
+            .ensure_committed()
+            .map_err(io::Error::other)?;
         let profile = &self.profile;
         let Some(prototype) = self.prototype(id) else {
             return Err(invalid("Select a spawned copy"));
@@ -678,6 +686,10 @@ impl Session {
         next: &WorldMap,
         plan: Plan,
     ) -> io::Result<()> {
+        self.runtime
+            .app
+            .ensure_committed()
+            .map_err(io::Error::other)?;
         let reg = &self.profile;
         const KEYS: &[&str] = &[
             logic::NAME,
@@ -799,6 +811,9 @@ impl Session {
             .ok()
     }
     pub fn editable(&self, id: u32, name: &str, path: &str) -> bool {
+        if self.runtime.app.failed() {
+            return false;
+        }
         let Some(entity) = self.layer.entity(id) else {
             return false;
         };

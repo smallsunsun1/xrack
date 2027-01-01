@@ -63,7 +63,7 @@ impl Node {
         static INPUT_KEY: std::sync::LazyLock<crate::PropertyKey<'static>> =
             std::sync::LazyLock::new(|| crate::PropertyKey::from(INPUTS));
         match self.properties.get(*INPUT_KEY)? {
-            Value::Record(value) => Some(value),
+            crate::PropertyRef::Record(value) => Some(value),
             _ => None,
         }
     }
@@ -74,10 +74,7 @@ impl Node {
         fields: BTreeMap<String, Value>,
         dispatch: impl Fn(WidgetRequest<'_>) -> bool + 'static,
     ) {
-        self.set_property(
-            INPUTS,
-            Value::Record(RecordValue::new("WidgetInputs", fields)),
-        );
+        self.write_input(INPUTS, RecordValue::new("WidgetInputs", fields));
         // Preserve the mounted route across repaints. Never hold an owner
         // borrow while dispatching user code.
         let previous = self

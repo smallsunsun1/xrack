@@ -20,6 +20,14 @@ Start with the smallest suite that can reproduce the issue. Run these commands f
 | Media | [media](media/) | `bazel test --config=media //tests:ci_media` |
 | Host integration | [C++](cpp/), [web](web/) and [mobile](mobile/) | [Host checks](../docs/development.md) and [device checks](../docs/testing/mobile.md) |
 
+The largest suites share a test executable per domain. Keep the entry files
+for fixtures and shared helpers. Put individual cases under
+[3D](scene3d/cases/), [GPU](rendering/gpu/cases/),
+[interaction](ui/interaction/cases/), [backend parity](ui/parity/cases/) or
+[compiler](compiler/cases/). Each directory has a `mod.rs` inventory. A Rust
+test filter such as `--test_arg=cases::table_editing::` selects one module.
+Use the full module path with `--exact`.
+
 ## Add a regression
 
 1. Put the test beside its fixture. For a public UI change, exercise the same input on both backends with [ParityHarness](support/parity_support.rs). See [writing a test](../docs/contributing/testing.md).

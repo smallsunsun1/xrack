@@ -177,10 +177,7 @@ impl<'a, 'w> Scan<'a, 'w> {
         let path = match local_path(&shader.value) {
             Ok(relative) => normalize_source_path(&parent.join(relative)),
             Err(message) => {
-                self.errors.push(Diagnostic {
-                    span: shader.span,
-                    message,
-                });
+                self.errors.push(Diagnostic::new(shader.span, message));
                 return;
             }
         };
@@ -189,10 +186,10 @@ impl<'a, 'w> Scan<'a, 'w> {
             let text = match self.workspace.load_effect_shader(&path) {
                 Ok(text) => text,
                 Err(error) => {
-                    self.errors.push(Diagnostic {
-                        span: shader.span,
-                        message: format!("3D effect shader {:?}: {error}", shader.value),
-                    });
+                    self.errors.push(Diagnostic::new(
+                        shader.span,
+                        format!("3D effect shader {:?}: {error}", shader.value),
+                    ));
                     return;
                 }
             };
@@ -215,14 +212,14 @@ impl<'a, 'w> Scan<'a, 'w> {
         let fields = match &schema.fields {
             Ok(fields) => fields,
             Err(error) => {
-                self.errors.push(Diagnostic {
-                    span: shader.span,
-                    message: format!(
+                self.errors.push(Diagnostic::new(
+                    shader.span,
+                    format!(
                         "3D effect shader {:?}: {}",
                         shader.value,
                         error.lines().next().unwrap_or(error),
                     ),
-                });
+                ));
                 return;
             }
         };
@@ -237,10 +234,8 @@ impl<'a, 'w> Scan<'a, 'w> {
                     .field(values, &field.name, fixed)
                     .filter(|field| field.span.line > 0)
                     .map_or(values.span, |field| field.span);
-                self.errors.push(Diagnostic {
-                    span,
-                    message: format!("3D {message}"),
-                });
+                self.errors
+                    .push(Diagnostic::new(span, format!("3D {message}")));
             }
         }
     }

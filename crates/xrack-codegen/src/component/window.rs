@@ -11,7 +11,7 @@ impl<'a> Generator<'a> {
         parts: &mut ComponentParts,
         component: OperationRef<'a>,
         root: OperationRef<'a>,
-    ) -> Result<TokenStream, String> {
+    ) -> Result<(TokenStream, TokenStream), String> {
         let ComponentParts {
             fields,
             defaults,
@@ -223,8 +223,9 @@ impl<'a> Generator<'a> {
             }
         });
 
-        Ok(
-            quote!(#exported_scene #set_locale_context #set_appearance_context #window_lifecycle #secondary_windows),
-        )
+        Ok((
+            quote!(#exported_scene),
+            quote!(#set_locale_context #set_appearance_context #window_lifecycle #secondary_windows),
+        ))
     }
 }

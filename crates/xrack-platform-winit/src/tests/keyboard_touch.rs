@@ -11,9 +11,9 @@ impl Component for View {
     fn render(&self) -> Node {
         let mut root = Node::new("Window", None);
         let mut button = Node::new("Button", Some("button"));
-        button.properties.insert("width", Length(120.0).into());
-        button.properties.insert("height", Length(72.0).into());
-        root.children.push(button);
+        button.write_input("width", Length(120.0));
+        button.write_input("height", Length(72.0));
+        root.push_child(button);
         root
     }
 

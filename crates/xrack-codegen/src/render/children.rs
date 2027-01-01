@@ -386,8 +386,8 @@ impl<'a> Generator<'a> {
         if kind == Some(ItemKind::RadioGroup) {
             out.extend(quote! {
                 let __xr_selected = ::xrack_runtime::group_index(&#name);
-                for (__xr_index, __xr_child) in #name.children.iter_mut().enumerate() {
-                    __xr_child.set_property("checked", ::xrack_runtime::Value::Bool(__xr_selected == Some(__xr_index)));
+                for (__xr_index, __xr_child) in #name.children_mut().iter_mut().enumerate() {
+                    __xr_child.write_input(::xrack_runtime::PropertyId::CHECKED, __xr_selected == Some(__xr_index));
                 }
             });
         }

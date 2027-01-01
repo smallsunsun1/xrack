@@ -665,7 +665,7 @@ impl TableRowOrder {
 
     /// Move a row using one source snapshot and keep the cursor on its source row.
     #[doc(hidden)]
-    pub fn try_move_visible_row<M: ListModel, E>(
+    pub(crate) fn try_move_visible_row<M: ListModel, E>(
         &self,
         from: i64,
         to: i64,
@@ -709,25 +709,6 @@ impl TableRowOrder {
         Ok(Some((moved, next)))
     }
 
-    #[doc(hidden)]
-    pub fn move_visible_row<M: ListModel>(
-        &self,
-        from: i64,
-        to: i64,
-        input: Option<InputRoute<'_>>,
-        rows: impl FnOnce() -> TableRows<M>,
-        current: impl FnOnce() -> i64,
-    ) -> Option<(usize, Option<usize>)> {
-        self.try_move_visible_row(
-            from,
-            to,
-            input,
-            || Ok::<_, std::convert::Infallible>(rows()),
-            || Ok(current()),
-        )
-        .unwrap_or_else(|error| match error {})
-    }
-
     pub fn move_row(&self, model: &impl ListModel, from: usize, to: usize) -> Option<usize> {
         let count = model.row_count();
         if from == to || from >= count || to >= count {
@@ -758,7 +739,7 @@ impl TableRowOrder {
     /// Commit a sort request and resolve the old cursor in the new projection.
     /// The outer option indicates a sort change. The inner option is a cursor update.
     #[doc(hidden)]
-    pub fn try_sort_rows<M: ListModel, E>(
+    pub(crate) fn try_sort_rows<M: ListModel, E>(
         &self,
         sort: &Property<Option<TableSort>>,
         next: Option<TableSort>,
@@ -827,29 +808,6 @@ impl TableRowOrder {
         }
         change.saved_order = None;
         Ok(Some(cursor))
-    }
-
-    #[doc(hidden)]
-    pub fn sort_rows<M: ListModel>(
-        &self,
-        sort: &Property<Option<TableSort>>,
-        next: Option<TableSort>,
-        input: Option<InputRoute<'_>>,
-        sortable: impl FnOnce(usize) -> bool,
-        auto_sort: impl FnOnce() -> bool,
-        mut rows: impl FnMut() -> TableRows<M>,
-        mut current: impl FnMut() -> i64,
-    ) -> Option<Option<usize>> {
-        self.try_sort_rows(
-            sort,
-            next,
-            input,
-            |column| Ok::<_, std::convert::Infallible>(sortable(column)),
-            || Ok(auto_sort()),
-            || Ok(rows()),
-            || Ok(current()),
-        )
-        .unwrap_or_else(|error| match error {})
     }
 }
 
@@ -1242,8 +1200,16 @@ mod tests {
         assert_eq!(restored.index_of_key(key), Some(0));
         assert_ne!(Some(restored.structure_stamp()), tentative.get());
         assert_eq!(
-            order.sort_rows(&sort, next, None, |_| true, || true, rows, || 0),
-            Some(Some(1))
+            order.try_sort_rows(
+                &sort,
+                next,
+                None,
+                |_| Ok::<_, &'static str>(true),
+                || Ok(true),
+                || Ok(rows()),
+                || Ok(0)
+            ),
+            Ok(Some(Some(1)))
         );
         assert_eq!(rows().index_of_key(key), Some(1));
     }

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{ItemKind, Node, Value};
+use crate::{ItemKind, Node};
 
 use super::super::{ParticleAffector, ParticleEmitter};
 
@@ -17,10 +17,12 @@ pub(in crate::scene3d) struct SpatialParticleSystem {
 }
 
 fn append_members(node: &Node, path: &str, system: &mut SpatialParticleSystem) {
-    if let Some(Value::SceneParticleEmitters(emitters)) = node.properties.get("particle-emitters") {
+    if let Some(crate::PropertyRef::SceneParticleEmitters(emitters)) =
+        node.properties.get("particle-emitters")
+    {
         system.emitters.push((path.to_owned(), emitters.clone()));
     }
-    if let Some(Value::SceneParticleAffectors(affectors)) =
+    if let Some(crate::PropertyRef::SceneParticleAffectors(affectors)) =
         node.properties.get("particle-affectors")
     {
         system.affectors.push((path.to_owned(), affectors.clone()));
@@ -67,14 +69,14 @@ impl SpatialParticleSystem {
 
 impl Node {
     pub(in crate::scene3d) fn prepare_particle_systems(&mut self) {
-        let Some(Value::SceneObjects(model)) = self.properties.get("model") else {
+        let Some(crate::PropertyRef::SceneObjects(model)) = self.properties.get("model") else {
             return;
         };
         if !model.has_spatial_particles() {
             return;
         }
         let mut emitters = match self.properties.get("particle-emitters") {
-            Some(Value::SceneParticleEmitters(emitters)) => emitters
+            Some(crate::PropertyRef::SceneParticleEmitters(emitters)) => emitters
                 .iter()
                 .filter(|emitter| emitter.system.is_none())
                 .cloned()
@@ -82,7 +84,7 @@ impl Node {
             _ => Vec::new(),
         };
         let mut affectors = match self.properties.get("particle-affectors") {
-            Some(Value::SceneParticleAffectors(affectors)) => affectors
+            Some(crate::PropertyRef::SceneParticleAffectors(affectors)) => affectors
                 .iter()
                 .filter(|affector| affector.system.is_none())
                 .cloned()
@@ -140,13 +142,13 @@ impl Node {
                     .take(available),
             );
         });
-        self.properties.insert(
+        self.write_input(
             "particle-emitters",
-            Value::SceneParticleEmitters(emitters.into()),
+            crate::PropertyValue::SceneParticleEmitters(emitters.into()),
         );
-        self.properties.insert(
+        self.write_input(
             "particle-affectors",
-            Value::SceneParticleAffectors(affectors.into()),
+            crate::PropertyValue::SceneParticleAffectors(affectors.into()),
         );
     }
 }

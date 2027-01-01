@@ -57,7 +57,7 @@ impl<'a> Generator<'a> {
                 methods.extend(quote! {
                     pub fn new_with_locale(context: ::xrack_runtime::LocaleContext) -> Self {
                         let component = #construct;
-                        ::xrack_runtime::Component::set_locale_context(&component, context);
+                        ::xrack_runtime::ComponentExt::set_locale_context(&component, context);
                         #finish
                         component
                     }
@@ -139,7 +139,7 @@ impl<'a> Generator<'a> {
                     )
                 } else {
                     (
-                        self.set_property(target, name, &quote!(value)),
+                        self.assign_property(target, name, &quote!(value)),
                         self.property_call(
                             "reset",
                             &quote!(self),

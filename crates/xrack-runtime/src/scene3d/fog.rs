@@ -234,8 +234,8 @@ pub fn visible_fog_volumes<'a>(
 
 #[doc(hidden)]
 pub fn has_viewport_fog_volumes(node: &Node) -> bool {
-    matches!(node.properties.get("fog-volumes"), Some(Value::SceneFogVolumes(volumes)) if !volumes.is_empty())
-        || matches!(node.properties.get("model"), Some(Value::SceneObjects(model)) if model.has_spatial_fog())
+    matches!(node.properties.get("fog-volumes"), Some(crate::PropertyRef::SceneFogVolumes(volumes)) if !volumes.is_empty())
+        || matches!(node.properties.get("model"), Some(crate::PropertyRef::SceneObjects(model)) if model.has_spatial_fog())
 }
 
 /// Resolve record fog and declared fog with the current pass's camera and scene ranks.
@@ -247,7 +247,7 @@ pub fn viewport_fog_volumes<'a>(
     selection: Option<&'a SceneGeometry>,
 ) -> Vec<Cow<'a, FogVolume3D>> {
     let mut resolved: Vec<_> = match node.properties.get("fog-volumes") {
-        Some(Value::SceneFogVolumes(volumes)) => {
+        Some(crate::PropertyRef::SceneFogVolumes(volumes)) => {
             visible_fog_volumes(volumes, camera, model, selection).collect()
         }
         _ => Vec::new(),

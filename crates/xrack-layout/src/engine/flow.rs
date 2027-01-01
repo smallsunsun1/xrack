@@ -5,7 +5,7 @@ use crate::{
 };
 use xrack_runtime::{
     CrossAxisAlignment, FlexboxLayoutDirection, FlexboxLayoutWrap, LayoutAlignment, Node,
-    Orientation, Value,
+    Orientation,
 };
 use xrack_runtime::{ItemKind, PropertyId as Prop};
 
@@ -36,7 +36,7 @@ impl Options {
         );
         let direction = if flex {
             match node.properties.get("flex-direction") {
-                Some(Value::FlexboxLayoutDirection(direction)) => *direction,
+                Some(xrack_runtime::PropertyRef::FlexboxLayoutDirection(direction)) => *direction,
                 _ => FlexboxLayoutDirection::default(),
             }
         } else if node.orientation() == Orientation::Vertical {
@@ -51,7 +51,7 @@ impl Options {
             FlexboxLayoutDirection::ColumnReverse => (Axis::Vertical, true),
         };
         let wrap = match node.properties.get("flex-wrap") {
-            Some(Value::FlexboxLayoutWrap(wrap)) if flex => *wrap,
+            Some(xrack_runtime::PropertyRef::FlexboxLayoutWrap(wrap)) if flex => *wrap,
             _ => FlexboxLayoutWrap::Wrap,
         };
         let spacing = linear::spacing(node);
@@ -73,7 +73,7 @@ impl Options {
         };
         let line_alignment = if flex {
             match node.properties.get("cross-axis-line-alignment") {
-                Some(Value::LayoutAlignment(alignment)) => *alignment,
+                Some(xrack_runtime::PropertyRef::LayoutAlignment(alignment)) => *alignment,
                 _ => LayoutAlignment::Stretch,
             }
         } else {

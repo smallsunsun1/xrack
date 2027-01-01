@@ -334,7 +334,7 @@ pub(super) fn start() {
 mod tests {
     use super::*;
     use workbench_ui::ConversationRow;
-    use xrack_runtime::{Component, WindowStatus};
+    use xrack_runtime::{ComponentExt, WindowStatus};
 
     #[test]
     fn preferences_respect_focus_and_emit_once_for_each_transition() {

@@ -1,12 +1,14 @@
 use std::{rc::Rc, time::Duration};
-use xrack::{Component, Value, layout::Size, ui::*};
+use xrack::{Component, ComponentExt, Value, layout::Size, ui::*};
 use xrack_rust_native::game;
 use xrack_testing::UiDriver;
 
 #[test]
 fn play_to_completion_and_restart() {
     let mut driver = UiDriver::headless(game(), Size::new(800., 448.));
-    let Some(Value::SceneObjects(model)) = driver.node("tower").properties.get("model") else {
+    let Some(xrack::PropertyRef::SceneObjects(model)) =
+        driver.node("tower").properties.get("model")
+    else {
         panic!("missing scene")
     };
     assert_eq!(model.objects().len(), 4);
@@ -316,7 +318,8 @@ fn named_mesh_uses_shared_scene_assets() {
     })
     .with_scene_assets(assets);
     let frame = app.render_shared();
-    let Some(Value::SceneObjects(scene)) = frame.children[0].properties.get("model") else {
+    let Some(xrack::PropertyRef::SceneObjects(scene)) = frame.children[0].properties.get("model")
+    else {
         panic!("missing scene")
     };
     assert_eq!(scene.objects()[0].mesh, Mesh3D::Sphere);
@@ -446,9 +449,9 @@ fn native_properties_reuse_layout_without_skipping_the_new_scene() {
                     Color(0x112233ff)
                 })
                 .configure(|node| {
-                    node.set_property(
+                    node.write_input(
                         "accessible-name",
-                        Value::String(if step >= 2 { "updated" } else { "panel" }.into()),
+                        String::from(if step >= 2 { "updated" } else { "panel" }),
                     );
                 })
                 .child(
@@ -478,4 +481,35 @@ fn native_properties_reuse_layout_without_skipping_the_new_scene() {
     ui.update(|_| phase.set(3));
     assert_eq!(ui.bounds("panel").width, 130.);
     assert!(!Rc::ptr_eq(&first_layout, ui.prepared_frame().layout()));
+}
+
+#[test]
+fn editable_combo_uses_the_same_selection_and_draft_order_as_xr() {
+    let index = State::new(0i64);
+    let text = State::new(String::from("red"));
+    let log = State::new(Vec::<String>::new());
+    let (i, draft, events) = (index.clone(), text.clone(), log.clone());
+    let mut app = app(move || {
+        Window::new().child(
+            ComboBox::new()
+                .editable(true)
+                .model(vec!["red".into(), "blue".into()])
+                .link_current_index(&i)
+                .link_edit_text(&draft)
+                .on_selected(events.handler(|out, label| out.push(format!("selected {label}"))))
+                .on_accepted(events.handler(|out, text| out.push(format!("accepted {text}")))),
+        )
+    });
+    let scene = app.render_shared();
+    assert!(app.control_at(&scene, &[0], xrack::ControlAction::Select(1)));
+    assert_eq!((index.get(), text.get()), (1, "blue".into()));
+    assert!(!app.control_at(&scene, &[0], xrack::ControlAction::AcceptComboText));
+    text.set("red".into());
+    assert!(app.control_at(
+        &app.render_shared(),
+        &[0],
+        xrack::ControlAction::AcceptComboText
+    ));
+    assert_eq!(index.get(), 0);
+    assert_eq!(log.get(), ["selected blue", "accepted red"]);
 }

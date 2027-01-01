@@ -111,7 +111,7 @@ impl Child {
                     Err(error) => {
                         failed.set_if_changed(true);
                         let mut node = Node::hidden();
-                        node.properties.insert("load-error", error.into());
+                        node.write_input("load-error", error);
                         node
                     }
                 }

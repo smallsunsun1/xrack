@@ -1,7 +1,7 @@
 use crate::{LayoutContext, LayoutNode, Point, Rect, ScrollLayout, TextMeasurer};
 use std::collections::BTreeMap;
 use xrack_runtime::ItemKind;
-use xrack_runtime::{LayoutDirection, Node, Orientation, ScrollBarPolicy, ScrollBarRange, Value};
+use xrack_runtime::{LayoutDirection, Node, Orientation, ScrollBarPolicy, ScrollBarRange};
 
 /// An overlay scroll bar whose track and thumb use the viewport's logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,7 +163,7 @@ fn resolve_attachment(
 
 fn control_policy(node: &Node) -> ScrollBarPolicy {
     match node.properties.get("policy") {
-        Some(Value::ScrollBarPolicy(policy)) => *policy,
+        Some(xrack_runtime::PropertyRef::ScrollBarPolicy(policy)) => *policy,
         _ => ScrollBarPolicy::AsNeeded,
     }
 }

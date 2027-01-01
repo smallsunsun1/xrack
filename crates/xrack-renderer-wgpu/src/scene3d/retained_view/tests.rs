@@ -44,10 +44,7 @@ fn independently_due_views_publish_the_last_change_and_do_not_hold_resizes()
     let registry = crate::scene3d::extensions::RegistrySnapshot::current();
     assert!(registry.cacheable(&["test/cached-ao".into()]));
     assert!(!registry.cacheable(&["test/unknown".into()]));
-    camera.set_property(
-        "render-extensions",
-        Value::StringList(vec!["test/cached-ao".into()]),
-    );
+    camera.write_input("render-extensions", vec!["test/cached-ao".to_owned()]);
     let get = |pool: &mut ViewportTextures, node: &Node, i: usize, width: u32, hz: u32| {
         let size = ViewSize {
             pixels: [width, 96],
@@ -82,7 +79,7 @@ fn independently_due_views_publish_the_last_change_and_do_not_hold_resizes()
     ] {
         pool.begin_frame();
         pool.frame_time = Some(start + Duration::from_millis(ms));
-        camera.set_property("camera-yaw", Value::Float(yaw));
+        camera.write_input("camera-yaw", yaw);
         for (i, hz) in [10, 20].into_iter().enumerate() {
             let result = get(&mut pool, &camera, i, 128, hz);
             assert_eq!(
@@ -96,12 +93,12 @@ fn independently_due_views_publish_the_last_change_and_do_not_hold_resizes()
     }
     pool.begin_frame();
     pool.frame_time = Some(start + Duration::from_millis(126));
-    camera.set_property("camera-yaw", Value::Float(14.));
+    camera.write_input("camera-yaw", 14.);
     assert!(matches!(
         get(&mut pool, &camera, 0, 192, 10),
         ViewTexture::Render { .. }
     ));
-    camera.set_property("shadows", true.into());
+    camera.write_input("shadows", true);
     assert!(matches!(
         get(&mut pool, &camera, 1, 128, 20),
         ViewTexture::Render { .. }

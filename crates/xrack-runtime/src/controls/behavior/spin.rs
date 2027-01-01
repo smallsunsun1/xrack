@@ -1,3 +1,4 @@
+pub use crate::data::{SPIN_VIEW_PROPERTIES, is_spin_box};
 use crate::{DecimalSpinRange, ItemKind, Node, PropertyId as Prop, SpinDecimal, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +33,19 @@ pub enum SpinAction {
 }
 
 impl SpinAction {
+    /// Compute against the displayed value. A draft can then be validated
+    /// against live settings before writing through a host-specific binding.
+    #[doc(hidden)]
+    pub fn value_after(self, node: &Node) -> Option<Value> {
+        match node.kind.behavior() {
+            crate::ControlBehavior::SpinBox => spin_value_after(node, self).map(Value::Int),
+            crate::ControlBehavior::DoubleSpinBox => {
+                crate::decimal_spin_value_after(node, self).map(Value::Float)
+            }
+            _ => None,
+        }
+    }
+
     /// Read the live control value when applying an action based on an earlier draft.
     #[doc(hidden)]
     pub fn try_accepts_current<E>(
@@ -169,18 +183,6 @@ pub fn spin_value_after(node: &Node, action: SpinAction) -> Option<i64> {
     SpinRange::from_node(node).apply(action)
 }
 
-#[doc(hidden)]
-pub const SPIN_VIEW_PROPERTIES: &[&str] = &[
-    "read-only",
-    "editable",
-    "minimum",
-    "maximum",
-    "decimals",
-    "decimal-separator",
-    "step-size",
-    "wrap",
-];
-
 /// Check that the options used to interpret an input are still current.
 #[doc(hidden)]
 pub fn try_spin_view_is_current<E>(
@@ -233,7 +235,10 @@ pub fn try_prepare_spin_view<T, E>(
                 "step-size" | "wrap" => step,
                 _ => true,
             };
-            if used && (read(name)?.as_ref() != node.properties.get(name) || reads.changed()) {
+            if used
+                && (read(name)?.as_ref().map(Value::property_ref) != node.properties.get(name)
+                    || reads.changed())
+            {
                 return Ok(None);
             }
         }
@@ -282,13 +287,6 @@ pub fn prepare_spin_view<T>(
     .unwrap_or_else(|error| match error {})
 }
 
-pub fn is_spin_box(kind: ItemKind) -> bool {
-    matches!(
-        kind.behavior(),
-        crate::ControlBehavior::SpinBox | crate::ControlBehavior::DoubleSpinBox
-    )
-}
-
 pub fn spin_editable(node: &Node) -> bool {
     is_spin_box(node.kind)
         && node.boolean(Prop::EDITABLE, true)
@@ -310,19 +308,19 @@ mod tests {
     #[test]
     fn integer_steps_preserve_precision_and_handle_overflow() {
         let mut node = Node::new("SpinBox", None);
-        node.properties.insert("value", (i64::MAX - 4).into());
-        node.properties.insert("maximum", i64::MAX.into());
-        node.properties.insert("step-size", 3_i64.into());
+        node.write_input("value", i64::MAX - 4);
+        node.write_input("maximum", i64::MAX);
+        node.write_input("step-size", 3_i64);
         assert_eq!(
             SpinRange::from_node(&node).apply(SpinAction::Increase),
             Some(i64::MAX - 1)
         );
-        node.properties.insert("value", (i64::MAX - 1).into());
+        node.write_input("value", i64::MAX - 1);
         assert_eq!(
             SpinRange::from_node(&node).apply(SpinAction::Increase),
             Some(i64::MAX)
         );
-        node.properties.insert("wrap", true.into());
+        node.write_input("wrap", true);
         assert_eq!(
             SpinRange::from_node(&node).apply(SpinAction::Increase),
             Some(0)

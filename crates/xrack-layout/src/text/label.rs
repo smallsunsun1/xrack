@@ -18,7 +18,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     LayoutDirection, Node, TextHorizontalAlignment, TextOverflow, TextVerticalAlignment, TextWrap,
-    Value,
 };
 
 /// Resolves logical alignment using the nearest layout declaration or text direction.
@@ -37,7 +36,7 @@ impl TextAlignment {
         default: TextHorizontalAlignment,
     ) -> Self {
         let mode = match node.properties.get("horizontal-alignment") {
-            Some(Value::TextHorizontalAlignment(alignment)) => *alignment,
+            Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(alignment)) => *alignment,
             _ => default,
         };
         Self {
@@ -174,22 +173,20 @@ impl TextAlignment {
 pub fn uses_label_layout(node: &Node) -> bool {
     matches!(node.kind, ItemKind::Label | ItemKind::StyledText)
         || node.kind == ItemKind::Text
-            && [
-                "horizontal-alignment",
-                "vertical-alignment",
-                "overflow",
-                "max-lines",
-                "wrap",
-            ]
-            .iter()
-            .any(|key| node.properties.contains_key(key))
+            && node
+                .text_properties()
+                .is_some_and(xrack_runtime::TextProperties::uses_label_layout)
 }
 
 fn wrap(node: &Node) -> TextWrap {
-    match node.properties.get("wrap") {
-        Some(Value::TextWrap(wrap)) => *wrap,
-        _ if node.kind == ItemKind::Label => TextWrap::NoWrap,
-        _ => TextWrap::WordWrap,
+    if let Some(properties) = node.text_properties() {
+        properties.wrap.unwrap_or(if node.kind == ItemKind::Label {
+            TextWrap::NoWrap
+        } else {
+            TextWrap::WordWrap
+        })
+    } else {
+        node.text_wrap()
     }
 }
 
@@ -198,9 +195,11 @@ pub(crate) fn reflows_at_width(node: &Node) -> bool {
 }
 
 pub(crate) fn flexible_width(node: &Node) -> bool {
-    reflows_at_width(node)
-        || uses_label_layout(node)
-            && node.properties.get("overflow") == Some(&Value::TextOverflow(TextOverflow::Elide))
+    uses_label_layout(node)
+        && (wrap(node) != TextWrap::NoWrap
+            || node
+                .text_properties()
+                .is_some_and(|p| p.overflow == Some(TextOverflow::Elide)))
 }
 
 pub struct LabelLine<'a> {
@@ -520,7 +519,7 @@ impl LabelStyle {
             TextHorizontalAlignment::Left
         };
         let vertical = match node.properties.get("vertical-alignment") {
-            Some(Value::TextVerticalAlignment(alignment)) => *alignment,
+            Some(xrack_runtime::PropertyRef::TextVerticalAlignment(alignment)) => *alignment,
             _ => TextVerticalAlignment::Top,
         };
         Self {
@@ -528,7 +527,9 @@ impl LabelStyle {
             vertical,
             wrap: wrap(node),
             elide: node.properties.get("overflow")
-                == Some(&Value::TextOverflow(TextOverflow::Elide)),
+                == Some(xrack_runtime::PropertyRef::TextOverflow(
+                    &TextOverflow::Elide,
+                )),
             max_lines: node
                 .int("max-lines")
                 .and_then(|count| usize::try_from(count).ok())
@@ -1837,9 +1838,9 @@ mod tests {
     fn retained_line_breaks_match_fresh_layout_and_retry_after_font_change() {
         let text = "one two three four five six seven eight nine ten\n".repeat(160);
         let mut node = Node::new("StyledText", None);
-        node.properties.insert(
+        node.write_input(
             "text",
-            xrack_runtime::StyledText::from_plain_text(text.clone()).into(),
+            xrack_runtime::StyledText::from_plain_text(text.clone()),
         );
         let prepared = PreparedLabel::new(&text).unwrap();
         let plan = |width, prepared, advance: &mut dyn FnMut(Range<usize>, bool) -> f32| {
@@ -1907,9 +1908,9 @@ mod tests {
             .unwrap();
         }
         let mut node = Node::new("StyledText", None);
-        node.properties.insert(
+        node.write_input(
             "text",
-            xrack_runtime::StyledText::from_plain_text(text.clone()).into(),
+            xrack_runtime::StyledText::from_plain_text(text.clone()),
         );
         let mut prepared = PreparedLabel::new(&text).unwrap();
         prepared.prepare_repeated(
@@ -1984,7 +1985,7 @@ mod tests {
     fn replayed_single_lines_keep_their_width_proof() {
         let text = vec!["the same words in every paragraph"; 150].join("\n");
         let mut node = Node::new("Label", None);
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
+        node.write_input("wrap", TextWrap::WordWrap);
         let style = LabelStyle::for_node(&node, None);
         let measurements = LabelMeasurements::new(&text, style).unwrap();
         let size = Size::new(380.0, f32::INFINITY);
@@ -2006,8 +2007,8 @@ mod tests {
         let mut text = "the same words in every paragraph\n".repeat(150);
         text.push_str("⚑ late fallback");
         let mut node = Node::new("Label", None);
-        node.properties.insert("text", text.clone().into());
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
+        node.write_input("text", text.clone());
+        node.write_input("wrap", TextWrap::WordWrap);
         let style = LabelStyle::for_node(&node, None);
         let measurements = LabelMeasurements::new(&text, style).unwrap();
         let prepared = &measurements.prepared;
@@ -2077,8 +2078,8 @@ mod tests {
             prepared.paragraphs[2].graphemes
         );
         let mut node = Node::new("Label", None);
-        node.properties.insert("text", text.to_owned().into());
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
+        node.write_input("text", text.to_owned());
+        node.write_input("wrap", TextWrap::WordWrap);
         for width in [48.0, 32.0, 82.0, 48.0, 32.0] {
             let layout = |prepared| {
                 LabelPlan::with_widths(
@@ -2108,15 +2109,11 @@ mod tests {
         let text =
             "ASCII  with a tab\tand a hyphen-word  \r\n汉字快速换行\nשלום 👩‍🚀  café   \na\u{600}  ";
         let mut node = Node::new("StyledText", None);
-        node.properties.insert(
-            "text",
-            xrack_runtime::StyledText::from_plain_text(text).into(),
-        );
-        node.properties
-            .insert("overflow", TextOverflow::Elide.into());
+        node.write_input("text", xrack_runtime::StyledText::from_plain_text(text));
+        node.write_input("overflow", TextOverflow::Elide);
         let prepared = PreparedLabel::new(text).unwrap();
         for wrap in [TextWrap::WordWrap, TextWrap::CharWrap] {
-            node.properties.insert("wrap", wrap.into());
+            node.write_input("wrap", wrap);
             for width in [8.0, 26.0, 66.0, 200.0] {
                 for height in [36.0, f32::INFINITY] {
                     let plan = |prepared| {
@@ -2150,10 +2147,7 @@ mod tests {
         optimized.skip_stable_word_probes = true;
         let reference = PreparedLabel::new(text).unwrap();
         let mut node = Node::new("StyledText", None);
-        node.properties.insert(
-            "text",
-            xrack_runtime::StyledText::from_plain_text(text).into(),
-        );
+        node.write_input("text", xrack_runtime::StyledText::from_plain_text(text));
 
         let layout = |prepared, width, calls: &mut usize| {
             LabelPlan::with_widths(
@@ -2188,11 +2182,9 @@ mod tests {
     fn retained_plain_wraps_match_independent_layouts_at_new_widths() {
         let text = "A long word-wrap line with 👩‍🚀 and joined-word clusters.\r\nא שלום\n".repeat(16);
         let mut node = Node::new("Label", None);
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
-        node.properties
-            .insert("overflow", TextOverflow::Elide.into());
-        node.properties
-            .insert("vertical-alignment", TextVerticalAlignment::Center.into());
+        node.write_input("wrap", TextWrap::WordWrap);
+        node.write_input("overflow", TextOverflow::Elide);
+        node.write_input("vertical-alignment", TextVerticalAlignment::Center);
         let style = LabelStyle::for_node(&node, None);
         let measurements = LabelMeasurements::new(&text, style).unwrap();
         let cached_ranges = LabelMeasurements::new(&text, style).unwrap();
@@ -2247,7 +2239,7 @@ mod tests {
     fn identical_plain_paragraphs_reuse_wraps_across_font_changes() {
         let text = "release-ab12cd34 followed by 混排文档 and punctuation.\n".repeat(144);
         let mut node = Node::new("Label", None);
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
+        node.write_input("wrap", TextWrap::WordWrap);
         let style = LabelStyle::for_node(&node, None);
         let measurements = LabelMeasurements::new(&text, style).unwrap();
         measurements.retain_range_advances();
@@ -2340,7 +2332,7 @@ mod tests {
     #[test]
     fn retained_range_advances_distinguish_offsets_above_64_kib() {
         let mut node = Node::new("Label", None);
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
+        node.write_input("wrap", TextWrap::WordWrap);
         let style = LabelStyle::for_node(&node, None);
         let text = "word and words\n".repeat(5_000);
         let measurements = LabelMeasurements::new(&text, style).unwrap();
@@ -2368,7 +2360,7 @@ mod tests {
     fn retained_breaks_reuse_line_advances_until_fonts_change() {
         let text = "word and words ".repeat(12);
         let mut node = Node::new("Label", None);
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
+        node.write_input("wrap", TextWrap::WordWrap);
         let style = LabelStyle::for_node(&node, None);
         let measurements = LabelMeasurements::new(&text, style).unwrap();
         let advance = |text: &str| text.len() as f32;
@@ -2435,9 +2427,8 @@ mod tests {
     fn plain_wrap_width_range_preserves_the_finite_height_layout() {
         let text = "Keep each measured word.\nUse the same line positions across widths.";
         let mut node = Node::new("Label", None);
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
-        node.properties
-            .insert("vertical-alignment", TextVerticalAlignment::Bottom.into());
+        node.write_input("wrap", TextWrap::WordWrap);
+        node.write_input("vertical-alignment", TextVerticalAlignment::Bottom);
         let style = LabelStyle::for_node(&node, None);
         let measurements = LabelMeasurements::new(text, style).unwrap();
         let advance = |text: &str| 5.0 * text.len() as f32;
@@ -2508,11 +2499,8 @@ mod tests {
         let text = "abcdefghi";
         let prepared = PreparedLabel::new(text).unwrap();
         let mut node = Node::new("StyledText", None);
-        node.properties.insert(
-            "text",
-            xrack_runtime::StyledText::from_plain_text(text).into(),
-        );
-        node.properties.insert("wrap", TextWrap::CharWrap.into());
+        node.write_input("text", xrack_runtime::StyledText::from_plain_text(text));
+        node.write_input("wrap", TextWrap::CharWrap);
         let layout = |width, scale, probes: &mut Vec<Range<usize>>| {
             LabelPlan::with_widths(
                 &node,

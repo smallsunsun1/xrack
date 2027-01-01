@@ -13,7 +13,7 @@ use std::{
 };
 use xrack_game::scenes::SceneCatalog;
 use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
-use xrack_runtime::Component;
+use xrack_runtime::{Component, ComponentExt};
 
 #[derive(Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
 enum View {

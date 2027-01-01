@@ -16,8 +16,8 @@ fn stack(id: &'static str, child: Node) -> Node {
     length(&mut view, "width", 220.0);
     length(&mut view, "height", 130.0);
     let mut detail = node("StackPage", "detail");
-    detail.children.push(child);
-    view.children.extend([node("StackPage", "home"), detail]);
+    detail.push_child(child);
+    view.extend_children([node("StackPage", "home"), detail]);
     view
 }
 
@@ -32,10 +32,9 @@ fn replacing_an_argument_transitions_even_when_the_page_id_is_unchanged() {
     let render = |action| {
         assert!(state.navigate(&pages, String::new, None, action, |_| {}));
         let mut view = node("StackView", "history");
-        view.properties
-            .insert("transition-duration", 200_i64.into());
+        view.write_input("transition-duration", 200_i64);
         state.attach(&mut view, state.snapshot(&pages, String::new));
-        view.children.extend(pages.map(|id| node("StackPage", id)));
+        view.extend_children(pages.map(|id| node("StackPage", id)));
         view
     };
     let old = render(StackNavigation::PushWithArgument("detail", "57"));
@@ -58,11 +57,12 @@ fn system_back_lazily_prepares_the_predecessor_and_resumes_from_either_edge() {
         let state = StackState::default();
         let render = || {
             let mut view = node("StackView", "history");
-            view.properties
-                .insert("transition-duration", 200_i64.into());
+            view.write_input("transition-duration", 200_i64);
             state.attach(&mut view, state.snapshot(&pages, || "home".into()));
-            view.children.extend(pages.map(|id| node("StackPage", id)));
-            view.mount_swipe_pages(|index, page| page.children.push(button(pages[index])));
+            view.extend_children(pages.map(|id| node("StackPage", id)));
+            view.mount_swipe_pages(|index, page| {
+                page.push_child(button(pages[index]));
+            });
             view
         };
         assert!(state.navigate(
@@ -131,11 +131,12 @@ fn back_return_starts_at_the_drag_offset_and_scales_with_distance() {
         ));
         let render = || {
             let mut view = node("StackView", "history");
-            view.properties
-                .insert("transition-duration", 200_i64.into());
+            view.write_input("transition-duration", 200_i64);
             state.attach(&mut view, state.snapshot(&routes, || "home".into()));
-            view.children.extend(routes.map(|id| node("StackPage", id)));
-            view.mount_swipe_pages(|index, page| page.children.push(button(routes[index])));
+            view.extend_children(routes.map(|id| node("StackPage", id)));
+            view.mount_swipe_pages(|index, page| {
+                page.push_child(button(routes[index]));
+            });
             view
         };
         let mut input = Interaction::default();
@@ -196,11 +197,12 @@ fn back_return_discards_stale_targets_geometry_changes_and_disabled_motion() {
     };
     let render = |state: &StackState, duration: i64| {
         let mut view = node("StackView", "history");
-        view.properties
-            .insert("transition-duration", duration.into());
+        view.write_input("transition-duration", duration);
         state.attach(&mut view, state.snapshot(&routes, || "home".into()));
-        view.children.extend(routes.map(|id| node("StackPage", id)));
-        view.mount_swipe_pages(|index, page| page.children.push(button(routes[index])));
+        view.extend_children(routes.map(|id| node("StackPage", id)));
+        view.mount_swipe_pages(|index, page| {
+            page.push_child(button(routes[index]));
+        });
         view
     };
     let state = build();
@@ -271,10 +273,10 @@ fn stack_scroll_returns_to_the_same_viewport_and_drops_replaced_or_removed_pages
             length(&mut viewport, "height", 100.0);
             length(&mut viewport, "content-width", 800.0);
             length(&mut viewport, "content-height", 1200.0);
-            home.children.push(viewport);
+            home.push_child(viewport);
         }
-        view.children.extend([home, node("StackPage", "detail")]);
-        scene.children.push(view);
+        view.extend_children([home, node("StackPage", "detail")]);
+        scene.push_child(view);
         let frame = layout_with_input(&scene, Size::new(640.0, 400.0), &mut Text, input);
         input.reconcile(&scene, &frame);
         frame
@@ -347,7 +349,7 @@ fn repeated_stack_entries_keep_their_own_keyed_scroll_positions() {
         let mut items = node("StackLayout", "layers");
         length(&mut items, "width", 240.0);
         length(&mut items, "height", 180.0);
-        items.properties.insert("current-index", selected.into());
+        items.write_input("current-index", selected);
         for (index, owner) in mounts.iter().enumerate().take(rows.len()) {
             let mut item = node("StackItem", "entry");
             item.set_row_key(rows.row_key(index));
@@ -357,12 +359,12 @@ fn repeated_stack_entries_keep_their_own_keyed_scroll_positions() {
                 length(&mut viewport, "width", 200.0);
                 length(&mut viewport, "height", 100.0);
                 length(&mut viewport, "content-height", 1200.0);
-                item.children.push(viewport);
+                item.push_child(viewport);
             }
-            items.children.push(item);
+            items.push_child(item);
         }
-        page.children.push(items);
-        scene.children.push(page);
+        page.push_child(items);
+        scene.push_child(page);
         let layout = layout_with_input(&scene, Size::new(240.0, 180.0), &mut Text, input);
         input.reconcile(&scene, &layout);
         layout
@@ -407,7 +409,7 @@ fn outside_focus_finds_a_single_stack_and_keeps_its_revision() {
     let mut view = stack("route", button("detail-action"));
     length(&mut view, "y", 40.0);
     let revision = view.stack_view().snapshot.as_ref().unwrap().revision();
-    scene.children.extend([button("toolbar"), view]);
+    scene.extend_children([button("toolbar"), view]);
     let frame = frame(&scene);
     let mut input = Interaction::default();
     let target = input.accessibility_target(&scene, &frame, &[0]).unwrap();
@@ -424,7 +426,7 @@ fn sibling_stacks_require_focus_instead_of_choosing_by_declaration_order() {
     let first = stack("first", button("first-action"));
     let mut second = stack("second", button("second-action"));
     length(&mut second, "x", 280.0);
-    scene.children.extend([first, second]);
+    scene.extend_children([first, second]);
     let frame = frame(&scene);
     let mut input = Interaction::default();
     assert!(input.stack_back_in_window(&scene, &frame).is_none());
@@ -447,7 +449,7 @@ fn nested_stacks_choose_the_inner_active_page() {
     let inner = stack("inner", button("inner-action"));
     let outer = stack("outer", inner);
     let mut scene = node("Window", "root");
-    scene.children.push(outer);
+    scene.push_child(outer);
     let frame = frame(&scene);
     let input = Interaction::default();
     assert_eq!(
@@ -466,7 +468,7 @@ fn hidden_disabled_and_offscreen_stacks_do_not_capture_window_back() {
     length(&mut offscreen, "x", 900.0);
     for excluded in [hidden, disabled, offscreen] {
         let mut scene = node("Window", "root");
-        scene.children.push(excluded);
+        scene.push_child(excluded);
         let frame = frame(&scene);
         assert!(
             Interaction::default()
@@ -480,9 +482,9 @@ fn hidden_disabled_and_offscreen_stacks_do_not_capture_window_back() {
 fn a_stack_inside_an_inactive_page_does_not_hide_the_outer_stack() {
     let inner = stack("inner", button("inactive-action"));
     let mut outer = stack("outer", button("active-action"));
-    outer.children[0].children.push(inner);
+    outer.children_mut()[0].push_child(inner);
     let mut scene = node("Window", "root");
-    scene.children.push(outer);
+    scene.push_child(outer);
     let frame = frame(&scene);
     assert_eq!(
         Interaction::default()
@@ -496,15 +498,13 @@ fn a_stack_inside_an_inactive_page_does_not_hide_the_outer_stack() {
 #[test]
 fn an_open_dialog_prevents_back_from_reaching_background_stacks() {
     let mut scene = node("Window", "root");
-    scene
-        .children
-        .push(stack("background", button("background-action")));
+    scene.push_child(stack("background", button("background-action")));
     let mut dialog = node("Dialog", "dialog");
     boolean(&mut dialog, "open", true);
     length(&mut dialog, "width", 300.0);
     length(&mut dialog, "height", 200.0);
-    dialog.children.push(button("dialog-action"));
-    scene.children.push(dialog);
+    dialog.push_child(button("dialog-action"));
+    scene.push_child(dialog);
     let frame = frame(&scene);
     let mut input = Interaction::default();
     input.reconcile(&scene, &frame);

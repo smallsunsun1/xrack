@@ -1,6 +1,6 @@
 use crate::ItemKind;
 use crate::{
-    ControlAction, InputMask, InputRoute, InputValidity, Node, SpinDecimal, Value, combo_editable,
+    ControlAction, InputMask, InputRoute, InputValidity, Node, SpinDecimal, combo_editable,
     decimal_separator, is_text_input, search_suggestion, spin_text_is_valid, text_input_value,
 };
 use std::cmp::Ordering;
@@ -277,18 +277,28 @@ impl SearchInput {
 impl Node {
     pub fn input_type(&self) -> InputType {
         match (self.kind, self.properties.get("input-type")) {
-            (ItemKind::TextInput | ItemKind::LineEdit, Some(Value::InputType(mode))) => *mode,
-            (ItemKind::ComboBox, Some(Value::InputType(mode))) if combo_editable(self) => *mode,
+            (
+                ItemKind::TextInput | ItemKind::LineEdit,
+                Some(crate::PropertyRef::InputType(mode)),
+            ) => *mode,
+            (ItemKind::ComboBox, Some(crate::PropertyRef::InputType(mode)))
+                if combo_editable(self) =>
+            {
+                *mode
+            }
             _ => InputType::Text,
         }
     }
 
     pub fn input_purpose(&self) -> InputPurpose {
         match (self.kind, self.properties.get("input-purpose")) {
-            (ItemKind::TextInput | ItemKind::LineEdit, Some(Value::InputPurpose(purpose))) => {
-                *purpose
-            }
-            (ItemKind::ComboBox, Some(Value::InputPurpose(purpose))) if combo_editable(self) => {
+            (
+                ItemKind::TextInput | ItemKind::LineEdit,
+                Some(crate::PropertyRef::InputPurpose(purpose)),
+            ) => *purpose,
+            (ItemKind::ComboBox, Some(crate::PropertyRef::InputPurpose(purpose)))
+                if combo_editable(self) =>
+            {
                 *purpose
             }
             _ => InputPurpose::Auto,
@@ -309,7 +319,7 @@ impl Node {
 
     pub fn keyboard_capitalization(&self) -> KeyboardCapitalization {
         match self.properties.get("keyboard-capitalization") {
-            Some(Value::KeyboardCapitalization(mode)) => *mode,
+            Some(crate::PropertyRef::KeyboardCapitalization(mode)) => *mode,
             _ => KeyboardCapitalization::Auto,
         }
     }
@@ -341,7 +351,7 @@ impl Node {
             requested => requested,
         };
         let preference = |name| match self.properties.get(name) {
-            Some(Value::Bool(enabled)) => Some(*enabled),
+            Some(crate::PropertyRef::Bool(enabled)) => Some(enabled),
             _ => (!prose).then_some(false),
         };
         KeyboardAssistance {
@@ -353,8 +363,15 @@ impl Node {
 
     pub fn return_key(&self) -> ReturnKey {
         match (self.kind, self.properties.get("return-key")) {
-            (ItemKind::TextInput | ItemKind::LineEdit, Some(Value::ReturnKey(key))) => *key,
-            (ItemKind::ComboBox, Some(Value::ReturnKey(key))) if combo_editable(self) => *key,
+            (
+                ItemKind::TextInput | ItemKind::LineEdit,
+                Some(crate::PropertyRef::ReturnKey(key)),
+            ) => *key,
+            (ItemKind::ComboBox, Some(crate::PropertyRef::ReturnKey(key)))
+                if combo_editable(self) =>
+            {
+                *key
+            }
             _ => ReturnKey::Auto,
         }
     }

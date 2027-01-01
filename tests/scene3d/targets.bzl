@@ -190,7 +190,8 @@ def scene3d_targets():
 
     rust_test(
         name = "scene3d_test",
-        srcs = ["scene3d/scene3d_test.rs"],
+        srcs = ["scene3d/scene3d_test.rs"] + native.glob(["scene3d/cases/*.rs"]),
+        crate_root = "scene3d/scene3d_test.rs",
         compile_data = ["scene3d/scene3d_model.xr"],
         # Authored mesh upload checks share a bounded, process-wide mesh cache.
         # Keep unrelated GPU fixtures from evicting each other's warm geometry

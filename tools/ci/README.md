@@ -11,15 +11,21 @@ python3 -m unittest discover -s tools/ci
 
 The boundary check also scans tracked and new Rust sources. Keep a leaf in `name.rs`. When adding child modules, move the entry point to `name/mod.rs` and update relative includes, Bazel lists and documentation links. Asset-only directories can share the name of a Rust file.
 
-The inventory queries actual Bazel rules including generated and manual targets. Assign every new test to exactly one explicit suite in [the registry](../../tests/ci_suites.bzl). A new suite also needs an invocation in CI or a documented platform exception. Run a group with `bazel test //tests:ci_regression`. A manual tag on a suite leaves the ordinary wildcard behavior of individual rules intact.
+The inventory queries actual Bazel rules including generated and manual targets. Assign every new test to exactly one explicit suite in [the registry](../../tests/ci_suites.bzl). A Rust integration test that needs Bazel-generated crates belongs in `crates/<package>/tests/bazel/`. The inventory checks each top-level Rust file in that directory against an executable test's `crate_root`. Cargo continues to discover standalone tests in `tests/`. A new suite also needs an invocation in CI or a documented platform exception. Run a group with `bazel test //tests:ci_regression`. A manual tag on a suite leaves the ordinary wildcard behavior of individual rules intact.
 
 | Stage | Selection |
 | --- | --- |
-| Push to main | Check changed Rust files, release metadata, module layout, host types, CI tools and core and syntax tests |
-| PR, manual full CI and release candidates | Core, regression, media, host tests, editor, game smoke tests, software Vulkan pixel checks and macOS headless performance |
-| Manual full CI and release candidates | Remaining game groups, GPU and damage tests |
+| Push to main | Check changed Rust files, release metadata, module layout, host types, CI tools, core and syntax tests. A second job runs runtime, layout, interpreter, parity and affected host tests |
+| PR, nightly, manual full CI and release candidates | Core, regression, media, host tests, editor, game smoke tests, software Vulkan pixel checks and macOS headless performance |
+| Nightly, manual full CI and release candidates | Remaining game groups, GPU and damage tests |
 | Scheduled Linux run | Examples, playthroughs, 3D and GPU examples using Vulkan software rendering |
 | Specific environments | Mobile device tests and desktop window tests require their platform harnesses. Hardware spatial testing uses the `spatial-gpu` workflow input. Packaging and Python have separate steps. |
+
+Changes to the media backend, FFmpeg build options and playback fixtures run `bazel test --config=media //tests:ci_media //tests:ci_voice` separately. The ordinary FFmpeg graph omits file and network protocols needed by these tests.
+
+The five desktop hosts and Python wheels run on the scheduled build. Reproduce push selection locally with `python3 tools/ci/main_checks.py --before <previous-sha>`. Add `--run` to execute it. The selector follows the changed paths across the whole push, including deletions. It limits broad changes to mandatory, directly edited and domain-specific checks. A missing base triggers the full core suite.
+
+Scheduled Mac runs compare each measurement with the median of the previous seven distinct commits on the same chip, architecture and macOS major version. After three comparable samples, a rise above 20% for median latency or query cost, or 30% for P95, triggers two additional runs. A GitHub warning requires confirmation by the three-run median. The artifact contains the samples, reference revisions and up to 30 observations per machine class. A missing cache starts a new series. Correctness and work-count assertions remain blocking on every run.
 
 ## Choose a run
 
@@ -59,12 +65,14 @@ Omit the seed flag to run the full default corpus. The selected seed applies to 
 ~~~sh
 python3.12 -B tools/ci/game_mutations.py
 python3.12 -B tools/ci/game_mutations.py --case clock-boundary
+python3.12 -B tools/ci/game_mutations.py --case tick-clock --case tick-snapshot --case tick-mailbox
 ~~~
 
 The [mutation runner](game_mutations.py) copies the game package into temporary Bazel package roots. It first runs the exact test names selected by the cases on the unmodified package, then rebuilds one faulty production expression at a time. It disables optimization for the game test binary during this experiment. The regular regression gate still uses the optimized build.
 
 | Area | Faults exercised |
 | --- | --- |
+| Failed ticks | Leave the ECS clock ahead of the app, publish an incomplete world, consume mail before admission |
 | Simulation and navigation | Miss an exact clock boundary, cross a closed passage, ignore a wait cost |
 | Saves and diagnostics | Lose the film clock and pending cues, drop the ready queue, report mana for health |
 | Controls and combat | Drop a release during a rapid re-press, undercharge a skill |
@@ -94,6 +102,15 @@ python3 tools/ci/performance.py --profile /tmp/xrack-ui.gz --output /tmp/xrack-u
 ```
 
 The JSON report includes phase timings, property lookup data, code generation medians, generated bytes and the slowest Bazel actions. Compare timings only for similar hosts and cache states. Structural work counts, missing benchmark samples, generated byte limits and output stability are hard checks. The initial size limits allow approximately five percent headroom on the selected fixtures. Review fixture growth and generator changes before adjusting them.
+
+The report also checks the compiler-only Bazel driver against the full CLI for physics worlds, joints, repeated 3D nodes, host records, tables and signals. Each writes a separate Rust file. The report records the size only after the outputs match byte for byte.
+
+On a Mac, keep the history file between commits to exercise the same trend comparison as the scheduled job.
+
+```sh
+python3 tools/ci/ui_trend.py --report /tmp/xrack-ui.json \
+  --history /tmp/xrack-ui-history.json --output /tmp/xrack-ui-trend.json
+```
 
 To verify incremental compilation locally, build both table targets twice. Change a literal in `PropertyEffectProbe` only, rebuild with `--execution_log_json_file=/tmp/xrack-actions.json`, and inspect the `Rustc` target labels. Only `table_workload_probes` should need a new Rust compilation. Both generation actions may run. Restore your edit afterward.
 

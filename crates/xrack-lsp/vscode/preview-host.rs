@@ -9,7 +9,7 @@ use xrack_renderer_wgpu::{
     Renderer,
     preview::{GamepadInput, PreviewScene},
 };
-use xrack_runtime::Component;
+use xrack_runtime::{Component, ComponentExt};
 
 fn send_frame(
     preview: &mut PreviewScene,

@@ -1,4 +1,4 @@
-use super::{ArrangeContext, Item, ItemAction, ItemEvent, ItemPaint, ItemRef, MeasureContext};
+use super::{ArrangeContext, ItemAction, ItemEvent, ItemPaint, ItemRef, MeasureContext, TypedItem};
 use crate::grid::Placement;
 use crate::{LayoutNode, NavigationKey, Point, Rect, Size, TextMeasurer, place_in_direction};
 use xrack_runtime::ItemKind;
@@ -117,7 +117,10 @@ impl CalendarGeometry {
 
     fn with_layout_direction(node: &Node, bounds: Rect, direction: LayoutDirection) -> Self {
         let state = CalendarState::from_node(node);
-        let week_start = node.int("week-start").unwrap_or(1).clamp(1, 7);
+        let week_start = node
+            .field(xrack_runtime::fields::calendar::WEEK_START)
+            .unwrap_or(1)
+            .clamp(1, 7);
         let part = CalendarPart::from_node(node);
         let cells = if part == CalendarPart::DayOfWeekRow {
             [None; 42]
@@ -360,8 +363,9 @@ impl CalendarGeometry {
     }
 }
 
-impl Item for Calendar {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Calendar {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.framed(is_calendar_control(cx.node.kind), Content::Calendar)
     }

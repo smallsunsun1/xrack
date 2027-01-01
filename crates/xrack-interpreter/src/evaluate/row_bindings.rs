@@ -145,16 +145,16 @@ impl Instance {
         model: &Model,
         index: usize,
         key: xrack_runtime::RowKey,
-        expected: &Value,
+        expected: xrack_runtime::PropertyRef<'_>,
     ) -> bool {
         match model {
             Model::Records(records) => records.model().row_matches(index, key, |record| {
-                record.field_path(&field.path) == Some(expected)
+                record.field_path(&field.path).map(Value::property_ref) == Some(expected)
             }),
             Model::Strings(strings) if field.path.is_empty() => strings.row_matches(
                 index,
                 key,
-                |text| matches!(expected, Value::String(value) if value == text),
+                |text| matches!(expected, xrack_runtime::PropertyRef::String(value) if value == text),
             ),
             _ => false,
         }
@@ -163,7 +163,7 @@ impl Instance {
     pub(super) fn write_row_field(
         &self,
         field: &RowField,
-        expected: Option<&Value>,
+        expected: Option<xrack_runtime::PropertyRef<'_>>,
         value: Value,
     ) -> Result<bool> {
         self.prepare_row_field_write(
@@ -178,7 +178,7 @@ impl Instance {
     pub(crate) fn prepare_row_field_write(
         &self,
         field: &RowField,
-        expected: Option<&Value>,
+        expected: Option<xrack_runtime::PropertyRef<'_>>,
         value: Value,
         available: impl FnOnce() -> Result<bool>,
         prepare: impl FnOnce(
@@ -279,7 +279,7 @@ impl Instance {
                 (Model::Strings(model), Value::String(value)) if field.path.is_empty() => {
                     let update = |text: &String| {
                         if expected.is_none_or(
-                            |expected| matches!(expected, Value::String(value) if value == text),
+                            |expected| matches!(expected, xrack_runtime::PropertyRef::String(value) if value == text),
                         ) {
                             Some(value)
                         } else {
@@ -302,7 +302,7 @@ impl Instance {
                 }
                 (Model::Records(records), value) => {
                     let update = |record: &xrack_runtime::RecordValue| {
-                        if expected.is_some() && record.field_path(&field.path) != expected {
+                        if expected.is_some() && record.field_path(&field.path).map(Value::property_ref) != expected {
                             return None;
                         }
                         if field.path.is_empty() {

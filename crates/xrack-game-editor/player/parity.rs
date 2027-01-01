@@ -1,6 +1,6 @@
 use player_ui::StudioPlayer;
 use std::{cell::RefCell, rc::Rc};
-use xrack_runtime::{Component, Value};
+use xrack_runtime::{Component, ComponentExt, Value};
 use xrack_testing::{Size, UiDriver};
 
 fn field_contact<C: Component>(

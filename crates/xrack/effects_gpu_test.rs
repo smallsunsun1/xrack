@@ -353,20 +353,20 @@ fn two_views_share_one_clock_and_feedback_stream() -> Test {
             let mut window = Node::new("Window", None);
             for (idx, kind) in ["CustomRender", "SceneView3D"].into_iter().enumerate() {
                 let mut n = Node::new(kind, None);
-                n.set_property("x", Length((idx * 256) as f64).into());
-                n.set_property("width", Length(256.).into());
-                n.set_property("height", Length(160.).into());
+                n.write_input("x", Length((idx * 256) as f64));
+                n.write_input("width", Length(256.));
+                n.write_input("height", Length(160.));
                 if idx == 0 {
-                    n.set_property("revision", Value::Int(frame));
-                    n.set_property("renderer", Value::String(key.into()));
+                    n.write_input("revision", frame);
+                    n.write_input("renderer", String::from(key));
                 } else {
-                    n.set_property("render-extensions", Value::StringList(vec![key.to_owned()]));
-                    n.set_property("render-extension-revision", Value::Int(frame));
-                    n.set_property("camera-yaw", 0.0f64.into());
-                    n.set_property("camera-pitch", 0.0f64.into());
-                    n.set_property("camera-distance", 7.0f64.into());
+                    n.write_input("render-extensions", vec![key.to_owned()]);
+                    n.write_input("render-extension-revision", frame);
+                    n.write_input("camera-yaw", 0.0f64);
+                    n.write_input("camera-pitch", 0.0f64);
+                    n.write_input("camera-distance", 7.0f64);
                 }
-                window.children.push(n);
+                window.push_child(n);
             }
             window
         };
@@ -939,15 +939,15 @@ fn baked_billboard_uses_no_storage_buffers_and_rejects_stale_data() -> Test {
     let _binding = player.register(key)?;
     let mut window = Node::new("Window", None);
     let mut n = Node::new("CustomRender", None);
-    n.set_property("renderer", Value::String(key.into()));
-    n.set_property("width", Length(256.).into());
-    n.set_property("height", Length(160.).into());
-    window.children.push(n);
+    n.write_input("renderer", String::from(key));
+    n.write_input("width", Length(256.));
+    n.write_input("height", Length(160.));
+    window.push_child(n);
     player.seek(21)?;
     let _ = renderer.snapshot(&window, 256, 160, 1., &Default::default())?;
     assert_eq!(player.backend(), Some(Backend::Flipbook));
     player.seek(1_000_000)?;
-    window.children[0].set_property("revision", Value::Int(22));
+    window.children_mut()[0].write_input("revision", 22_i64);
     let _ = renderer.snapshot(&window, 256, 160, 1., &Default::default())?;
     assert_eq!(player.simulated(), 1_000_000);
     player.prefer(Preference::Flipbook)?;
@@ -959,7 +959,7 @@ fn baked_billboard_uses_no_storage_buffers_and_rejects_stale_data() -> Test {
     // itself uses a single bounded slot and would drop two real frames.
     player.feedback(3);
     player.inspect(true);
-    window.children[0].set_property("revision", Value::Int(24));
+    window.children_mut()[0].write_input("revision", 24_i64);
     let _ = renderer.snapshot(&window, 256, 160, 1., &Default::default())?;
     assert_eq!(player.backend(), Some(Backend::Host));
     let frames = player.poll()?;
@@ -972,7 +972,7 @@ fn baked_billboard_uses_no_storage_buffers_and_rejects_stale_data() -> Test {
     assert_eq!(player.dropped_captures(), 0);
     player.feedback(1);
     player.seek(1_000_006)?;
-    window.children[0].set_property("revision", Value::Int(25));
+    window.children_mut()[0].write_input("revision", 25_i64);
     let _ = renderer.snapshot(&window, 256, 160, 1., &Default::default())?;
     let limited = player.poll()?;
     assert_eq!(limited.len(), 1);
@@ -982,7 +982,7 @@ fn baked_billboard_uses_no_storage_buffers_and_rejects_stale_data() -> Test {
     player.inspect(true);
     player.inspect(false);
     player.seek(1_000_016)?;
-    window.children[0].set_property("revision", Value::Int(26));
+    window.children_mut()[0].write_input("revision", 26_i64);
     let _ = renderer.snapshot(&window, 256, 160, 1., &Default::default())?;
     let business = player.poll()?;
     assert_eq!(business.len(), 10);
@@ -1176,10 +1176,10 @@ fn gameplay_to_gpu_to_ecs_round_trip_preserves_declared_values() -> Test {
     player.seek(1)?;
     let mut window = Node::new("Window", None);
     let mut item = Node::new("CustomRender", None);
-    item.set_property("renderer", Value::String("test/feedback".into()));
-    item.set_property("width", Length(144.).into());
-    item.set_property("height", Length(96.).into());
-    window.children.push(item);
+    item.write_input("renderer", "test/feedback");
+    item.write_input("width", Length(144.));
+    item.write_input("height", Length(96.));
+    window.push_child(item);
     let mut renderer = pollster::block_on(xrack::renderer::Renderer::new(
         w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -1262,13 +1262,13 @@ fn scene_extension_follows_replaced_models_and_emits_contacts_against_a_rotated_
         let mut view = Node::new("SceneView3D", None);
         let model = record_objects(&RecordList::new("Wall", vec![body(x)]), |_| None, |_| None);
         assert_eq!(model.collision_geometry().objects().len(), 1);
-        view.set_property("model", Value::SceneObjects(model));
-        view.set_property("width", Length(128.).into());
-        view.set_property("height", Length(112.).into());
-        view.set_property("render-extensions", Value::StringList(vec![key.to_owned()]));
-        view.set_property("render-extension-revision", Value::Int(tick));
+        view.write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
+        view.write_input("width", Length(128.));
+        view.write_input("height", Length(112.));
+        view.write_input("render-extensions", vec![key.to_owned()]);
+        view.write_input("render-extension-revision", tick);
         let mut window = Node::new("Window", None);
-        window.children.push(view);
+        window.push_child(view);
         player.seek(tick as u64)?;
         renderer.snapshot(&window, 128, 112, 1., &Default::default())?;
         let captured = player.poll()?;
@@ -1345,11 +1345,11 @@ fn srgb_pages_light_in_linear_space_and_round_trip_to_custom_render() -> Test {
     let key = "test/color-transfer";
     let _binding = Stage::register(key, stage)?;
     let mut item = Node::new("CustomRender", None);
-    item.set_property("renderer", Value::String(key.into()));
-    item.set_property("width", Length(256.).into());
-    item.set_property("height", Length(160.).into());
+    item.write_input("renderer", String::from(key));
+    item.write_input("width", Length(256.));
+    item.write_input("height", Length(160.));
     let mut window = Node::new("Window", None);
-    window.children.push(item);
+    window.push_child(item);
     let frame = renderer.snapshot(&window, 256, 160, 1., &Default::default())?;
     let value = frame.rgba.as_chunks::<4>().0[256 * 80 + 128];
     assert!(
@@ -1418,11 +1418,11 @@ fn dormant_views_rejoin_at_absolute_time_without_forwarding_historical_bursts() 
         let render = |i| {
             let mut window = Node::new("Window", None);
             let mut n = Node::new("CustomRender", None);
-            n.set_property("renderer", Value::String(key.into()));
-            n.set_property("width", Length(128.).into());
-            n.set_property("height", Length(80.).into());
-            n.set_property("revision", Value::Int(i));
-            window.children.push(n);
+            n.write_input("renderer", String::from(key));
+            n.write_input("width", Length(128.));
+            n.write_input("height", Length(80.));
+            n.write_input("revision", i);
+            window.push_child(n);
             window
         };
         let hidden = Some(Allowance {

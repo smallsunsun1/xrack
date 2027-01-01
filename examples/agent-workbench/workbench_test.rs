@@ -27,10 +27,10 @@ use xrack_layout::{
 };
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    Color, ColorScheme, Component, ControlAction, EventResult, FileDialogMode, Image, KeyEvent,
-    KeyModifiers, KeyPhase, Length, LocaleContext, NativeDialogOptions, NativeDialogQueue,
-    NativeDialogResult, Node, Orientation, RecordList, RecordValue, StyledLink, StyledText, Value,
-    combo_text,
+    Color, ColorScheme, Component, ComponentExt, ControlAction, EventResult, FileDialogMode, Image,
+    KeyEvent, KeyModifiers, KeyPhase, Length, LocaleContext, NativeDialogOptions,
+    NativeDialogQueue, NativeDialogResult, Node, Orientation, RecordList, RecordValue, StyledLink,
+    StyledText, Value, combo_text,
 };
 use xrack_testing::{ActivationKey, Size, UiDriver};
 
@@ -4402,6 +4402,7 @@ fn completed_activity_can_be_expanded_with_the_answer_visible_in_both_backends()
 fn exercise_code_section<C: Component>(
     component: C,
     calls: &RefCell<Vec<String>>,
+    start: usize,
     source_code: &str,
 ) {
     let mut ui = UiDriver::headless(component, Size::new(1120.0, 760.0));
@@ -4439,7 +4440,7 @@ fn exercise_code_section<C: Component>(
     assert_eq!(
         calls.borrow().as_slice(),
         [
-            format!("0:8:{source_code}"),
+            format!("0:{start}:{source_code}"),
             "workspace-file:src/lib.rs:7".into()
         ]
     );
@@ -4448,11 +4449,24 @@ fn exercise_code_section<C: Component>(
 #[test]
 fn fenced_code_buttons_copy_exact_text_and_keep_prose_links_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
-    let source_code = format!("{}let π = 7;\n", "// waiting\n".repeat(78));
-    let source = format!("[源码](workspace-file:src/lib.rs:7)\n\n```rust\n{source_code}```");
+    // The closing fence consumes one LF. An additional authored newline
+    // belongs to the copied text. Exercise both forms on both backends.
+    for ending in ["", "\n"] {
+        let code = format!("{}let π = 7;{ending}", "// waiting\n".repeat(78));
+        check_fenced_copy(&code)?;
+    }
+    Ok(())
+}
+
+fn check_fenced_copy(source_code: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let source = format!("[源码](workspace-file:src/lib.rs:7)\n\n```rust\n{source_code}\n```");
     let body = StyledText::from_markdown(&source)?;
+    let prefix = "源码\n";
+    assert_eq!(body.text(), format!("{prefix}{source_code}"));
     let sections = transcript_search::fenced_sections(&source, &body);
     assert_eq!(sections.len(), 2);
+    assert_eq!(sections[1].start, prefix.len());
+    assert_eq!(sections[1].body.text(), source_code);
     let mut window = AgentWorkbench::new();
     window.model_entries().push(TranscriptEntry {
         kind: "assistant".into(),
@@ -4480,7 +4494,7 @@ fn fenced_code_buttons_copy_exact_text_and_keep_prose_links_in_both_backends()
     });
     let opened = calls.clone();
     window.on_open_workspace_reference(move |href| opened.borrow_mut().push(href));
-    exercise_code_section(window, &calls, &source_code);
+    exercise_code_section(window, &calls, prefix.len(), source_code);
     calls.borrow_mut().clear();
 
     let view = workbench_program()?.create("AgentWorkbench")?;
@@ -4548,7 +4562,7 @@ fn fenced_code_buttons_copy_exact_text_and_keep_prose_links_in_both_backends()
         opened.borrow_mut().push(href.clone());
         Ok(None)
     })?;
-    exercise_code_section(view, &calls, &source_code);
+    exercise_code_section(view, &calls, prefix.len(), source_code);
     Ok(())
 }
 

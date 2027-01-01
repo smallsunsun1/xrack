@@ -1,24 +1,35 @@
 use crate::OperationKind;
 use std::collections::{BTreeMap, BTreeSet};
+use xrack_ir::host::{
+    HostCallback, HostComponent, HostProperty, HostRecord, HostSchema, HostSignal,
+};
 
 use serde_json::{Value, json};
-use xrack_syntax::ast::Type;
 
 use crate::{Module, RecordDeclRef};
 
 /// Public host-facing declarations shared by the native binding generators.
 /// Include only record and enum declarations reachable from exported members.
-pub fn host_interface(module: &Module) -> Result<Value, String> {
+pub fn host_interface(module: &Module) -> Result<HostSchema, String> {
     Ok(HostInterface::from_module(module)?.schema)
 }
 
 fn describe_module(module: &Module) -> Result<HostInterface, String> {
-    let declarations = module
+    let records = module
         .operations()
         .filter(|op| op.kind() == OperationKind::RecordDecl)
-        .map(|op| RecordDeclRef::from_operation(op).map(|record| (record.name, record)))
+        .map(|op| {
+            RecordDeclRef::from_operation(op).map(|record| {
+                (
+                    record.name.to_owned(),
+                    HostRecord {
+                        fields: record.fields,
+                        variants: record.variants,
+                    },
+                )
+            })
+        })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
-    let mut records = BTreeMap::new();
     let mut components = BTreeMap::new();
     let mut resets = BTreeMap::<String, BTreeSet<String>>::new();
     for component in module.operations().filter(|op| {
@@ -35,7 +46,6 @@ fn describe_module(module: &Module) -> Result<HostInterface, String> {
                         .operand(0)
                         .ok_or("property value is missing")?
                         .xr_type()?;
-                    add_type(&ty, &declarations, &mut records)?;
                     if child.host_writable() && child.attribute("mode") != Some("once") {
                         resets
                             .entry(name.to_owned())
@@ -43,20 +53,22 @@ fn describe_module(module: &Module) -> Result<HostInterface, String> {
                             .insert(child.attr("name")?.to_owned());
                     }
                     properties.insert(
-                        child.attr("name")?,
-                        json!({
-                            "type": ty,
-                            "writable": child.host_writable(),
-                        }),
+                        child.attr("name")?.to_owned(),
+                        HostProperty {
+                            ty,
+                            writable: child.host_writable(),
+                        },
                     );
                 }
                 OperationKind::Callback if child.attribute("xr.private") != Some("true") => {
                     let arguments = child.parameters()?;
-                    for argument in &arguments {
-                        add_type(&argument.ty, &declarations, &mut records)?;
-                    }
                     if child.attribute("xr.signal") == Some("true") {
-                        signals.insert(child.attr("name")?, json!({"parameters": arguments}));
+                        signals.insert(
+                            child.attr("name")?.to_owned(),
+                            HostSignal {
+                                parameters: arguments,
+                            },
+                        );
                         continue;
                     }
                     let result = child
@@ -68,86 +80,54 @@ fn describe_module(module: &Module) -> Result<HostInterface, String> {
                                 .xr_type()
                         })
                         .transpose()?;
-                    if let Some(ty) = &result {
-                        add_type(ty, &declarations, &mut records)?;
-                    }
-                    let mut signature = json!({
-                        "parameters": arguments,
-                        "result": result,
-                        "pure": child.attribute("pure") == Some("true"),
-                    });
-                    if child.attribute("xr.method") == Some("true") {
-                        signature["method"] = json!(true);
-                    }
-                    callbacks.insert(child.attr("name")?, signature);
+                    callbacks.insert(
+                        child.attr("name")?.to_owned(),
+                        HostCallback {
+                            parameters: arguments,
+                            result,
+                            pure: child.attribute("pure") == Some("true"),
+                            method: child.attribute("xr.method") == Some("true"),
+                        },
+                    );
                 }
                 _ => {}
             }
         }
-        let mut entry = json!({
-            "global": component.attribute("global") == Some("true"),
-            "properties": properties,
-            "callbacks": callbacks,
-        });
-        if !signals.is_empty() {
-            entry["signals"] = json!(signals);
-        }
-        components.insert(name, entry);
+        components.insert(
+            name.to_owned(),
+            HostComponent {
+                global: component.attribute("global") == Some("true"),
+                properties,
+                callbacks,
+                signals,
+            },
+        );
     }
     Ok(HostInterface {
-        schema: json!({"version": 1, "components": components, "records": records}),
-        resets,
+        schema: HostSchema::from_exports(components, records, resets)?,
     })
-}
-
-fn add_type<'a>(
-    ty: &Type,
-    declarations: &BTreeMap<&'a str, RecordDeclRef<'a>>,
-    records: &mut BTreeMap<&'a str, Value>,
-) -> Result<(), String> {
-    let (Type::Record(name) | Type::RecordList(name)) = ty else {
-        return Ok(());
-    };
-    let record = declarations
-        .get(name.as_ref())
-        .ok_or_else(|| format!("missing declaration for host type {name}"))?;
-    if records.contains_key(record.name) {
-        return Ok(());
-    }
-    records.insert(
-        record.name,
-        json!({"fields": record.fields, "variants": record.variants}),
-    );
-    for field in record
-        .fields
-        .iter()
-        .chain(record.variants.iter().flat_map(|variant| &variant.fields))
-    {
-        add_type(&field.ty, declarations, records)?;
-    }
-    Ok(())
 }
 
 /// Owned contract retained after the native MLIR context has been released.
 #[derive(Debug, PartialEq)]
 pub struct HostInterface {
-    schema: Value,
-    // Reset methods are specific to Rust. Keep them out of the portable
-    // ui.json schema consumed by Swift, Kotlin and the other native bindings.
-    resets: BTreeMap<String, BTreeSet<String>>,
+    schema: HostSchema,
 }
 
 impl HostInterface {
+    pub fn schema(&self) -> &HostSchema {
+        &self.schema
+    }
     pub fn from_module(module: &Module) -> Result<Self, String> {
         describe_module(module)
     }
 
     pub fn includes_record(&self, name: &str) -> bool {
-        self.schema["records"].get(name).is_some()
+        self.schema.records.contains_key(name)
     }
 
     pub fn includes_global(&self, name: &str) -> bool {
-        self.schema["components"][name]["global"] == true
+        self.schema.components.get(name).is_some_and(|c| c.global)
     }
 
     /// Native hosts address root members by name and exported globals as
@@ -169,21 +149,28 @@ impl HostInterface {
     /// The facade exposes every exported global, even if the UI never reads
     /// it. Other windows and their private payload types stay independent.
     pub fn live_component_json(&self, name: &str) -> Result<String, String> {
-        let component = self.schema["components"]
+        let component = self
+            .schema
+            .components
             .get(name)
             .ok_or_else(|| format!("missing host component {name}"))?;
         let mut components = BTreeMap::from([(name, component)]);
-        let mut records = self.component_records(component);
+        let mut records = self.schema.reachable_records(component.types());
         for (global, declaration) in self.globals() {
             components.insert(global, declaration);
-            records.extend(self.component_records(declaration));
+            records.extend(self.schema.reachable_records(declaration.types()));
         }
         let resets: BTreeMap<_, _> = components
             .keys()
-            .filter_map(|name| self.resets.get(*name).map(|properties| (*name, properties)))
+            .filter_map(|name| {
+                self.schema
+                    .resets
+                    .get(*name)
+                    .map(|properties| (*name, properties))
+            })
             .collect();
         Ok(json!({
-            "version": self.schema["version"],
+            "version": self.schema.version,
             "components": components,
             "records": records,
             "resets": resets,
@@ -191,13 +178,12 @@ impl HostInterface {
         .to_string())
     }
 
-    fn globals(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.schema["components"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(_, declaration)| declaration["global"] == true)
-            .map(|(name, declaration)| (name.as_str(), declaration))
+    fn globals(&self) -> impl Iterator<Item = (&str, &HostComponent)> {
+        self.schema
+            .components
+            .iter()
+            .filter(|(_, c)| c.global)
+            .map(|(k, c)| (k.as_str(), c))
     }
 
     /// Check the generated root and its compiled global accessors before
@@ -207,9 +193,10 @@ impl HostInterface {
         for (global, _) in self.globals() {
             self.check_live_component(other, global)?;
         }
-        for (owner, properties) in &self.resets {
+        for (owner, properties) in &self.schema.resets {
             if let Some(property) = properties.iter().find(|property| {
                 !other
+                    .schema
                     .resets
                     .get(owner)
                     .is_some_and(|next| next.contains(*property))
@@ -224,29 +211,17 @@ impl HostInterface {
 
     /// Read the contract embedded in a generated Rust host once per instance.
     pub fn from_json(source: &str) -> Result<Self, String> {
-        let mut value: Value = serde_json::from_str(source).map_err(|error| error.to_string())?;
-        if value["version"] != 1
-            || !value["components"].is_object()
-            || !value["records"].is_object()
-        {
-            return Err("unsupported XRack host interface".into());
-        }
-        let resets = value
-            .as_object_mut()
-            .and_then(|fields| fields.remove("resets"))
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|error| error.to_string())?
-            .unwrap_or_default();
         Ok(Self {
-            schema: value,
-            resets,
+            schema: HostSchema::parse(source)?,
         })
     }
 
     pub fn check(&self, expected: &str) -> Result<(), String> {
-        let expected: Value = serde_json::from_str(expected).map_err(|error| error.to_string())?;
-        if self.schema != expected {
+        let expected = HostSchema::parse(expected).map_err(|e| {
+            format!("public interface differs from the generated host interface: {e}")
+        })?;
+        if self.schema.components != expected.components || self.schema.records != expected.records
+        {
             return Err("public interface differs from the generated host interface".into());
         }
         Ok(())
@@ -262,22 +237,23 @@ impl HostInterface {
         let mut properties = BTreeMap::new();
         for name in names {
             let (owner, member) = self.member_path(name)?;
-            let property =
-                &self.schema["components"][owner.unwrap_or(component)]["properties"][member];
-            if property["writable"] != true {
-                return Err(format!("XRack property {name} is missing or read-only"));
-            }
-            properties.insert(name, &property["type"]);
+            let property = self
+                .schema
+                .components
+                .get(owner.unwrap_or(component))
+                .and_then(|c| c.properties.get(member))
+                .filter(|p| p.writable)
+                .ok_or_else(|| format!("XRack property {name} is missing or read-only"))?;
+            properties.insert(name, &property.ty);
         }
-        let records = self.reachable_records(properties.values().copied().collect());
+        let records = self.schema.reachable_records(properties.values().copied());
         Ok(json!({"properties": properties, "records": records}))
     }
 
     /// Only compare schemas reachable from this component. Independent UI
     /// exports in the same module can evolve during a live editing session.
     pub fn compatible_component(&self, other: &Self, name: &str) -> bool {
-        let component = &self.schema["components"][name];
-        component == &other.schema["components"][name]
+        self.schema.components.get(name) == other.schema.components.get(name)
             && self.check_live_component(other, name).is_ok()
     }
 
@@ -285,110 +261,75 @@ impl HostInterface {
     /// UI experiments with additional properties. Callbacks and signals are
     /// exact because the application may need to provide a handler or slot.
     pub fn check_live_component(&self, other: &Self, name: &str) -> Result<(), String> {
-        let component = &self.schema["components"][name];
-        let candidate = &other.schema["components"][name];
         let changed = |detail: String| {
             format!("public interface of {name} changed ({detail}). Rebuild the application.")
         };
-        if component.is_null() || candidate.is_null() || component["global"] != candidate["global"]
-        {
-            return Err(changed(
-                "missing component or different component kind".into(),
-            ));
-        }
-        let properties = component["properties"]
-            .as_object()
-            .ok_or_else(|| changed("missing property declarations".into()))?;
-        for (key, field) in properties {
-            if field != &candidate["properties"][key] {
+        let (component, candidate) = self
+            .schema
+            .components
+            .get(name)
+            .zip(other.schema.components.get(name))
+            .filter(|(a, b)| a.global == b.global)
+            .ok_or_else(|| changed("missing component or different component kind".into()))?;
+        for (key, field) in &component.properties {
+            if Some(field) != candidate.properties.get(key) {
                 return Err(changed(format!(
                     "property {key} was removed, retyped or changed access"
                 )));
             }
         }
-        for (section, kind) in [("callbacks", "callback"), ("signals", "signal")] {
-            let old = &component[section];
-            let new = &candidate[section];
-            if old != new {
-                let key = [old, new]
-                    .into_iter()
-                    .filter_map(Value::as_object)
-                    .flat_map(|members| members.keys())
-                    .find(|key| old[*key] != new[*key])
-                    .map_or("", String::as_str);
+        fn difference<'a, T: PartialEq>(
+            a: &'a BTreeMap<String, T>,
+            b: &'a BTreeMap<String, T>,
+        ) -> Option<&'a str> {
+            a.keys()
+                .chain(b.keys())
+                .find(|key| a.get(*key) != b.get(*key))
+                .map(String::as_str)
+        }
+        for (kind, key) in [
+            (
+                "callback",
+                difference(&component.callbacks, &candidate.callbacks),
+            ),
+            ("signal", difference(&component.signals, &candidate.signals)),
+        ] {
+            if let Some(key) = key {
                 return Err(changed(format!(
                     "{kind} {key} was added, removed or changed"
                 )));
             }
         }
-        for (record, schema) in self.component_records(component) {
-            if schema != &other.schema["records"][record] {
+        for (record, schema) in self.schema.reachable_records(component.types()) {
+            if Some(schema) != other.schema.records.get(record) {
                 return Err(changed(format!("record or enum {record} changed")));
             }
         }
         Ok(())
     }
 
-    fn component_records<'a>(&'a self, component: &'a Value) -> BTreeMap<&'a str, &'a Value> {
-        let mut pending = Vec::new();
-        if let Some(properties) = component["properties"].as_object() {
-            pending.extend(properties.values().map(|field| &field["type"]));
-        }
-        for callbacks in ["callbacks", "signals"]
-            .into_iter()
-            .filter_map(|key| component[key].as_object())
-        {
-            for callback in callbacks.values() {
-                pending.push(&callback["result"]);
-                pending.extend(
-                    callback["parameters"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|field| &field["ty"]),
-                );
-            }
-        }
-        self.reachable_records(pending)
-    }
-
-    /// Check values carried between two runtime generations. A temporary
-    /// property can outlive a change only if its whole payload still matches.
+    /// Only writable properties with an unchanged transitive payload can be restored.
     pub fn compatible_property(&self, other: &Self, component: &str, name: &str) -> bool {
-        let property = &self.schema["components"][component]["properties"][name];
-        property["writable"] == true
-            && property == &other.schema["components"][component]["properties"][name]
+        let Some(property) = self
+            .schema
+            .components
+            .get(component)
+            .and_then(|c| c.properties.get(name))
+        else {
+            return false;
+        };
+        property.writable
+            && Some(property)
+                == other
+                    .schema
+                    .components
+                    .get(component)
+                    .and_then(|c| c.properties.get(name))
             && self
-                .reachable_records(vec![&property["type"]])
+                .schema
+                .reachable_records([&property.ty])
                 .into_iter()
-                .all(|(name, schema)| schema == &other.schema["records"][name])
-    }
-
-    fn reachable_records<'a>(
-        &'a self,
-        mut pending: Vec<&'a Value>,
-    ) -> BTreeMap<&'a str, &'a Value> {
-        let mut records = BTreeMap::new();
-        while let Some(ty) = pending.pop() {
-            let Some(ty) = ty.as_str() else { continue };
-            let record = ty.trim_start_matches('[').trim_end_matches(']');
-            let schema = &self.schema["records"][record];
-            if schema.is_null() || records.insert(record, schema).is_some() {
-                continue;
-            }
-            for item in
-                std::iter::once(schema).chain(schema["variants"].as_array().into_iter().flatten())
-            {
-                pending.extend(
-                    item["fields"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|field| &field["ty"]),
-                );
-            }
-        }
-        records
+                .all(|(key, schema)| Some(schema) == other.schema.records.get(key))
     }
 }
 

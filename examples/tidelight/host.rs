@@ -139,7 +139,7 @@ pub fn mount(game: Harbor, locale: &str, realtime: bool) -> Result<Host> {
     let mut ui = Tidelight::new();
     let context = xrack_runtime::LocaleContext::default();
     context.set_locale(locale)?;
-    xrack_runtime::Component::set_locale_context(&ui, context);
+    xrack_runtime::ComponentExt::set_locale_context(&ui, context);
     ui.set_canvas(name);
     if realtime {
         ui.set_sounds(game.shelf.sounds.clone());

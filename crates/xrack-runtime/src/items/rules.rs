@@ -2,10 +2,10 @@
 //! A family can refine that decision using the actual nodes and their parent.
 use super::graphics::{Area2D, Camera2D, CustomRender, Rectangle, SceneView3D, Spatial, Text};
 use super::{ComboBox, Image, Native, PageLayout, PageView, Progress, Slider, TextInput};
-use crate::{ItemKind, Node, PropertyId as Id, PropertyKey, UpdatePlan};
+use crate::{ItemKind, Node, NodeChanges, PropertyId as Id, PropertyKey, UpdatePlan};
 use xrack_syntax::{item_schema::PropertyEffect, property::LayoutClass};
 
-pub(super) type Key = PropertyKey<'static>;
+pub(super) type Key<'a> = PropertyKey<'a>;
 
 #[derive(Clone, Copy)]
 pub(super) enum HeightPolicy {
@@ -24,6 +24,12 @@ pub(super) trait ItemRules {
     fn measure(&self, _: &Comparison<'_>, _: Key, _: PropertyEffect) -> Option<bool> {
         None
     }
+    /// Extra effects of prepared, control-specific fields. Geometry and
+    /// paint are still checked against the regular property declarations.
+    fn input_changes(&self, _: &Comparison<'_>) -> NodeChanges {
+        NodeChanges::default()
+    }
+
     fn features(&self, _: &Node) -> u32 {
         0
     }
@@ -79,13 +85,35 @@ fn rules(kind: ItemKind) -> &'static dyn ItemRules {
     }
 }
 
+/// Which geometry the caller has already resolved.
+#[derive(Clone, Copy)]
+pub(crate) enum LayoutComparison {
+    /// Reuse the complete placed frame.
+    Frame,
+    /// The root position is supplied independently.
+    Local,
+    /// Transforms can be projected, but the parent may measure x and y.
+    Measurement,
+    /// Record both position and transform as separate changes.
+    Intrinsic,
+}
+
+impl LayoutComparison {
+    pub(super) fn ignores_transform(self) -> bool {
+        matches!(self, Self::Measurement | Self::Intrinsic)
+    }
+
+    fn ignores_position(self) -> bool {
+        matches!(self, Self::Local | Self::Intrinsic)
+    }
+}
+
 pub(crate) struct Comparison<'a> {
     pub(super) before: &'a Node,
     pub(super) after: &'a Node,
     pub(super) parent: Option<ItemKind>,
-    pub(super) ignore_transform: bool,
+    pub(super) scope: LayoutComparison,
     pub(super) custom_paint: bool,
-    local: bool,
     plan: UpdatePlan,
 }
 
@@ -94,15 +122,13 @@ impl<'a> Comparison<'a> {
         before: &'a Node,
         after: &'a Node,
         parent: Option<ItemKind>,
-        local: bool,
-        ignore_transform: bool,
+        scope: LayoutComparison,
     ) -> Self {
         Self {
             before,
             after,
             parent,
-            local,
-            ignore_transform,
+            scope,
             plan: before.shared_update_plan(after),
             custom_paint: before.kind == ItemKind::CustomItem
                 && before.kind == after.kind
@@ -124,11 +150,16 @@ impl<'a> Comparison<'a> {
             && fixed(self.after)
     }
 
+    pub(crate) fn input_changes(&self) -> NodeChanges {
+        rules(self.before.kind).input_changes(self)
+    }
+
     pub(crate) fn measures(&self, key: Key, effect: PropertyEffect) -> bool {
         match key.id() {
-            Some(Id::X | Id::Y) if self.local => return false,
+            Some(Id::X | Id::Y) if self.scope.ignores_position() => return false,
             Some(id)
-                if self.ignore_transform && id.layout_class() == Some(LayoutClass::Transform) =>
+                if self.scope.ignores_transform()
+                    && id.layout_class() == Some(LayoutClass::Transform) =>
             {
                 return false;
             }

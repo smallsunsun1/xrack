@@ -12,7 +12,7 @@ pub fn dashboard_scene(columns: usize, rows: usize, overlays: bool) -> Node {
     let place = |kind, bounds: [f64; 4]| {
         let mut node = Node::new(kind, None);
         for (name, value) in ["x", "y", "width", "height"].into_iter().zip(bounds) {
-            node.properties.insert(name, Length(value).into());
+            node.write_input(name, Length(value));
         }
         node
     };
@@ -20,43 +20,34 @@ pub fn dashboard_scene(columns: usize, rows: usize, overlays: bool) -> Node {
         ItemKind::Rectangle,
         [0.0, 0.0, columns as f64 * 15.0, rows as f64 * 8.0],
     );
-    panel
-        .properties
-        .insert("background", Color(0xf4f4f9ff).into());
-    panel.properties.insert("clip", true.into());
+    panel.write_input("background", Color(0xf4f4f9ff));
+    panel.write_input("clip", true);
     for index in 0..columns * rows {
         let x = (index % columns * 15 + 2) as f64;
         let y = (index / columns * 8 + 2) as f64;
         let mut tile = place(ItemKind::Rectangle, [x, y, 12.0, 5.0]);
-        tile.properties.insert(
+        tile.write_input(
             "background",
-            Color([0x6484a0ff, 0x759da6ff, 0x251c42ff, 0x5681a9ff][index % 4]).into(),
+            Color([0x6484a0ff, 0x759da6ff, 0x251c42ff, 0x5681a9ff][index % 4]),
         );
         tile.mark_paint_only_background();
-        panel.children.push(tile);
+        panel.push_child(tile);
     }
     if overlays {
         let mut card = place(ItemKind::Rectangle, [188.0, 1.0, 105.0, 33.0]);
-        card.properties
-            .insert("background", Color(0x345989a0).into());
-        card.properties.insert("border-radius", Length(5.0).into());
+        card.write_input("background", Color(0x345989a0));
+        card.write_input("border-radius", Length(5.0));
         let mut shade = place(ItemKind::Rectangle, [210.0, 10.0, 104.0, 28.0]);
-        shade
-            .properties
-            .insert("background", Color(0xffb74277).into());
+        shade.write_input("background", Color(0xffb74277));
         let mut label = place(ItemKind::Label, [193.0, 1.0, 120.0, 18.0]);
-        label
-            .properties
-            .insert("text", "Rendering status".to_owned().into());
-        label.properties.insert("font-size", Length(12.0).into());
-        label.properties.insert("color", Color(0x342259ff).into());
-        panel.children.extend([card, shade, label]);
+        label.write_input("text", "Rendering status".to_owned());
+        label.write_input("font-size", Length(12.0));
+        label.write_input("color", Color(0x342259ff));
+        panel.extend_children([card, shade, label]);
     }
     let mut scene = Node::new(ItemKind::Window, None);
-    scene
-        .properties
-        .insert("background", Color(0xffffffff).into());
-    scene.children.push(panel);
+    scene.write_input("background", Color(0xffffffff));
+    scene.push_child(panel);
     scene
 }
 
@@ -69,7 +60,7 @@ pub fn device() -> TestResult<RenderDevice> {
 
 pub fn place(node: &mut Node, x: f32, y: f32, w: f32, h: f32) {
     for (key, n) in [("x", x), ("y", y), ("width", w), ("height", h)] {
-        node.properties.insert(key, Length(f64::from(n)).into());
+        node.write_input(key, Length(f64::from(n)));
     }
 }
 
@@ -77,29 +68,25 @@ pub struct Badge;
 
 pub fn tiles(clips: bool, handles: &[GeometryHandle]) -> Node {
     let mut scene = Node::new(ItemKind::Window, None);
-    scene
-        .properties
-        .insert("background", Color(0xffffffff).into());
+    scene.write_input("background", Color(0xffffffff));
     for (i, handle) in handles.iter().enumerate() {
         let mut badge = Node::new(ItemKind::CustomItem, None);
         badge.set_geometry_handle(handle);
-        badge
-            .properties
-            .insert("implementation", "bench-badge".to_owned().into());
+        badge.write_input("implementation", "bench-badge".to_owned());
         let x = (i % 16 * 32 + 2) as f32;
         let y = (i / 16 * 32 + 2) as f32;
         if clips {
             place(&mut badge, -4., -4., 28., 28.);
             for width in [20., 24., 28.] {
                 let mut clip = Node::new(ItemKind::Rectangle, None);
-                clip.properties.insert("clip", true.into());
+                clip.write_input("clip", true);
                 place(&mut clip, 2., 2., width, width);
-                clip.children.push(badge);
+                clip.push_child(badge);
                 badge = clip;
             }
         }
         place(&mut badge, x, y, 28., 28.);
-        scene.children.push(badge);
+        scene.push_child(badge);
     }
     scene
 }
@@ -125,16 +112,12 @@ pub fn frame_target(renderer: &Renderer) -> wgpu::Texture {
 
 pub fn moving_group(angle: f64, zoom: f64, shift: f32, columns: usize) -> Node {
     let mut scene = Node::new(ItemKind::Window, None);
-    scene
-        .properties
-        .insert("background", Color(0x102030ff).into());
+    scene.write_input("background", Color(0x102030ff));
     let mut group = Node::new(ItemKind::Rectangle, None);
     place(&mut group, 132. + shift, 68., 224., 144.);
-    group.properties.insert("transform-rotation", angle.into());
-    group.properties.insert("transform-scale", zoom.into());
-    group
-        .properties
-        .insert("background", Color(0x183645ff).into());
+    group.write_input("transform-rotation", angle);
+    group.write_input("transform-scale", zoom);
+    group.write_input("background", Color(0x183645ff));
     for i in 0..columns {
         let mut tile = Node::new(ItemKind::Rectangle, None);
         place(
@@ -144,13 +127,13 @@ pub fn moving_group(angle: f64, zoom: f64, shift: f32, columns: usize) -> Node {
             14.,
             14.,
         );
-        tile.properties.insert(
+        tile.write_input(
             "background",
-            Color(if i % 2 == 0 { 0x18c0aaff } else { 0xdc465599 }).into(),
+            Color(if i % 2 == 0 { 0x18c0aaff } else { 0xdc465599 }),
         );
-        group.children.push(tile);
+        group.push_child(tile);
     }
-    scene.children.push(group);
+    scene.push_child(group);
     scene
 }
 
@@ -173,36 +156,26 @@ pub fn mixed_icon(inverted: bool) -> TestResult<xrack_runtime::Image> {
 
 pub fn mixed_group() -> TestResult<Node> {
     let mut scene = Node::new(ItemKind::Window, None);
-    scene
-        .properties
-        .insert("background", Color(0x102030ff).into());
+    scene.write_input("background", Color(0x102030ff));
     let mut group = Node::new(ItemKind::Rectangle, None);
     place(&mut group, 12., 16., 464., 256.);
-    group
-        .properties
-        .insert("background", Color(0x183645ff).into());
+    group.write_input("background", Color(0x183645ff));
     let icon = mixed_icon(false)?;
     for i in 0..24 {
         let x = 8. + (i % 3) as f32 * 152.;
         let y = 6. + (i / 3) as f32 * 31.;
         let mut image = Node::new(ItemKind::Image, None);
         place(&mut image, x, y + 4., 16., 16.);
-        image
-            .properties
-            .insert("source", xrack_runtime::Value::Image(icon.clone()));
+        image.write_input("source", icon.clone());
         let mut label = Node::new(ItemKind::Text, None);
         place(&mut label, x + 24., y, 118., 24.);
-        label.properties.insert("font-size", Length(14.).into());
-        label
-            .properties
-            .insert("font-family", "Arial".to_owned().into());
-        label.properties.insert("color", Color(0xffffffff).into());
-        label
-            .properties
-            .insert("text", format!("Sensor {i:02}").into());
-        group.children.extend([image, label]);
+        label.write_input("font-size", Length(14.));
+        label.write_input("font-family", "Arial".to_owned());
+        label.write_input("color", Color(0xffffffff));
+        label.write_input("text", format!("Sensor {i:02}"));
+        group.extend_children([image, label]);
     }
-    scene.children.push(group);
+    scene.push_child(group);
     Ok(scene)
 }
 
@@ -217,7 +190,7 @@ pub fn edit_many(group: &mut Node, step: usize) {
         } else {
             24 + (step - 1) * 8 + n
         };
-        group.children[2 * index + 1].set_property("text", format!("Sensor {value:04}").into());
+        group.children_mut()[2 * index + 1].write_input("text", format!("Sensor {value:04}"));
     }
 }
 
@@ -256,7 +229,7 @@ pub fn edit_translated(group: &mut Node, step: usize, bidi: bool) {
             } else {
                 24 + (step - 1) * 8 + row
             };
-            group.children[2 * index + 1].set_property("text", format!("{word} {value:04}").into());
+            group.children_mut()[2 * index + 1].write_input("text", format!("{word} {value:04}"));
         }
     }
 }
@@ -293,26 +266,18 @@ pub fn long_styled_text_scene(
     use xrack_runtime::{Color, Length, Node, StyledText};
 
     let mut document = Node::new("StyledText", None);
-    document.properties.insert(
+    document.write_input(
         "text",
-        StyledText::from_markdown(&long_styled_text_markdown(paragraphs)?)?.into(),
+        StyledText::from_markdown(&long_styled_text_markdown(paragraphs)?)?,
     );
-    document
-        .properties
-        .insert("width", Length(f64::from(size.width - 40.0)).into());
-    document.properties.insert("selectable", true.into());
-    document
-        .properties
-        .insert("color", Color(0x18233dff).into());
+    document.write_input("width", Length(f64::from(size.width - 40.0)));
+    document.write_input("selectable", true);
+    document.write_input("color", Color(0x18233dff));
     let mut scroll = Node::new("ScrollView", None);
-    scroll
-        .properties
-        .insert("width", Length(f64::from(size.width)).into());
-    scroll
-        .properties
-        .insert("height", Length(f64::from(size.height)).into());
-    scroll.children.push(document);
+    scroll.write_input("width", Length(f64::from(size.width)));
+    scroll.write_input("height", Length(f64::from(size.height)));
+    scroll.push_child(document);
     let mut scene = Node::new("Window", None);
-    scene.children.push(scroll);
+    scene.push_child(scroll);
     Ok(scene)
 }

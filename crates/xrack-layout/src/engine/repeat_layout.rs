@@ -46,7 +46,7 @@ fn expand(node: &Node) -> Node {
         }
     }
     let mut projected = node.clone();
-    projected.children = children;
+    projected.set_children(children);
     projected
 }
 

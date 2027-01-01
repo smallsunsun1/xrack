@@ -308,7 +308,7 @@ fn timeline_edits_preview_in_isolation_and_survive_undo_rename_and_reopen()
 fn frame_tools_deliver_the_same_commands_and_preview_clock_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     use studio_ui::{Studio, TimingForm};
-    use xrack_runtime::{Component, LocaleContext, RecordValue};
+    use xrack_runtime::{LocaleContext, RecordValue};
     use xrack_testing::{Size, UiDriver};
     let path = "crates/xrack-game-editor/ui/studio.xr";
     let mut preview = xrack_compiler::prepare_preview(

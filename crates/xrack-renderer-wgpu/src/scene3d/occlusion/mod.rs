@@ -474,8 +474,14 @@ impl AmbientOcclusion {
                     path = choice;
                 }
                 if path == 0 {
-                    let _stage =
-                        crate::viewport_gpu_timing::deferred::group("Evaluate", &["Soften"]);
+                    let _stage = crate::viewport_gpu_timing::deferred::group(
+                        crate::rdg::PassKind::View(
+                            xrack_runtime::scene3d::forward_view::Pass::Evaluate,
+                        ),
+                        &[crate::rdg::PassKind::View(
+                            xrack_runtime::scene3d::forward_view::Pass::Soften,
+                        )],
+                    );
                     history.run(device, encoder, frame, mode, bytes);
                     if let Some(probe) = probe {
                         probe.finish(encoder);

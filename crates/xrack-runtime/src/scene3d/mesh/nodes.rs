@@ -1,4 +1,4 @@
-use crate::{Point3D, VecModel, Vector3D, scene3d::SceneMeshInputs};
+use crate::{Point3D, Vector3D};
 use nalgebra::{Matrix3, Matrix4, Vector3};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -200,13 +200,6 @@ impl MeshNodeCatalog {
         })
     }
 
-    pub fn indices(&self, kind: &str) -> VecModel<i64> {
-        self.nodes(kind)
-            .map(|node| node.source_index)
-            .collect::<Vec<_>>()
-            .into()
-    }
-
     /// Emit compact data for the AOT asset table.
     pub fn packed(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -296,16 +289,4 @@ impl MeshNodeCatalog {
         }
         Some(Self::new(nodes))
     }
-}
-
-#[doc(hidden)]
-pub fn prepare_imported_node_overrides<T: 'static, Edit>(
-    inputs: &SceneMeshInputs,
-    model: &VecModel<T>,
-    prepare: impl FnMut(&T) -> Edit,
-) -> Vec<Edit> {
-    inputs.remember(model);
-    model
-        .inspect_rows(0, super::animation::MAX_ANIMATION_NODES, prepare)
-        .1
 }

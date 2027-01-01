@@ -67,11 +67,17 @@ static std::optional<llvm::StringRef> recordListElement(llvm::StringRef type) {
   return std::nullopt;
 }
 
+static bool scalarListType(llvm::StringRef type) {
+  // Begin generated host types from bindings/host/types.json
+  return type == "[int]" || type == "[string]" || type == "[Date]";
+  // End generated host types
+}
+
 static bool validRecordFieldType(llvm::StringRef type) {
-  if (recordScalarType(type) || recordIdentifier(type))
+  if (recordScalarType(type) || scalarListType(type) || recordIdentifier(type))
     return true;
   auto element = recordListElement(type);
-  return element && (*element == "int" || *element == "string" || !recordScalarType(*element));
+  return element && !recordScalarType(*element);
 }
 
 static LogicalResult indexRecord(RecordDeclOp record, Records &records, EnumLayouts &enums) {
@@ -180,7 +186,7 @@ static LogicalResult verifyRecordLayouts(ModuleOp module, const Records &records
     auto visitFields = [&](const Fields &fields) -> LogicalResult {
       for (const auto &field : fields) {
         llvm::StringRef type = field.second;
-        if (recordScalarType(type) || type == "[int]" || type == "[string]")
+        if (recordScalarType(type) || scalarListType(type))
           continue;
         auto target = declarations.find(recordListElement(type).value_or(type));
         if (target == declarations.end())
@@ -2009,8 +2015,8 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
           if (!type)
             continue;
           auto name = *type;
-          if (recordScalarType(name) || name == "[int]" || name == "[string]" ||
-              name == "[Date]" || name == "[hit3d]" || name == "[Hit3D]" ||
+          if (recordScalarType(name) || scalarListType(name) ||
+              name == "[hit3d]" || name == "[Hit3D]" ||
               name == "[physicscontact3d]" || name == "[PhysicsContact3D]" ||
               name == "[physicshit3d]" || name == "[PhysicsHit3D]" ||
               name == "TouchPoints" || name == "percent")

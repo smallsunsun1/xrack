@@ -157,7 +157,7 @@ impl<'a> Generator<'a> {
 
         let instance_routes = self.declare_instances(&mut parts, &allocate)?;
         self.declare_callbacks(&mut parts, component)?;
-        let mut hooks = self.window_hooks(&mut parts, component, root)?;
+        let (mut hooks, window) = self.window_hooks(&mut parts, component, root)?;
         hooks.extend(scalar_inputs);
         let (render, exclusive_dispatch) = self.declare_render(&mut parts, component, root)?;
         self.declare_virtual_rows(&mut parts)?;
@@ -239,7 +239,8 @@ impl<'a> Generator<'a> {
         } else {
             TokenStream::new()
         };
-        let runtime_impl = implementation::runtime_impl(&name, &init_handle, hooks, table_routes);
+        let runtime_impl =
+            implementation::runtime_impl(&name, &init_handle, hooks, window, table_routes);
         Ok(quote! {
             #visual_declarations
 

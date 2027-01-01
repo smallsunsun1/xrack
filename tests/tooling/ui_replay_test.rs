@@ -15,7 +15,7 @@ use ui_driver::UiDriver;
 use xrack_interpreter::{Program, ReloadableInstance};
 use xrack_layout::{Size, TextMeasurer};
 use xrack_runtime::{
-    Component, Value,
+    Component, ComponentExt, Value,
     ui_trace::{Buffer, TARGET},
     update_profile,
 };

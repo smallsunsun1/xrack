@@ -204,10 +204,9 @@ impl<'a> Scope<'a> {
         contains: impl Fn(&Owner<'a>, &str) -> bool,
     ) -> Result<(&'b str, &'b str)> {
         if let Some((prefix, name)) = reference.split_once('.') {
-            let owner = self.receiver(current, prefix).ok_or_else(|| Diagnostic {
-                span,
-                message: format!("unknown element id `{prefix}`"),
-            })?;
+            let owner = self
+                .receiver(current, prefix)
+                .ok_or_else(|| Diagnostic::new(span, format!("unknown element id `{prefix}`")))?;
             Ok((owner, name))
         } else {
             let mut owner = self.caller_owner(current);
@@ -216,9 +215,8 @@ impl<'a> Scope<'a> {
                 if contains(scope, reference) {
                     return Ok((owner, reference));
                 }
-                owner = self.lexical_parent(owner).ok_or_else(|| Diagnostic {
-                    span,
-                    message: format!("unknown {kind} `{reference}`"),
+                owner = self.lexical_parent(owner).ok_or_else(|| {
+                    Diagnostic::new(span, format!("unknown {kind} `{reference}`"))
                 })?;
             }
         }
@@ -265,10 +263,10 @@ impl<'a> Scope<'a> {
                 scope.properties.contains_key(name)
             })?;
         let scope = &self.owners[owner];
-        let p = scope.properties.get(name).ok_or_else(|| Diagnostic {
-            span,
-            message: format!("unknown property `{reference}`"),
-        })?;
+        let p = scope
+            .properties
+            .get(name)
+            .ok_or_else(|| Diagnostic::unknown_property(span, reference))?;
         let external = self.is_external_access(current, owner);
         if external && p.visibility == "private" {
             return fail(span, format!("property `{reference}` is private"));

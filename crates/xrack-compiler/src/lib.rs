@@ -107,80 +107,148 @@ pub fn prepare_preview_with_ui_modules(
     buffers: BTreeMap<PathBuf, String>,
     ui_modules: Option<&Path>,
 ) -> Result<PreviewModule, CompilerError> {
-    let buffers = buffers
-        .into_iter()
-        .map(|(path, text)| (ir::modules::normalize_source_path(&path), text))
-        .collect();
-    let (doc, inputs) =
-        modules::parse_document_with_overrides(source, filename, None, &buffers, ui_modules)?;
-    finish_preview(doc, filename, buffers, inputs)
+    PreviewCompiler::single_use().prepare_with_ui_modules(source, filename, buffers, ui_modules)
 }
 
-/// One compiler client. The preview watcher keeps only Send-able syntax
-/// trees. Native AOT state stays on the worker thread that created it.
-#[derive(Default)]
+/// Frontend snapshots and verified bytecode can move to the watcher thread.
+/// Only the native AOT worker keeps raw MLIR operations between requests.
 pub struct CompilerSession<Backend = ()> {
-    cache: ir::modules::ParseCache,
+    frontend: ir::FrontendSession,
+    optimized: Option<mlir::OptimizationCache>,
     backend: Backend,
 }
+
+impl<Backend: Default> Default for CompilerSession<Backend> {
+    fn default() -> Self {
+        Self {
+            frontend: ir::FrontendSession::default(),
+            optimized: Some(mlir::OptimizationCache::default()),
+            backend: Backend::default(),
+        }
+    }
+}
+
+impl<Backend: Default> CompilerSession<Backend> {
+    /// Single-use jobs skip all persistent frontend and backend snapshots.
+    pub fn single_use() -> Self {
+        Self {
+            frontend: ir::FrontendSession::single_use(),
+            optimized: None,
+            backend: Backend::default(),
+        }
+    }
+}
+
+impl<Backend> CompilerSession<Backend> {
+    pub fn frontend(&self) -> &ir::FrontendSession {
+        &self.frontend
+    }
+
+    pub fn reused_optimization(&self) -> bool {
+        self.optimized
+            .as_ref()
+            .is_some_and(mlir::OptimizationCache::hit)
+    }
+}
+
+fn prepare_resolved(
+    raw: mlir::Module,
+    entry: &Path,
+    declared_assets: Option<&[PathBuf]>,
+    buffers: &BTreeMap<PathBuf, String>,
+    optimized: Option<&mut mlir::OptimizationCache>,
+) -> Result<(mlir::Module, PreparedSourceResources), CompilerError> {
+    // Translation catalogs and text assets are refreshed before considering
+    // a hit. Identical syntax does not imply identical resource contents.
+    xrack_resources::prepare_module_with(raw, entry, declared_assets, buffers, |module| {
+        match optimized {
+            Some(cache) => cache.optimize(module),
+            None => module.optimize(),
+        }
+    })
+    .map_err(prepare_error)
+}
+
 pub type PreviewCompiler = CompilerSession<()>;
 
-impl CompilerSession<()> {
+impl PreviewCompiler {
     pub fn prepare(
         &mut self,
         source: &str,
         filename: &str,
         buffers: BTreeMap<PathBuf, String>,
     ) -> Result<PreviewModule, CompilerError> {
-        let buffers: BTreeMap<_, _> = buffers
-            .into_iter()
-            .map(|(k, v)| (ir::modules::normalize_source_path(&k), v))
-            .collect();
-        let borrowed = buffers
+        self.prepare_with_ui_modules(source, filename, buffers, None)
+    }
+
+    pub fn prepare_with_ui_modules(
+        &mut self,
+        source: &str,
+        filename: &str,
+        buffers: BTreeMap<PathBuf, String>,
+        ui_modules: Option<&Path>,
+    ) -> Result<PreviewModule, CompilerError> {
+        if let Some(cache) = &mut self.optimized {
+            cache.reset_hit();
+        }
+        let modules::PreviewSources {
+            document: doc,
+            mut inputs,
+            buffers,
+        } = modules::PreviewSources::resolve(
+            &mut self.frontend,
+            source,
+            filename,
+            buffers,
+            ui_modules,
+        )?;
+        let mut components: Vec<_> = doc
+            .components
             .iter()
-            .map(|(k, v)| (k.clone(), v.as_str()))
+            .filter(|component| {
+                !component.global
+                    && component.base != "Object"
+                    && component
+                        .filename
+                        .as_deref()
+                        .is_none_or(|path| path == filename)
+            })
             .collect();
-        let mut inputs = BTreeMap::new();
-        let doc = self
-            .cache
-            .resolve(source, Path::new(filename), &borrowed, &mut inputs)?;
-        finish_preview(doc, filename, buffers, inputs.into_keys().collect())
+        // Default to an exported entry component, retaining source order among peers.
+        components.sort_by_key(|component| !component.exported);
+        let components = components
+            .iter()
+            .map(|component| component.name.clone())
+            .collect();
+        let checked = self
+            .frontend
+            .analyze(&doc)
+            .map_err(|diagnostics| frontend_error(filename, diagnostics))?;
+        let raw = mlir::lower_checked(&checked, filename)
+            .map_err(|diagnostics| frontend_error(filename, diagnostics))?;
+        let (module, translations) = prepare_resolved(
+            raw,
+            Path::new(filename),
+            None,
+            &buffers,
+            self.optimized.as_mut(),
+        )?;
+        inputs.insert(filename.into());
+        inputs.extend(translations.inputs.iter().cloned());
+        Ok(PreviewModule {
+            module,
+            components,
+            inputs,
+            translations,
+        })
     }
 }
 
-fn finish_preview(
-    doc: ast::Document,
-    filename: &str,
-    buffers: BTreeMap<PathBuf, String>,
-    mut inputs: BTreeSet<PathBuf>,
-) -> Result<PreviewModule, CompilerError> {
-    let mut components: Vec<_> = doc
-        .components
-        .iter()
-        .filter(|component| {
-            !component.global
-                && component.base != "Object"
-                && component
-                    .filename
-                    .as_deref()
-                    .is_none_or(|path| path == filename)
-        })
-        .collect();
-    // Default to an exported entry component, retaining source order among peers.
-    components.sort_by_key(|component| !component.exported);
-    let components = components
-        .iter()
-        .map(|component| component.name.clone())
-        .collect();
-    let (module, translations) = prepare(&doc, filename, None, &buffers)?;
-    inputs.insert(filename.into());
-    inputs.extend(translations.inputs.iter().cloned());
-    Ok(PreviewModule {
-        module,
-        components,
-        inputs,
-        translations,
-    })
+fn frontend_error(filename: &str, diagnostics: Vec<ast::Diagnostic>) -> CompilerError {
+    CompilerError::Diagnostics {
+        filename: filename.into(),
+        diagnostics,
+    }
 }
 
 /// Prepare standalone XR dialect IR and resolve assets relative to its file.
@@ -881,11 +949,17 @@ pub fn optimization_report_for_buffers(
     filename: &str,
     buffers: BTreeMap<PathBuf, String>,
 ) -> Result<serde_json::Value, CompilerError> {
-    let buffers = buffers
-        .into_iter()
-        .map(|(path, text)| (ir::modules::normalize_source_path(&path), text))
-        .collect();
-    let (doc, _) = modules::parse_document_with_overrides(source, filename, None, &buffers, None)?;
+    let modules::PreviewSources {
+        document: doc,
+        buffers,
+        ..
+    } = modules::PreviewSources::resolve(
+        &mut ir::FrontendSession::single_use(),
+        source,
+        filename,
+        buffers,
+        None,
+    )?;
     optimization_report(&doc, filename, None, &buffers)
 }
 

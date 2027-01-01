@@ -9,7 +9,7 @@
 | Render a scene | [3D](scene3d.md), [GPU worlds](gpu-world.md) | [Open worlds](open-world.md), [ray tracing](ray-tracing.md) |
 | Prepare a game for distribution | [Readiness checks](game-readiness.md) | [Production](engine-production.md) |
 | Understand the engine | [Architecture](architecture.md), [compiler dialects](../mlir/README.md) | [Contributor map](contributing/architecture-map.md) |
-| Follow a frame to the GPU | [Render dependency graphs](architecture.md#render-dependency-graphs), [RDG walkthrough in Chinese](rdg.zh-CN.md) | [Graph API and inspection](../mlir/docs/FrameGraph.md), [validation](../mlir/docs/FrameGraphValidation.md) |
+| Follow a frame to the GPU | [Render dependency graphs](architecture.md#render-dependency-graphs) | [Graph API and inspection](../mlir/docs/FrameGraph.md), [validation](../mlir/docs/FrameGraphValidation.md) |
 | Release or upgrade | [Release checks](release.md) | [Migration guides](migration/) |
 
 ## Test and measure

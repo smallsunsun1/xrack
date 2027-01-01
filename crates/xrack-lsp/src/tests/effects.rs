@@ -200,14 +200,15 @@ fn effect_shader_uniform_diagnostics_follow_imports_and_refresh_after_shader_cha
         panel_uri
     );
 
-    let unchanged = analysis::reanalyze(&uri, source, Some(&workspace), &before.shaders);
     let key = shader.canonicalize().unwrap();
+    let original_shader = before.shaders[&key].clone();
+    let unchanged = analysis::reanalyze(&uri, source, Some(&workspace), before);
     assert!(std::sync::Arc::ptr_eq(
-        &before.shaders[&key],
+        &original_shader,
         &unchanged.shaders[&key]
     ));
     std::fs::write(&shader, wgsl.replace("gain: f32", "gain: bool")).unwrap();
-    let corrected = analysis::reanalyze(&uri, source, Some(&workspace), &unchanged.shaders);
+    let corrected = analysis::reanalyze(&uri, source, Some(&workspace), unchanged);
     assert!(
         corrected.diagnostics.is_empty(),
         "{:?}",

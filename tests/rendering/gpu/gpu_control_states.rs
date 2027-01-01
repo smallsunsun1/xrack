@@ -406,21 +406,21 @@ fn rich_text_bold_survives_cjk_fallback_from_a_latin_primary_face() {
     let fonts = bundled_ui::BundledFontsDemo::new().render().common.fonts;
     let mut render = |family: &str, source: &str| {
         let mut root = Node::new("Window", None);
-        root.common.fonts = fonts;
+        root.set_embedded_fonts(fonts);
         let mut field = Node::new("TextEdit", None);
-        field.set_property("font-family", family.to_owned().into());
+        field.write_input("font-family", family.to_owned());
         for (k, n) in [
             ("width", 230.),
             ("height", 60.),
             ("font-size", 26.),
             ("padding", 6.),
         ] {
-            field.set_property(k, Length(n).into());
+            field.write_input(k, Length(n));
         }
         let doc = StyledText::from_markdown(source).unwrap();
-        field.set_property("text", doc.text().to_owned().into());
-        field.set_property("styled-content", doc.into());
-        root.children.push(field);
+        field.write_input("text", doc.text().to_owned());
+        field.write_input("styled-content", doc);
+        root.push_child(field);
         renderer
             .snapshot(&root, 260, 90, 1., &Interaction::default())
             .unwrap()
@@ -454,8 +454,8 @@ fn rich_text_static_italic_fallback_preserves_layout_and_link_geometry() {
     for kind in ["TextEdit", "StyledText"] {
         let mut render = |markup: &str| {
             let mut root = Node::new("Window", None);
-            root.common.fonts = fonts.clone();
-            root.set_property("default-font-family", "XRack Demo".to_owned().into());
+            root.set_embedded_fonts(fonts);
+            root.write_input("default-font-family", "XRack Demo".to_owned());
             let mut field = Node::new(kind, Some("text"));
             for (key, v) in [
                 ("x", 12.),
@@ -465,16 +465,16 @@ fn rich_text_static_italic_fallback_preserves_layout_and_link_geometry() {
                 ("font-size", 38.),
                 ("padding", 4.),
             ] {
-                field.set_property(key, Length(v).into());
+                field.write_input(key, Length(v));
             }
             let styled = StyledText::from_markdown(markup).unwrap();
             if kind == "StyledText" {
-                field.set_property("text", styled.into());
+                field.write_input("text", styled);
             } else {
-                field.set_property("text", styled.text().to_owned().into());
-                field.set_property("styled-content", styled.into());
+                field.write_input("text", styled.text().to_owned());
+                field.write_input("styled-content", styled);
             }
-            root.children.push(field);
+            root.push_child(field);
             let input = Interaction::default();
             let shot = renderer.snapshot(&root, 280, 90, 1., &input).unwrap();
             let frame = layout(&root, Size::new(280., 90.), &mut renderer.text);
@@ -720,10 +720,10 @@ fn editor_scroll_replays_only_matching_glyphs_and_cell_borders() {
         ("font-size", 16.),
         ("padding", 4.),
     ] {
-        editor.set_property(name, Length(n).into());
+        editor.write_input(name, Length(n));
     }
-    editor.set_property("color", Color(0x152430ff).into());
-    scene.children.push(editor);
+    editor.write_input("color", Color(0x152430ff));
+    scene.push_child(editor);
     let mut input = Interaction::default();
     let base = cached.layout(&scene, Size::new(440., 240.));
     let target = input.accessibility_target(&scene, &base, &[0]).unwrap();
@@ -768,9 +768,9 @@ fn editor_scroll_replays_only_matching_glyphs_and_cell_borders() {
             }
         }
     }
-    scene.children[0].set_property("color", Color(0xb81744ff).into());
+    scene.children_mut()[0].write_input("color", Color(0xb81744ff));
     draw(&scene, &input, 1.);
-    scene.children[0].set_property("width", Length(361.).into());
+    scene.children_mut()[0].write_input("width", Length(361.));
     draw(&scene, &input, 1.);
     input.set_text_scroll(&target, Point { x: 0., y: 36. });
     draw(&scene, &input, 1.);
@@ -787,9 +787,9 @@ fn editor_scroll_replays_only_matching_glyphs_and_cell_borders() {
     draw(&scene, &input, 1.);
     input.clear_focus();
     let changed = StyledText::from_html(&html.replace("Field", "River")).unwrap();
-    scene.children[0].set_editable_styled_text(changed);
+    scene.children_mut()[0].set_editable_styled_text(changed);
     draw(&scene, &input, 1.);
-    scene.children[0].set_property("transform-rotation", 0.11_f64.into());
+    scene.children_mut()[0].write_input("transform-rotation", 0.11_f64);
     draw(&scene, &input, 1.);
 }
 
@@ -801,9 +801,9 @@ fn editor_resize_with_equal_width_words_matches_cold_mixed_script_geometry() {
 
     let system = TextSystem::system().expect("editor fonts");
     let mut field = Node::new("TextArea", Some("notes"));
-    field.set_property("font-size", Length(16.).into());
-    field.set_property("padding", Length(0.).into());
-    field.set_property("wrap", TextWrap::WordWrap.into());
+    field.write_input("font-size", Length(16.));
+    field.write_input("padding", Length(0.));
+    field.write_input("wrap", TextWrap::WordWrap);
     let mut source = String::new();
     for n in 0..72 {
         source.push_str(&format!("<p style='margin:0'>Boat {n:04} · <b>pier {:02}</b> route {:05} near 水面 مرحبا 👩‍💻</p>",n%8,n*7));
@@ -857,15 +857,15 @@ fn text_inspection_tracks_styled_caret_selection_ime_and_unseen_rows() {
         ("font-size", 18.),
         ("cursor-width", 2.),
     ] {
-        field.set_property(k, Length(v).into());
+        field.write_input(k, Length(v));
     }
     field.set_editable_styled_text(doc.clone());
-    field.set_property("document-revision", 8_i64.into());
-    scene.children.push(field);
+    field.write_input("document-revision", 8_i64);
+    scene.push_child(field);
     let mut secret = Node::new("LineEdit", Some("password"));
-    secret.set_property("input-type", InputType::Password.into());
-    secret.set_property("text", "private value".to_owned().into());
-    scene.children.push(secret);
+    secret.write_input("input-type", InputType::Password);
+    secret.write_input("text", "private value".to_owned());
+    scene.push_child(secret);
     let frame = layout(&scene, Size::new(320., 180.), &mut renderer.text);
     let owner = input.accessibility_target(&scene, &frame, &[0]).unwrap();
     input.focus_target(&scene, &frame, owner.clone());
@@ -942,19 +942,19 @@ fn touch_caret_handles_zoom_only_the_owning_editor_and_retire_with_it() {
             ("cursor-width", 3.),
             ("selection-handle-radius", 8.),
         ] {
-            field.set_property(k, Length(v).into());
+            field.write_input(k, Length(v));
         }
-        field.set_property("background", Color(0xffffffff).into());
-        field.set_property("color", Color(0x111111ff).into());
-        field.set_property("selection-handle-color", Color(0xe42951ff).into());
-        field.set_property("selection-magnification", 2.0_f64.into());
+        field.write_input("background", Color(0xffffffff));
+        field.write_input("color", Color(0x111111ff));
+        field.write_input("selection-handle-color", Color(0xe42951ff));
+        field.write_input("selection-magnification", 2.0_f64);
         let doc = StyledText::from_html("<b>North</b> 中文 e\u{301} 👩‍💻 العربية").unwrap();
         let value = doc.text();
-        field.set_property("text", value.to_owned().into());
+        field.write_input("text", value.to_owned());
         if kind == "TextArea" {
-            field.set_property("styled-content", doc.clone().into());
+            field.write_input("styled-content", doc.clone());
         }
-        scene.children.push(field);
+        scene.push_child(field);
         let plan = layout(&scene, Size::new(360., 260.), &mut renderer.text);
         let mut input = Interaction::default();
         let target = input.accessibility_target(&scene, &plan, &[0]).unwrap();
@@ -1039,15 +1039,15 @@ fn touch_caret_handles_zoom_only_the_owning_editor_and_retire_with_it() {
         let edit = input.editor.as_ref().unwrap();
         assert!(edit.selection(value).is_empty());
         assert!(edit.caret(value) < 4);
-        scene.children[0].set_property("selection-magnification", 1.0_f64.into());
+        scene.children_mut()[0].write_input("selection-magnification", 1.0_f64);
         assert!(
             renderer
                 .text
                 .touch_magnifier_rect(&scene, &plan, &input, window)
                 .is_none()
         );
-        scene.children[0].set_property("selection-magnification", 1.8_f64.into());
-        scene.children[0].set_property("document-revision", 1_i64.into());
+        scene.children_mut()[0].write_input("selection-magnification", 1.8_f64);
+        scene.children_mut()[0].write_input("document-revision", 1_i64);
         assert!(!drag.is_current(&input, &scene));
         assert!(!drag.update(&renderer.text, &mut input, &scene, &plan, knob.center));
         assert!(
@@ -1070,7 +1070,7 @@ fn touch_caret_handles_zoom_only_the_owning_editor_and_retire_with_it() {
                 .is_empty()
         );
         input.cancel_text_composition_in(&scene, Some(38));
-        scene.children[0].set_property("selection-handle-radius", Length(0.).into());
+        scene.children_mut()[0].write_input("selection-handle-radius", Length(0.));
         input.set_touch_selection_handles(true);
         assert!(
             renderer
@@ -1079,8 +1079,8 @@ fn touch_caret_handles_zoom_only_the_owning_editor_and_retire_with_it() {
                 .is_empty()
         );
         if kind == "LineEdit" {
-            scene.children[0].set_property("selection-handle-radius", Length(9.).into());
-            scene.children[0].set_property("input-type", InputType::Password.into());
+            scene.children_mut()[0].write_input("selection-handle-radius", Length(9.));
+            scene.children_mut()[0].write_input("input-type", InputType::Password);
             assert!(
                 renderer
                     .text
@@ -1105,11 +1105,11 @@ fn text_view_custom_cursor_tint_and_visibility_leave_the_ime_anchor_in_place() {
             ("padding", 8.),
             ("font-size", 18.),
         ] {
-            field.set_property(key, Length(size).into());
+            field.write_input(key, Length(size));
         }
-        field.set_property("cursor-color", Color(0xff0044ff).into());
-        field.set_property("text", "".to_owned().into());
-        scene.children.push(field);
+        field.write_input("cursor-color", Color(0xff0044ff));
+        field.write_input("text", "".to_owned());
+        scene.push_child(field);
         let frame = layout(&scene, Size::new(300., 90.), &mut renderer.text);
         let mut input = Interaction::default();
         let target = input.accessibility_target(&scene, &frame, &[0]).unwrap();
@@ -1133,7 +1133,7 @@ fn text_view_custom_cursor_tint_and_visibility_leave_the_ime_anchor_in_place() {
                 .count()
         };
         let visible = render(&mut renderer, &scene);
-        scene.children[0].set_property("cursor-visible", false.into());
+        scene.children_mut()[0].write_input("cursor-visible", false);
         let hidden = render(&mut renderer, &scene);
         assert!(visible > 10, "{kind} lost cursor tint: {visible}");
         assert_eq!(hidden, 0, "{kind}");
@@ -1168,12 +1168,12 @@ fn styled_ime_uses_the_same_mixed_script_geometry_for_paint_and_candidate_anchor
         }],
     )
     .unwrap();
-    area.set_property("text", source.to_string().into());
-    area.set_property("styled-content", original.clone().into());
+    area.write_input("text", source.to_string());
+    area.write_input("styled-content", original.clone());
     for (key, value) in [("width", 390.), ("height", 155.), ("font-size", 19.)] {
-        area.set_property(key, Length(value).into());
+        area.write_input(key, Length(value));
     }
-    scene.children.push(area);
+    scene.push_child(area);
     let size = Size::new(400., 160.);
     let frame = layout(&scene, size, &mut renderer.text);
     let mut input = Interaction::default();
@@ -1199,8 +1199,8 @@ fn styled_ime_uses_the_same_mixed_script_geometry_for_paint_and_candidate_anchor
             .unwrap();
         let preview = original.with_preedit(start..end, mark).unwrap();
         let mut committed = scene.clone();
-        committed.children[0].set_property("text", preview.text().to_owned().into());
-        committed.children[0].set_property("styled-content", preview.clone().into());
+        committed.children_mut()[0].write_input("text", preview.text().to_owned());
+        committed.children_mut()[0].write_input("styled-content", preview.clone());
         let expected_frame = layout(&committed, size, &mut renderer.text);
         let mut reference = input.clone();
         let editor = reference.editor.as_mut().unwrap();
@@ -1242,16 +1242,16 @@ fn ime_anchor_respects_the_visible_part_of_the_editor() {
     let mut text = TextSystem::system().unwrap();
     let mut root = Node::new("Window", None);
     let mut parent = Node::new("Rectangle", None);
-    parent.set_property("clip", true.into());
-    parent.set_property("width", Length(76.).into());
-    parent.set_property("height", Length(25.).into());
+    parent.write_input("clip", true);
+    parent.write_input("width", Length(76.));
+    parent.write_input("height", Length(25.));
     let mut field = Node::new("LineEdit", Some("field"));
-    field.set_property("width", Length(352.).into());
-    field.set_property("height", Length(42.).into());
+    field.write_input("width", Length(352.));
+    field.write_input("height", Length(42.));
     let value = "A long piece of text extending outside the clipped parent";
-    field.set_property("text", value.to_owned().into());
-    parent.children.push(field);
-    root.children.push(parent);
+    field.write_input("text", value.to_owned());
+    parent.push_child(field);
+    root.push_child(parent);
     let frame = layout(&root, Size::new(380., 120.), &mut text);
     let mut input = Interaction::default();
     let target = input.accessibility_target(&root, &frame, &[0, 0]).unwrap();
@@ -1495,7 +1495,7 @@ fn typography_script_pixels_and_font_sizes_agree_in_editors_and_styled_labels() 
             let mut field = Node::new(kind, Some("sample"));
             let document = StyledText::from_html(source).unwrap();
             if kind == "StyledText" {
-                field.set_property("text", document.into());
+                field.write_input("text", document);
             } else {
                 field.set_editable_styled_text(document);
             }
@@ -1505,11 +1505,11 @@ fn typography_script_pixels_and_font_sizes_agree_in_editors_and_styled_labels() 
                 ("font-size", 16.),
                 ("padding", 0.),
             ] {
-                field.set_property(key, Length(px).into());
+                field.write_input(key, Length(px));
             }
-            field.set_property("wrap", TextWrap::NoWrap.into());
-            field.set_property("background", Color(0xffffffff).into());
-            root.children.push(field);
+            field.write_input("wrap", TextWrap::NoWrap);
+            field.write_input("background", Color(0xffffffff));
+            root.push_child(field);
             root
         };
         let render = |r: &mut Renderer, src: &str| {
@@ -1555,9 +1555,9 @@ fn typography_large_run_drives_link_bounds_selection_and_native_ime_anchor() {
         ("font-size", 15.),
         ("padding", 5.),
     ] {
-        field.set_property(key, Length(px).into());
+        field.write_input(key, Length(px));
     }
-    scene.children.push(field);
+    scene.push_child(field);
     let frame = layout(&scene, Size::new(400., 164.), &mut renderer.text);
     let mut input = Interaction::default();
     let target = input.accessibility_target(&scene, &frame, &[0]).unwrap();
@@ -1647,18 +1647,18 @@ fn paragraph_alignment_and_heading_change_both_pixels_and_hit_regions() {
             ("font-size", 16.),
             ("padding", 4.),
         ] {
-            node.set_property(key, Length(px).into());
+            node.write_input(key, Length(px));
         }
         if kind == "StyledText" {
-            node.set_property("selectable", true.into());
+            node.write_input("selectable", true);
         }
-        root.children.push(node);
+        root.push_child(node);
         let input = Interaction::default();
         let mut render = |value: &StyledText| {
             if kind == "StyledText" {
-                root.children[0].set_property("text", value.clone().into());
+                root.children_mut()[0].write_input("text", value.clone());
             } else {
-                root.children[0].set_editable_styled_text(value.clone());
+                root.children_mut()[0].set_editable_styled_text(value.clone());
             }
             let plan = layout(&root, Size::new(380., 140.), &mut renderer.text);
             let rect = input
@@ -1723,20 +1723,20 @@ fn structured_lists_marker_changes_repaint_a_gutter_outside_the_link_text() {
             ("font-size", 26.),
             ("padding", 4.),
         ] {
-            node.set_property(key, Length(px).into());
+            node.write_input(key, Length(px));
         }
-        node.set_property("background", Color(0xffffffff).into());
-        node.set_property("color", Color(0x2015d8ff).into());
+        node.write_input("background", Color(0xffffffff));
+        node.write_input("color", Color(0x2015d8ff));
         if kind == "StyledText" {
-            node.set_property("selectable", true.into());
+            node.write_input("selectable", true);
         }
-        root.children.push(node);
+        root.push_child(node);
         let input = Interaction::default();
         let mut render = |r: &mut Renderer, value: &StyledText| {
             if kind == "StyledText" {
-                root.children[0].set_property("text", value.clone().into());
+                root.children_mut()[0].write_input("text", value.clone());
             } else {
-                root.children[0].set_editable_styled_text(value.clone());
+                root.children_mut()[0].set_editable_styled_text(value.clone());
             }
             let plan = xrack_layout::layout(&root, Size::new(320., 96.), &mut r.text);
             let link = input
@@ -1790,15 +1790,15 @@ fn floating_images_paint_and_hit_their_own_rectangle_after_scrolling_and_reflow(
             ("font-size", 15.),
             ("padding", 0.),
         ] {
-            field.set_property(key, Length(value).into());
+            field.write_input(key, Length(value));
         }
-        field.set_property("color", Color(0x101010ff).into());
-        field.set_property("background", Color(0xffffffff).into());
-        field.set_property("wrap", TextWrap::WordWrap.into());
+        field.write_input("color", Color(0x101010ff));
+        field.write_input("background", Color(0xffffffff));
+        field.write_input("wrap", TextWrap::WordWrap);
         if kind == "StyledText" {
-            field.set_property("selectable", true.into());
+            field.write_input("selectable", true);
         }
-        root.children.push(field);
+        root.push_child(field);
         for (side, width) in [("left", 248.), ("right", 220.), ("left", 248.)] {
             let markup = format!(
                 "<p style='margin:0'><a href='#west'><img src='p' alt='Map' width='58' height='76' style='float:{side}'></a>{}</p>",
@@ -1806,10 +1806,10 @@ fn floating_images_paint_and_hit_their_own_rectangle_after_scrolling_and_reflow(
             );
             let doc =
                 StyledText::from_html_with_inline_images(&markup, |_| Ok(asset.clone())).unwrap();
-            let node = &mut root.children[0];
-            node.set_property("width", Length(width).into());
+            let node = &mut root.children_mut()[0];
+            node.write_input("width", Length(width));
             if kind == "StyledText" {
-                node.set_property("text", doc.into());
+                node.write_input("text", doc);
             } else {
                 node.set_editable_styled_text(doc);
             }
@@ -1910,20 +1910,20 @@ fn inline_image_pixels_hit_targets_and_cache_replacement_agree_in_rtl_and_ltr() 
                 ("font-size", 19.),
                 ("padding", 6.),
             ] {
-                node.set_property(key, Length(px).into());
+                node.write_input(key, Length(px));
             }
-            node.set_property("background", Color(0xffffffff).into());
-            node.set_property("color", Color(0x303030ff).into());
+            node.write_input("background", Color(0xffffffff));
+            node.write_input("color", Color(0x303030ff));
             if kind == "StyledText" {
-                node.set_property("selectable", true.into());
+                node.write_input("selectable", true);
             }
-            root.children.push(node);
+            root.push_child(node);
             let input = Interaction::default();
             let mut render = |r: &mut Renderer, value: &StyledText, channel: usize| {
                 if kind == "StyledText" {
-                    root.children[0].set_property("text", value.clone().into());
+                    root.children_mut()[0].write_input("text", value.clone());
                 } else {
-                    root.children[0].set_editable_styled_text(value.clone());
+                    root.children_mut()[0].set_editable_styled_text(value.clone());
                 }
                 let plan = xrack_layout::layout(&root, Size::new(380., 112.), &mut r.text);
                 let link = input
@@ -1993,18 +1993,18 @@ fn paragraph_direction_moves_mixed_script_links_and_restores_previous_pixels() {
             ("font-size", 24.),
             ("padding", 4.),
         ] {
-            node.set_property(key, Length(n).into());
+            node.write_input(key, Length(n));
         }
         if kind == "StyledText" {
-            node.set_property("selectable", true.into());
+            node.write_input("selectable", true);
         }
-        root.children.push(node);
+        root.push_child(node);
         let input = Interaction::default();
         let mut draw = |r: &mut Renderer, document: &StyledText| {
             if kind == "StyledText" {
-                root.children[0].set_property("text", document.clone().into());
+                root.children_mut()[0].write_input("text", document.clone());
             } else {
-                root.children[0].set_editable_styled_text(document.clone());
+                root.children_mut()[0].set_editable_styled_text(document.clone());
             }
             let plan = xrack_layout::layout(&root, Size::new(380., 96.), &mut r.text);
             let links = input
@@ -2069,18 +2069,18 @@ fn rich_table_link_bounds_follow_columns_rows_and_asset_baselines() {
             ("font-size", 19.),
             ("padding", 0.),
         ] {
-            node.set_property(key, Length(n).into());
+            node.write_input(key, Length(n));
         }
         if kind == "StyledText" {
-            node.set_property("selectable", true.into());
+            node.write_input("selectable", true);
         }
-        root.children.push(node);
+        root.push_child(node);
         let input = Interaction::default();
         let mut draw = |r: &mut Renderer, value: &StyledText| {
             if kind == "StyledText" {
-                root.children[0].set_property("text", value.clone().into());
+                root.children_mut()[0].write_input("text", value.clone());
             } else {
-                root.children[0].set_editable_styled_text(value.clone());
+                root.children_mut()[0].set_editable_styled_text(value.clone());
             }
             let plan = xrack_layout::layout(&root, Size::new(420., 252.), &mut r.text);
             let links = input
@@ -2148,20 +2148,20 @@ fn rich_table_nested_cell_link_bounds_and_transformed_runs_survive_reuse() {
     for kind in ["TextArea", "TextEdit", "StyledText"] {
         let mut root = Node::new("Window", None);
         let mut item = Node::new(kind, Some("note"));
-        item.set_property("font-size", Length(16.).into());
-        item.set_property("padding", Length(0.).into());
-        item.set_property("height", Length(384.).into());
-        item.set_property("wrap", TextWrap::WordWrap.into());
+        item.write_input("font-size", Length(16.));
+        item.write_input("padding", Length(0.));
+        item.write_input("height", Length(384.));
+        item.write_input("wrap", TextWrap::WordWrap);
         if kind == "StyledText" {
-            item.set_property("selectable", true.into());
+            item.write_input("selectable", true);
         }
-        root.children.push(item);
+        root.push_child(item);
         let input = Interaction::default();
         let mut draw = |renderer: &mut Renderer, doc: &StyledText, width: u32| {
-            let field = &mut root.children[0];
-            field.set_property("width", Length(f64::from(width)).into());
+            let field = &mut root.children_mut()[0];
+            field.write_input("width", Length(f64::from(width)));
             if kind == "StyledText" {
-                field.set_property("text", doc.clone().into());
+                field.write_input("text", doc.clone());
             } else {
                 field.set_editable_styled_text(doc.clone());
             }
@@ -2231,20 +2231,20 @@ fn rich_table_wrapped_links_merged_background_and_quote_follow_live_layout() {
     for kind in ["StyledText", "TextArea", "TextEdit"] {
         let mut root = Node::new("Window", None);
         let mut field = Node::new(kind, Some("table"));
-        field.set_property("font-size", Length(16.).into());
-        field.set_property("padding", Length(0.).into());
-        field.set_property("height", Length(460.).into());
-        field.set_property("wrap", TextWrap::WordWrap.into());
+        field.write_input("font-size", Length(16.));
+        field.write_input("padding", Length(0.));
+        field.write_input("height", Length(460.));
+        field.write_input("wrap", TextWrap::WordWrap);
         if kind == "StyledText" {
-            field.set_property("text", source.clone().into());
-            field.set_property("selectable", true.into());
+            field.write_input("text", source.clone());
+            field.write_input("selectable", true);
         } else {
             field.set_editable_styled_text(source.clone());
         }
-        root.children.push(field);
+        root.push_child(field);
         let input = Interaction::default();
         let mut render = |r: &mut Renderer, width: u32| {
-            root.children[0].set_property("width", Length(width as f64).into());
+            root.children_mut()[0].write_input("width", Length(width as f64));
             let layout = xrack_layout::layout(&root, Size::new(width as f32, 460.), &mut r.text);
             let links = input
                 .visible_text_links(&root.children[0], &layout.children[0], &[0])
@@ -2292,18 +2292,18 @@ fn label_justification_stretches_soft_breaks_only_and_repositions_cached_runs() 
     for kind in ["Text", "Label", "StyledText"] {
         let mut scene = Node::new("Window", None);
         let mut label = Node::new(kind, None);
-        label.set_property("font-size", Length(20.).into());
-        label.set_property("height", Length(160.).into());
-        label.set_property("wrap", TextWrap::WordWrap.into());
-        scene.children.push(label);
+        label.write_input("font-size", Length(20.));
+        label.write_input("height", Length(160.));
+        label.write_input("wrap", TextWrap::WordWrap);
+        scene.push_child(label);
         let mut draw = |r: &mut Renderer, content: &str, alignment: Align, width: u32| {
-            let item = &mut scene.children[0];
-            item.set_property("width", Length(width.into()).into());
-            item.set_property("horizontal-alignment", alignment.into());
+            let item = &mut scene.children_mut()[0];
+            item.write_input("width", Length(width.into()));
+            item.write_input("horizontal-alignment", alignment);
             if kind == "StyledText" {
-                item.set_property("text", StyledText::from_plain_text(content).into());
+                item.write_input("text", StyledText::from_plain_text(content));
             } else {
-                item.set_property("text", content.to_owned().into());
+                item.write_input("text", content.to_owned());
             }
             r.snapshot(&scene, width, 160, 1., &input).unwrap()
         };
@@ -2348,18 +2348,18 @@ fn opentype_spacing_moves_following_link_and_invalidates_retained_ink() {
             ("font-size", 26.),
             ("padding", 0.),
         ] {
-            field.set_property(k, Length(n).into());
+            field.write_input(k, Length(n));
         }
         if kind == "StyledText" {
-            field.set_property("selectable", true.into());
+            field.write_input("selectable", true);
         }
-        root.children.push(field);
+        root.push_child(field);
         let input = Interaction::default();
         let mut draw = |r: &mut Renderer, v: &StyledText| {
             if kind == "StyledText" {
-                root.children[0].set_property("text", v.clone().into());
+                root.children_mut()[0].write_input("text", v.clone());
             } else {
-                root.children[0].set_editable_styled_text(v.clone());
+                root.children_mut()[0].set_editable_styled_text(v.clone());
             }
             let plan = xrack_layout::layout(&root, Size::new(360., 100.), &mut r.text);
             let link = input

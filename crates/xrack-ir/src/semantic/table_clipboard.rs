@@ -42,10 +42,8 @@ pub(super) fn custom_clipboard_paste(
             "clipboard-target requires a constant property name",
         );
     }
-    let name: String = serde_json::from_str(value).map_err(|error| Diagnostic {
-        span: target.span,
-        message: error.to_string(),
-    })?;
+    let name: String = serde_json::from_str(value)
+        .map_err(|error| Diagnostic::new(target.span, error.to_string()))?;
     let Some(row) = &scope.repeat_source else {
         return fail(
             target.span,

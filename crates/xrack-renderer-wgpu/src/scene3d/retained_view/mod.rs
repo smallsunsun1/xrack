@@ -6,7 +6,10 @@ use std::{
 };
 
 use xrack_painter::{Canvas, ErrorKind, ImageId, ImageInfo, renderer::WGPURenderer};
-use xrack_runtime::{ElementId, GeometryTarget, Node, RowKey, SharedNodeIdentity, Value};
+use xrack_runtime::{
+    ElementId, GeometryTarget, Node, OwnedPropertyKey, PropertyKey, PropertyRef, PropertyValue,
+    RowKey, SharedNodeIdentity,
+};
 
 use crate::transient_textures::{bytes, create_render_texture, render_bytes};
 
@@ -364,7 +367,7 @@ struct Entry {
     generation: u64,
     size: ViewSize,
     node: SharedNodeIdentity,
-    settings: Vec<(&'static str, Value)>,
+    settings: Vec<(OwnedPropertyKey, PropertyValue)>,
     inputs: ViewInputs,
     attachment: wgpu::TextureView,
     display: Option<Display>,
@@ -427,12 +430,12 @@ impl Entry {
         let mut current = scene_settings(node);
         for (name, old) in &self.settings {
             let (key, new) = current.next()?;
-            if *name != key {
+            if name.borrowed() != key {
                 return None;
             }
             if !same_value(old, new) {
                 if !matches!(
-                    key,
+                    key.name(),
                     "model"
                         | "camera-yaw"
                         | "camera-pitch"
@@ -464,7 +467,7 @@ impl Entry {
             || self.inputs != *inputs
             || !inputs.extensions.is_empty() && !self.same_viewport(node)
             // An explicit tone curve also enables the HDR raster target.
-            || self.settings.iter().any(|(name, _)| *name == "scene-tone-map")
+            || self.settings.iter().any(|(name, _)| name.name()=="scene-tone-map")
                 != node.properties.contains_key("scene-tone-map")
         {
             return false;
@@ -484,14 +487,14 @@ impl Entry {
                 && !(reuses_flare && FlareSettings::REPROCESS_PROPERTIES.contains(&name))
                 && !(reuses_bloom && name == "bloom-strength")
         };
-        let mut current = scene_settings(node).filter(|(name, _)| upstream(name));
+        let mut current = scene_settings(node).filter(|(name, _)| upstream(name.name()));
         self.settings
             .iter()
-            .filter(|(name, _)| upstream(name))
+            .filter(|(name, _)| upstream(name.name()))
             .all(|(name, old)| {
                 current
                     .next()
-                    .is_some_and(|(next, new)| *name == next && same_value(old, new))
+                    .is_some_and(|(next, new)| name.borrowed() == next && same_value(old, new))
             })
             && current.next().is_none()
     }
@@ -606,10 +609,10 @@ impl Entry {
             .all(|name| {
                 self.settings
                     .iter()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, value)| value)
+                    .find(|(key, _)| key.name()==*name)
+                    .map(|(_, value)| value.as_ref())
                     == scene_settings(node)
-                        .find(|(key, _)| key == name)
+                        .find(|(key, _)| key.name()==*name)
                         .map(|(_, value)| value)
             })
     }
@@ -624,7 +627,7 @@ struct Observation {
     scope: [Option<RowKey>; 2],
     size: ViewSize,
     node: SharedNodeIdentity,
-    settings: Vec<(&'static str, Value)>,
+    settings: Vec<(OwnedPropertyKey, PropertyValue)>,
     frame: u64,
     repeats: u8,
     admission: Admission,
@@ -755,8 +758,7 @@ impl ViewportTextures {
                 let stable = old.frame.wrapping_add(1) == frame && old.size == size && same;
                 if !same {
                     old.settings.clear();
-                    old.settings
-                        .extend(scene_settings(node).map(|(name, value)| (name, value.clone())));
+                    old.settings.extend(save_settings(node));
                 }
                 old.repeats = if stable {
                     old.repeats.saturating_add(1)
@@ -789,9 +791,7 @@ impl ViewportTextures {
             scope: owner.scope,
             size,
             node: node.snapshot_identity(),
-            settings: scene_settings(node)
-                .map(|(name, value)| (name, value.clone()))
-                .collect(),
+            settings: save_settings(node).collect(),
             frame,
             repeats: 0,
             admission: Admission::default(),
@@ -1060,9 +1060,7 @@ impl ViewportTextures {
         {
             entry.frame = self.frame;
             entry.node = node.snapshot_identity();
-            entry.settings = scene_settings(node)
-                .map(|(name, value)| (name, value.clone()))
-                .collect();
+            entry.settings = save_settings(node).collect();
             let aliases_input = frame.color.texture() == entry.attachment.texture();
             entry.begin_output(
                 device,
@@ -1140,9 +1138,7 @@ impl ViewportTextures {
             generation,
             size,
             node: node.snapshot_identity(),
-            settings: scene_settings(node)
-                .map(|(name, value)| (name, value.clone()))
-                .collect(),
+            settings: save_settings(node).collect(),
             inputs,
             attachment,
             display,
@@ -1202,7 +1198,7 @@ fn viewport_attachment(device: &wgpu::Device, size: ViewSize, inline: bool) -> w
 pub(crate) fn automatic_camera(node: &Node) -> Option<(u32, Option<usize>)> {
     if node.boolean("auto-camera", false)
         && node.text("camera").is_none_or(str::is_empty)
-        && let Some(Value::SceneObjects(model)) = node.properties.get("model")
+        && let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = node.properties.get("model")
     {
         model.automatic_camera_source()
     } else {
@@ -1210,18 +1206,23 @@ pub(crate) fn automatic_camera(node: &Node) -> Option<(u32, Option<usize>)> {
     }
 }
 
-fn same_settings(saved: &[(&'static str, Value)], node: &Node) -> bool {
+fn same_settings(saved: &[(OwnedPropertyKey, PropertyValue)], node: &Node) -> bool {
     let mut settings = scene_settings(node);
     saved.iter().all(|(name, value)| {
         settings.next().is_some_and(|(other_name, other_value)| {
-            *name == other_name && same_value(value, other_value)
+            name.borrowed() == other_name && same_value(value, other_value)
         })
     }) && settings.next().is_none()
 }
 
-fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
+fn save_settings(node: &Node) -> impl Iterator<Item = (OwnedPropertyKey, PropertyValue)> {
+    scene_settings(node).map(|(key, value)| (key.owned(), value.to_input()))
+}
+
+fn scene_settings(node: &Node) -> impl Iterator<Item = (PropertyKey<'_>, PropertyRef<'_>)> {
     let has_emitters = super::particles::has_active_emitters(node);
-    node.properties.iter().filter_map(move |(&name, value)| {
+    node.properties.entries().filter_map(move |(key, value)| {
+        let name = key.name();
         // Layout extent is part of ViewSize. Other 2D properties apply during composition.
         (!matches!(
             name,
@@ -1255,18 +1256,18 @@ fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
         ) && (has_emitters
             || (name != "particle-instance-models"
                 && !super::particles::PARTICLE_INPUTS.contains(&name))))
-        .then_some((name, value))
+        .then_some((key, value))
     })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-fn same_value(a: &Value, b: &Value) -> bool {
-    match (a, b) {
+fn same_value(a: &PropertyValue, b: PropertyRef<'_>) -> bool {
+    match (a.as_ref(), b) {
         // The compiler and interpreter already share immutable model projections.
         // Keep a bounded lookup even when animated scenes hold thousands of objects.
-        (Value::SceneObjects(a), Value::SceneObjects(b)) => Arc::ptr_eq(a, b),
-        _ => a == b,
+        (PropertyRef::SceneObjects(a), PropertyRef::SceneObjects(b)) => Arc::ptr_eq(a, b),
+        _ => a.as_ref() == b,
     }
 }

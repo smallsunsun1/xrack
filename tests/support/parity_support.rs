@@ -1,7 +1,7 @@
 //! Headless parity checks for a single fixture. Keep compiler dependencies
 //! test-only so application users of xrack-testing don't link MLIR.
 use xrack_interpreter::{Instance, Program};
-use xrack_runtime::{Component, ControlAction, Node, Value};
+use xrack_runtime::{Component, ComponentExt, ControlAction, Node, Value};
 use xrack_testing::{Size, UiDriver};
 
 pub struct ParityHarness<C> {
@@ -219,12 +219,15 @@ pub fn assert_same_scene(interpreted: &Node, generated: &Node) {
         interpreted.properties.keys().collect::<Vec<_>>(),
         generated.properties.keys().collect::<Vec<_>>(),
     );
-    for (&name, value) in &generated.properties {
+    for (name, value) in &generated.properties {
         if name == "__picker-session" {
             assert!(interpreted.int(name).is_some_and(|id| id > 0));
             assert!(generated.int(name).is_some_and(|id| id > 0));
-        } else if matches!(value, Value::ComboModel(_)) {
-            assert!(matches!(interpreted.properties[name], Value::ComboModel(_)));
+        } else if matches!(value, xrack_runtime::PropertyRef::Choice(_)) {
+            assert!(matches!(
+                interpreted.properties.get(name),
+                Some(xrack_runtime::PropertyRef::Choice(_))
+            ));
             use xrack_runtime::{
                 choice_enabled, combo_count, combo_index, combo_label, combo_value,
             };
@@ -244,14 +247,17 @@ pub fn assert_same_scene(interpreted: &Node, generated: &Node) {
                     choice_enabled(generated, index)
                 );
             }
-        } else if matches!(value, Value::Image(_)) {
+        } else if matches!(value, xrack_runtime::PropertyRef::Image(_)) {
             let interpreted = interpreted
                 .image_asset(name)
                 .unwrap_or_else(|| panic!("missing interpreter image {name}"));
             let generated = generated
                 .image_asset(name)
                 .unwrap_or_else(|| panic!("missing AOT image {name}"));
-            if matches!(value, Value::Image(xrack_runtime::Image::Animated(_))) {
+            if matches!(
+                value,
+                xrack_runtime::PropertyRef::Image(xrack_runtime::Image::Animated(_))
+            ) {
                 assert_eq!(interpreted.size(), generated.size(), "{name}");
                 assert_eq!(interpreted.frame_count(), generated.frame_count(), "{name}");
                 for index in 0..generated.frame_count() {
@@ -266,8 +272,8 @@ pub fn assert_same_scene(interpreted: &Node, generated: &Node) {
             }
         } else {
             assert_eq!(
-                &interpreted.properties[name],
-                value,
+                interpreted.properties.get(name),
+                Some(value),
                 "{} {:?}.{name}",
                 generated.kind,
                 generated.element_id()
@@ -399,7 +405,6 @@ fn assert_same_item_view(a: &Node, b: &Node) {
             assert_eq!(button(a), button(b));
         }
         ItemViewState::Editor(_) => assert_eq!(a.editor_view(), b.editor_view()),
-        ItemViewState::Combo(_) => assert_eq!(a.model_stamp().is_some(), b.model_stamp().is_some()),
         ItemViewState::Media(_) => assert_eq!(
             a.media_view().frame.as_ref().map(|f| f.size()),
             b.media_view().frame.as_ref().map(|f| f.size())

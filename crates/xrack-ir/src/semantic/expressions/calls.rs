@@ -165,9 +165,11 @@ pub(super) fn call(
         return Ok(query);
     }
     let (call, result) = scope.call(call, owner)?;
-    let ty = result.ok_or_else(|| Diagnostic {
-        span,
-        message: format!("callback `{}` has no return value", call.name),
+    let ty = result.ok_or_else(|| {
+        Diagnostic::new(
+            span,
+            format!("callback `{}` has no return value", call.name),
+        )
     })?;
     Ok(ir::Expr {
         op: "call".into(),

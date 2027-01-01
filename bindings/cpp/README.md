@@ -5,7 +5,7 @@ header with the C++ binding generator. Use the same `.xr` source for the
 interface and the MLIR artifact.
 
 ```sh
-xrackc --emit interface app.xr -o app.json
+xrackc --emit interface --host-target cpp app.xr -o app.json
 xrackc --emit mlir app.xr -o app.mlir
 bazel run //bindings/cpp:generate -- app.json -o app.hpp --namespace app
 ```
@@ -105,11 +105,30 @@ relocated SDK to compile both consumers, run their headless checks and verify
 that modifying an installed module rebuilds the generated UI.
 
 Exported component properties and callbacks use C++ value types. Records
-become structs and enums become `std::variant` values. The supported values
-are booleans, integers, floats, UTF-8 strings, lengths, colors, records, enums,
-and lists of integers, strings or records. Lists returned by getters are
-snapshots. Use the setter to replace a list. A read-only property exposes a
-getter. The C ABI uses Rust-owned opaque handles.
+become structs and enums become `std::variant` values. See the
+[SDK matrix](../host/README.md) for the complete portable set, including
+`xrack::Date`, `xrack::Time` and `xrack::ColorScheme`. The C ABI uses Rust-owned
+opaque handles. A read-only property exposes a getter.
+
+Getters return snapshots of lists. Use the setter for a whole replacement or
+`model_rows()` for row edits. The model resolves its owner on every operation.
+A detached handle reports that the component has closed. The model of a read-only
+property has no mutating methods. An exported global uses its name as a prefix.
+
+```cpp
+ui.set_schedule_day({2028, 2, 29});
+auto saved = ui.model_schedule_saved();
+saved.append(row);
+auto key = saved.key(0);
+if (auto index = saved.index_of(key)) {
+    auto current = saved.at(*index);
+    current.label = "Updated";
+    saved.replace(*index, current);
+}
+```
+
+A key follows the row when it moves and expires on removal or a whole-model
+replacement. Run all these operations on the component thread.
 
 Void callbacks accept `on_*_async` for handlers that return `xrack::Task`.
 Use `co_await xrack::next_ui_turn()` to schedule the continuation on the next

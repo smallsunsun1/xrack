@@ -1,4 +1,4 @@
-use super::{Item, MeasureContext};
+use super::{MeasureContext, TypedItem};
 use crate::{Rect, Size, TextMeasurer, linear, participates_in_flow};
 use xrack_runtime::ItemKind;
 use xrack_runtime::Node;
@@ -88,10 +88,10 @@ pub(crate) fn preferred_size(
             let size = text.preferred_size(child, inner, None);
             body.width = body
                 .width
-                .max(child.length("x").unwrap_or(0.0) + size.width);
+                .max(child.length(xrack_runtime::PropertyId::X).unwrap_or(0.0) + size.width);
             body.height = body
                 .height
-                .max(child.length("y").unwrap_or(0.0) + size.height);
+                .max(child.length(xrack_runtime::PropertyId::Y).unwrap_or(0.0) + size.height);
         }
     }
     let padding = padding.size();
@@ -119,8 +119,9 @@ fn gap(height: f32, spacing: f32) -> f32 {
 
 pub(super) struct Page;
 
-impl Item for Page {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Page {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 

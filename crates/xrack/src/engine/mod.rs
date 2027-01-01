@@ -163,8 +163,8 @@ impl<H: GameHost, S: WorldStage> crate::game::GameSession for GameRuntime<H, S> 
     fn clock(&self) -> FixedTime {
         self.app.time()
     }
-    fn is_paused(&self) -> bool {
-        self.app.paused()
+    fn simulation_state(&self) -> crate::game::SimulationState {
+        self.app.simulation_state()
     }
     fn set_paused(&mut self, paused: bool) {
         self.pause(paused);
@@ -260,6 +260,7 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
         if self.closed {
             return Err(GameError::Host("runtime has been shut down".into()));
         }
+        self.app.ensure_committed()?;
         let start = Instant::now();
         if self.profiling {
             self.app.schedule.begin_timing_window();
@@ -325,7 +326,18 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
         } = frame;
         if step.steps > 0 {
             let finish = Instant::now();
-            streaming.blocked += self.stage.complete(&mut self.app.world)?;
+            // Streaming completion still owns a mutable world. After this
+            // boundary extraction only reads committed state, and its failure
+            // must keep the last good projection available for a retry.
+            match self.stage.complete(&mut self.app.world) {
+                Ok(blocked) => streaming.blocked += blocked,
+                Err(error) => {
+                    let mut committed = self.app.time();
+                    committed.tick = committed.tick.saturating_sub(1);
+                    self.app.fail_tick(committed);
+                    return Err(error);
+                }
+            }
             load_time += finish.elapsed();
         } else {
             let retained = self.stage.streaming();
@@ -346,7 +358,7 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
         let render = self
             .render
             .extract(&self.app.world, time, step.alpha, budget)
-            .map_err(GameError::Host)?;
+            .map_err(GameError::Presentation)?;
         let memory = self.render.reservation();
         if memory
             .source_bytes
@@ -402,14 +414,16 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
         let submitted = submit(renderer, self.render.extensions());
         // Even a failing host can already have submitted part of the frame.
         self.render.track_submission(renderer);
-        let result = submitted.map_err(GameError::Host)?;
+        let result = submitted.map_err(GameError::Presentation)?;
         sample.submit = Some(at.elapsed());
         sample.capture_graphics(renderer, &self.render);
         if let Some(detail) = &mut self.detail
             && let Some((frame, nanos)) = renderer.lod_gpu_span()
             && let Some(scale) = detail.observe(frame, Duration::from_nanos(nanos))
         {
-            self.render.set_lod_scale(scale).map_err(GameError::Host)?;
+            self.render
+                .set_lod_scale(scale)
+                .map_err(GameError::Presentation)?;
         }
         if self.profiling {
             self.history.push(&sample);

@@ -1,5 +1,5 @@
 use super::{
-    ItemView, ModelViewState, Node, NodeChanges, SceneFeature,
+    ItemView, Node, NodeChanges, SceneFeature,
     rules::{Comparison, ItemRules, Key},
 };
 use crate::{
@@ -67,24 +67,6 @@ impl ItemView<RadioGroupState> for RadioGroup {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ComboViewState {
-    pub model: ModelViewState,
-}
-impl ComboViewState {
-    pub(super) const EMPTY: &'static Self = &Self {
-        model: ModelViewState { stamp: None },
-    };
-}
-impl ItemView<ComboViewState> for ComboBox {
-    fn changes<const FULL: bool>(a: &ComboViewState, b: &ComboViewState) -> NodeChanges {
-        NodeChanges {
-            input: FULL && a != b,
-            ..Default::default()
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditorViewState {
     pub(crate) editable_styled_text: bool,
 }
@@ -116,6 +98,27 @@ impl ItemRules for TextInput {
     }
 }
 impl ItemRules for ComboBox {
+    fn input_changes(&self, c: &Comparison<'_>) -> NodeChanges {
+        let (Some(a), Some(b)) = (
+            c.before.combo_box_properties(),
+            c.after.combo_box_properties(),
+        ) else {
+            return NodeChanges {
+                input: true,
+                accessibility: true,
+                ..Default::default()
+            };
+        };
+        // Swapping a string model can preserve every pixel while invalidating
+        // pressed rows and accessible actions. Selected text is frozen here.
+        let changed = !std::ptr::eq(a, b) && a != b;
+        NodeChanges {
+            input: changed,
+            accessibility: changed,
+            ..Default::default()
+        }
+    }
+
     fn features(&self, node: &Node) -> u32 {
         if crate::is_font_family_choice(node) {
             SceneFeature::FontFamilyChoice as u32

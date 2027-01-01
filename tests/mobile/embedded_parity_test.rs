@@ -3141,13 +3141,11 @@ fn embedded_memory_trim_releases_image_textures_until_the_next_draw()
     let rgba = [color.repeat(64 * 64), [120, 80, 20, 255].repeat(64 * 64)].concat();
     let pixels = LoadedImage::from_rgba8([64, 128], rgba).ok_or("invalid RGBA test image")?;
     let mut image = Node::new("Image", None);
-    image
-        .properties
-        .insert("source", Image::Loaded(pixels).into());
-    image.properties.insert("width", Length(32.0).into());
-    image.properties.insert("height", Length(32.0).into());
+    image.write_input("source", Image::Loaded(pixels));
+    image.write_input("width", Length(32.0));
+    image.write_input("height", Length(32.0));
     let mut scene = Node::new("Window", None);
-    scene.children.push(image);
+    scene.push_child(image);
     let mut view = offscreen_view(ImageFixture(scene), [64, 64], 1.0)?;
     let before = view.snapshot()?;
     assert_eq!(before.pixel(12, 12), Some(color));

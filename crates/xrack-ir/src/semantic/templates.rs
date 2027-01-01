@@ -43,10 +43,8 @@ pub(super) fn record_combo(
         } = &role.value.kind
             && !role.two_way
         {
-            return serde_json::from_str::<String>(value).map_err(|error| Diagnostic {
-                span: role.span,
-                message: error.to_string(),
-            });
+            return serde_json::from_str::<String>(value)
+                .map_err(|error| Diagnostic::new(role.span, error.to_string()));
         }
         fail(
             role.span,
@@ -116,10 +114,7 @@ pub(super) fn standard_list_role(members: &[Member]) -> Result<Option<String>> {
             ty: Type::String,
         } if !role.two_way => serde_json::from_str(value)
             .map(Some)
-            .map_err(|error| Diagnostic {
-                span: role.span,
-                message: error.to_string(),
-            }),
+            .map_err(|error| Diagnostic::new(role.span, error.to_string())),
         _ => fail(
             role.span,
             "StandardListView text-role requires a constant string field name",
@@ -157,10 +152,8 @@ pub(super) fn check_view_record_field(
             format!("{property} requires a constant string field name"),
         );
     }
-    let name: String = serde_json::from_str(value).map_err(|error| Diagnostic {
-        span: role.span,
-        message: error.to_string(),
-    })?;
+    let name: String = serde_json::from_str(value)
+        .map_err(|error| Diagnostic::new(role.span, error.to_string()))?;
     let model = if matches!(kind, "StandardListView" | "StandardTableView") {
         members.iter().find_map(|member| match member {
             Member::Binding(binding) if binding.name == "model" => Some(&binding.value),
@@ -421,10 +414,8 @@ pub(super) fn check_table_display_field(
             format!("{role} requires a constant string field name"),
         );
     };
-    let name: String = serde_json::from_str(value).map_err(|error| Diagnostic {
-        span: field.span,
-        message: error.to_string(),
-    })?;
+    let name: String = serde_json::from_str(value)
+        .map_err(|error| Diagnostic::new(field.span, error.to_string()))?;
     let Some(field_type) = record_field_type(records, record, &name) else {
         return fail(
             field.span,

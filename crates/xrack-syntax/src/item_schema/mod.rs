@@ -1,6 +1,7 @@
 //! Language surface of intrinsic items. Each public ItemKind names a declaration.
 //! Groups are composed once, without a registry of candidate spellings.
 mod behavior;
+pub mod fields;
 use crate::ast::Type;
 use crate::builtins::{BuiltinSignature, ItemKind};
 pub use behavior::{ControlBehavior, ControlState};
@@ -182,7 +183,40 @@ impl BindingPlan {
     }
 }
 
+/// The initial value of an input, before binding. An absent value may
+/// participate in cascading or intrinsic sizing and is not a zero value.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PropertyDefault {
+    #[default]
+    Absent,
+    Bool(bool),
+    Number(f64),
+    Integer(i64),
+    /// Resolved by the control from a model, parent or other inputs.
+    Context,
+    /// Only observable. There is no corresponding input slot.
+    Computed,
+}
+
+/// The primitive representation passed across the scene write boundary.
+/// More complex bindings use their declared converter (e.g. a prepared mesh).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneInput {
+    Bool,
+    Integer,
+    Number,
+    Dimension,
+    Color,
+    Brush,
+    Text,
+    ValueRole,
+    Choice,
+    Projected,
+    Computed,
+}
+
 pub struct PropertyDecl {
+    pub default: PropertyDefault,
     pub plan: BindingPlan,
     effect: fn(ItemKind) -> PropertyEffect,
     pub name: &'static str,
@@ -198,9 +232,49 @@ impl PropertyDecl {
     pub fn ty(&self) -> Type {
         (self.ty)()
     }
+    pub fn scene_input(&self) -> SceneInput {
+        if !self.is_visual_binding() {
+            return SceneInput::Computed;
+        }
+        if self.rule == PropertyType::ValueRole {
+            return SceneInput::ValueRole;
+        }
+        if self.plan == BindingPlan::Combo {
+            return SceneInput::Choice;
+        }
+        if self.plan != BindingPlan::Direct {
+            return SceneInput::Projected;
+        }
+        match self.ty() {
+            Type::Bool => SceneInput::Bool,
+            Type::Int => SceneInput::Integer,
+            Type::Float => SceneInput::Number,
+            Type::Length => SceneInput::Dimension,
+            Type::Color => SceneInput::Color,
+            Type::Brush => SceneInput::Brush,
+            Type::String => SceneInput::Text,
+            _ => SceneInput::Projected,
+        }
+    }
+
     pub fn bindable(&self) -> bool {
         matches!(self.access, Access::Binding | Access::TwoWay)
     }
+    /// A public scene setter exists only if no framework-owned resource
+    /// or binding target has to be prepared first.
+    pub fn writable_scene_input(&self) -> bool {
+        self.bindable()
+            && self.is_visual_binding()
+            && matches!(self.plan, BindingPlan::Direct | BindingPlan::Combo)
+    }
+    /// Ordinary values with a statically known source representation.
+    /// Open value roles and model/resource projections have their own codecs.
+    pub fn typed_scene_input(&self) -> bool {
+        self.writable_scene_input()
+            && self.plan == BindingPlan::Direct
+            && self.rule != PropertyType::ValueRole
+    }
+
     pub fn is_visual_binding(&self) -> bool {
         self.access != Access::Output && !matches!(self.rule, PropertyType::Target(_))
     }
@@ -431,8 +505,9 @@ pub enum Capability {
 
 // Optional suffixes describe reads, type resolution, update effects and binding plans.
 macro_rules! properties {
-    ($($name:literal : $ty:ident $(($record:literal))? => $access:ident $(as $read:ident)? $(with $rule:ident $(($target:ident))?)? $(affects $effect:ident $(($($owner:ident)|+))?)? $(via $plan:ident)?),* $(,)?) => {
+    ($($name:literal : $ty:ident $(($record:literal))? => $access:ident $(as $read:ident)? $(with $rule:ident $(($target:ident))?)? $(affects $effect:ident $(($($owner:ident)|+))?)? $(via $plan:ident)? $(default $default:ident $(($initial:literal))?)?),* $(,)?) => {
         &[$(PropertyDecl {
+            default:properties!(@default $access $($default $(($initial))?)?),
             plan:properties!(@plan $($plan)?),
             effect:properties!(@effect $($effect $(($($owner)|+))?)?),
             name:$name,
@@ -442,6 +517,9 @@ macro_rules! properties {
             rule:properties!(@rule $($rule $(($target))?)?),
         }),*]
     };
+    (@default $access:ident $default:ident $(($initial:literal))?) => { PropertyDefault::$default $(($initial))? };
+    (@default Output) => { PropertyDefault::Computed };
+    (@default $access:ident) => { PropertyDefault::Absent };
     (@plan) => {BindingPlan::Direct};
     (@plan $plan:ident) => {BindingPlan::$plan};
     (@effect) => { |_| PropertyEffect::Layout };

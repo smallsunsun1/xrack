@@ -411,7 +411,7 @@ pub(crate) fn publish(
             doc.paragraph_style_at(caret)
         });
         if style.alignment.is_none()
-            && let Some(xrack_runtime::Value::TextHorizontalAlignment(value)) =
+            && let Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(value)) =
                 node.properties.get("horizontal-alignment")
         {
             style.alignment = Some(*value);
@@ -610,10 +610,10 @@ mod tests {
             ("padding", 5.),
             ("font-size", 15.),
         ] {
-            field.set_property(name, Length(pixels).into());
+            field.write_input(name, Length(pixels));
         }
-        field.set_property("text", value.to_owned().into());
-        root.children.push(field);
+        field.write_input("text", value.to_owned());
+        root.push_child(field);
         root
     }
 
@@ -625,11 +625,11 @@ mod tests {
             let handle = GeometryHandle::default().with_text_view(text_query::MEASURE);
             let view = handle.text_view();
             let refresh = |root: &mut Node, value: &str| {
-                let node = &mut root.children[0];
-                node.set_property(
+                let node = &mut root.children_mut()[0];
+                node.write_input(
                     "text",
                     if kind == "StyledText" {
-                        StyledText::from_plain_text(value).into()
+                        xrack_runtime::PropertyValue::from(StyledText::from_plain_text(value))
                     } else {
                         value.to_owned().into()
                     },
@@ -644,10 +644,10 @@ mod tests {
                     &mut Cells,
                 );
             };
-            let node = &mut root.children[0];
-            node.set_property("width", Length(36.).into());
-            node.set_property("height", Length(22.).into());
-            node.set_property("wrap", TextWrap::NoWrap.into());
+            let node = &mut root.children_mut()[0];
+            node.write_input("width", Length(36.));
+            node.write_input("height", Length(22.));
+            node.write_input("wrap", TextWrap::NoWrap);
             refresh(&mut root, "123456");
             assert_eq!(view.content_width(), Length(54.), "{kind}");
             assert_eq!(view.line_count(), 1);
@@ -656,13 +656,13 @@ mod tests {
             assert_eq!(view.line_count(), 3, "{kind}");
             assert_eq!(view.content_height(), Length(63.));
             assert!(!view.truncated());
-            root.children[0].set_property("max-lines", 1_i64.into());
+            root.children_mut()[0].write_input("max-lines", 1_i64);
             refresh(&mut root, "A\n\nB");
             assert_eq!(view.line_count(), 1);
             assert!(view.truncated());
             refresh(&mut root, "A ");
             assert!(!view.truncated());
-            root.children[0].set_property("overflow", TextOverflow::Elide.into());
+            root.children_mut()[0].write_input("overflow", TextOverflow::Elide);
             refresh(&mut root, "123456");
             assert!(view.truncated());
             assert!(view.content_width().0 <= 36.);
@@ -754,7 +754,7 @@ mod tests {
     fn window_deactivation_keeps_the_selection_without_the_preedit() {
         let value = "North";
         let mut root = field("LineEdit", value);
-        root.children[0].set_property("persistent-selection", true.into());
+        root.children_mut()[0].write_input("persistent-selection", true);
         let layout = layout(&root, Size::new(320., 240.), &mut Cells);
         let mut input = Interaction::default();
         let target = input.accessibility_target(&root, &layout, &[0]).unwrap();
@@ -798,9 +798,9 @@ mod tests {
     fn password_echo_does_not_leak_through_text_queries() {
         let value = "a👩‍💻ب";
         let mut root = field("LineEdit", value);
-        let node = &mut root.children[0];
-        node.set_property("input-type", InputType::Password.into());
-        node.set_property("password-character", "*".to_owned().into());
+        let node = &mut root.children_mut()[0];
+        node.write_input("input-type", InputType::Password);
+        node.write_input("password-character", "*".to_owned());
         let bounds = layout(&root, Size::new(300., 170.), &mut Cells);
         let mut input = Interaction::default();
         let target = input.accessibility_target(&root, &bounds, &[0]).unwrap();
@@ -827,7 +827,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .set_preedit("密码".to_owned(), Some((6, 6)));
-        root.children[0].set_property("password-visible", true.into());
+        root.children_mut()[0].write_input("password-visible", true);
         publish(
             view,
             &root.children[0],

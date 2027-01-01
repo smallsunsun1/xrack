@@ -31,7 +31,7 @@ struct SpaceRevision(xrack_ecs::Revision);
 
 /// Recompute only the explicitly isolated branches. Validate links before
 /// publishing membership, and remove obsolete tags when a tree is detached.
-pub(crate) fn assign(w: &mut World) -> Result<(), GameError> {
+pub(super) fn membership(w: &World) -> Result<Option<BTreeMap<Entity, Entity>>, GameError> {
     // The gameplay input phase and the physics phase both need membership.
     // Avoid walking subtrees again unless topology or space bindings changed.
     if let Some(cursor) = w.resource::<SpaceRevision>().map(|r| r.0)
@@ -40,10 +40,10 @@ pub(crate) fn assign(w: &mut World) -> Result<(), GameError> {
         && !w.component_changed::<PhysicsSpace>(cursor)
         && !w.component_changed::<Joint>(cursor)
     {
-        return Ok(());
+        return Ok(None);
     }
     if w.query::<PhysicsSpace>().next().is_none() && w.query::<Member>().next().is_none() {
-        return Ok(());
+        return Ok(None);
     }
     let mut roots = BTreeMap::new();
     let mut pending = Vec::new();
@@ -81,6 +81,13 @@ pub(crate) fn assign(w: &mut World) -> Result<(), GameError> {
             return Err(error("Joint cannot cross physics spaces"));
         }
     }
+    Ok(Some(members))
+}
+
+pub(crate) fn assign(w: &mut World) -> Result<(), GameError> {
+    let Some(members) = membership(w)? else {
+        return Ok(());
+    };
     let stale: Vec<_> = w
         .query::<Member>()
         .filter_map(|(e, _)| (!members.contains_key(&e)).then_some(e))
@@ -265,6 +272,8 @@ mod tests {
             anchor: Point3D::default(),
         },));
         assert!(app.step().is_err());
+        assert_eq!(app.time().tick, 0);
+        assert!(!app.failed());
         app.world.insert(b, link(1)).unwrap();
         app.step()?;
         assert_eq!(app.host.joint_count(), 1);

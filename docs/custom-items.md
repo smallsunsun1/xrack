@@ -4,7 +4,7 @@ A Rust control owns its state, input handling and drawing. Use it directly in a 
 
 ## Use a control without a UI compiler
 
-Enable `features = ["derive"]` on `xrack`. Keep one UI-thread registration alive while using the control. The [Trace example](../examples/rust-native/examples/trace.rs) draws a graph from a private Rust type. Click the graph to change its color or choose **Switch samples** to build new geometry. Its package has no build script or UI compiler dependency.
+Enable `features = ["derive"]` on `xrack`. Keep one UI-thread registration alive while using the control. The [Trace example](../examples/rust-native/examples/trace.rs) draws a graph from a private Rust type. Click the graph to change its color or choose **Switch samples** to change the data. Its package has no build script or UI compiler dependency.
 
 ```sh
 cargo run --manifest-path examples/rust-native/Cargo.toml --example trace
@@ -57,7 +57,7 @@ Use `xrack::ui::Property<T>` (also exported as `xrack::ItemProperty<T>`) for rea
 
 A linked `set` outside input handling writes to the live mount on the UI thread. Check its boolean result. Visibility and input permissions gate user events. A live handle still accepts host writes while its item is clipped or disabled. A detached target rejects changes. During `event_mut`, repeated writes stage the final value, which is visible to the handler. Accepting commits the value before forwarding signals to the UI. Rejecting drops the staged writes. External Rust signal subscribers still run synchronously.
 
-Implement `CustomItem::update_paint_node(&self, cx, node)` for drawing. The renderer provides local bounds, scale, enabled state and a retained command list. It can skip the callback when all inputs match. The [graph](../examples/rust-native/examples/trace.rs) checks size and sample identity, then calls `node.set_color` to keep prepared paths when only the color changed. A new data set rebuilds its indexed area, polyline and circles. The [word meter](../examples/document-editor/word-meter/src/lib.rs) uses the same hook from an imported component. For a GPU pass with custom shaders see [CustomRender](controls.md#customrender).
+Implement `CustomItem::update_paint_node(&self, cx, node)` for drawing. The renderer provides local bounds, scale, enabled state and a retained command list. It can skip the callback when all inputs match. The [graph](../examples/rust-native/examples/trace.rs) checks size and sample identity, then calls `node.set_color` to keep prepared paths when only the color changed. When the sample count and size stay fixed, it edits the top vertices, line and markers at the changed indices. Changing the count or size rebuilds all three. The [word meter](../examples/document-editor/word-meter/src/lib.rs) uses the same hook from an imported component. For a GPU pass with custom shaders see [CustomRender](controls.md#customrender).
 
 A plain `String`, `bool` or private Rust field has no change notifications. In a Rust-only control, call `cx.request_update(CustomItemUpdate::Paint)` after changing untracked drawing state in an event. Use `Layout` when measurement changes. In a declarative host, a public plain in-out field also participates in write-back on acceptance. Choose `Property<T>` if other Rust code needs a live handle.
 
@@ -68,6 +68,51 @@ cargo run --manifest-path examples/rust-native/Cargo.toml --example trace -- --s
 ```
 
 The example writes `trace.png`, `tinted.png` and `samples.png`. The first click changes the area material, polyline and marker colors without replacing their geometry. The second click replaces the sample set from a normal Rust button.
+
+## Reuse parts of a control
+
+Consider a chart with a stationary plot and a moving crosshair. Rebuilding both on every pointer event spends most of the time on the plot. Record each run under a local key. Keep all the points of one series together.
+
+```rust
+use xrack::{
+    Color, CustomItemRect as Rect, PaintNode, PaintNodeContext, PaintPartError, RectPaint,
+};
+
+#[derive(PartialEq, Eq)]
+enum Part { Series, Cursor }
+
+fn record(
+    cx: PaintNodeContext<'_>,
+    paint: &mut PaintNode,
+    series: &[Rect],
+    revision: u64,
+    cursor: Option<[f32; 2]>,
+) -> Result<(), PaintPartError> {
+    let mut parts = cx.parts(paint);
+    parts.retain_part(Part::Series, revision, |out| {
+        for &rect in series {
+            out.rect(RectPaint::solid(rect, Color(0x107664ff)));
+        }
+    });
+    if let Some([x, y]) = cursor {
+        parts.retain_part(Part::Cursor, [x, y], |out| {
+            let ink = Color(0x122136ff);
+            out.fill(Rect::new(x, 0., 1., cx.bounds.height), ink);
+            out.fill(Rect::new(0., y, cx.bounds.width, 1.), ink);
+        });
+    }
+    parts.finish()?;
+    Ok(())
+}
+```
+
+Call `record` from `CustomItem::update_paint_node`. Request a paint update when the pointer moves. The series revision must change whenever any rectangle in `series` changes. For a graph that also reads a palette or a visible range, include those values in the inputs alongside the revision. Text measurements and resource versions used by the closure belong there too. Use ordinary commands if you cannot describe all the dependencies. The framework also checks local size, scale and enabled state.
+
+`finish` replaces the entire command list. Put all drawing operations inside the runs when using this interface. Keys live on a single mounted control. Order comes from this call to `record`. The next successful `finish` removes any omitted key, so the cursor disappears when `cursor` is `None`. Dropping the recorder early, repeating a key or nesting a recording keeps the last complete drawing. Report errors from `finish` to the application. The next paint visit retries the update. A cache hit or a clipped item does not commit a deletion.
+
+Use `PaintNode::fill` for a plain color, or pass a `RectPaint` with a `Brush`, optional `PaintBorder` and four corner radii to `rect`. A solid, square, borderless panel occupies the same command as `fill`. The immediate `CustomRender` geometry callback can return `Geometry::from(panel)`. These operations draw the surface only. Draw foreground content after the panel and let the item supply any group opacity and clip.
+
+The renderer can join aligned fills to the preceding and following siblings in their paint order. It observes a large run of opaque fills before preparing an indexed mesh for repeated use. Sparse damage is possible when both frames prove the changed rectangles are inside the same mount and clip. A small window may still be cheaper to repaint in full. Text, images, transforms and GPU passes keep their own coverage and ordering constraints. See the [chart workload](../benchmarks/paint_nodes/retained.rs) and the [two execution paths](../tests/rendering/damage/parts_backends.rs).
 
 ## Draw indexed geometry
 
@@ -102,7 +147,9 @@ Validate geometry when it is created and use the checked range operations for la
 
 Keep the slot returned by `node.mesh`. On the next `update_paint_node`, `node.set_material(slot, material)` preserves the vertex and index buffers. `node.set_geometry(slot, geometry)` keeps the material. A fresh geometry replaces the whole mesh. Editing a clone with `update_vertices(first, slice)` or `update_indices(first, slice)` preserves its buffer family. The renderer compares the incoming snapshot with the resident one and coalesces changes per stream. This saves GPU bandwidth and still involves CPU comparison and packing. `set_counts(vertices, indices)` changes the active prefix without reallocating. Index counts must be multiples of three, and all active indices must reference active vertices. Both return `false` for a missing or non-mesh slot. Calling `clear` invalidates all slot numbers. Use `set_color` to update a solid color or image tint. For gradient endpoints, use `set_material`. Mesh edges follow triangle rasterization. For smooth contours use an alpha fringe in the vertices or a separate stroke.
 
-Geometry reuses the renderer's bounded subtree cache. An eviction, device change or mesh larger than the cache budget can cause another upload. `Renderer::paint_node_stats().mesh_builds` counts CPU packing. `Renderer::subtree_geometry_stats()` reports `mesh_draws`, `mesh_uploads` and `mesh_bytes` per renderer. These byte counts exclude per-draw transforms, uniforms and texture transfers. For an application-defined shader or GPU pass use [CustomRender](controls.md#customrender).
+A sparse change to a large mesh can reuse the last packed CPU snapshot. The renderer compares the edited ranges with the mesh resident on its own device. If it skipped a frame, it checks the actual buffer contents before patching. A new device, an eviction or a mesh above the cache budget can require a full upload. Keep the current source data available.
+
+`Renderer::paint_node_stats()` reports full CPU builds, partial updates and the number of converted vertices in `mesh_builds`, `mesh_patches` and `packed_vertices`. Inspect `Renderer::subtree_geometry_stats()` for full uploads (`mesh_uploads` and `mesh_bytes`) and range writes (`mesh_writes` and `mesh_patch_bytes`). The sums exclude per-draw transforms, uniforms and texture transfers. See [CustomRender](controls.md#customrender) for a custom GPU pass.
 
 ### Mesh programs
 

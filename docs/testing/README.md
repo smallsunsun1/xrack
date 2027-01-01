@@ -219,9 +219,17 @@ Inspect `UiDriver::prepared_frame().preparation()` for the work performed and `.
 | Reprojection | `Position` for the window child fast path, `Reprojection` for other changes that preserve measurements |
 | Layout | `Initial`, `Viewport`, `Interaction`, `HostGeometry`, `Typography`, `Dependency`, `DerivedScene` or `SceneGeometry` |
 
-A changed base scene can require rebuilding derived content even after a paint-only edit. The table test `prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends` compares incremental layout and hit testing with fresh results while scrolling, editing, repainting, rotating and resizing columns.
+A changed base scene can require rebuilding derived content even after a paint-only edit. The [table test](../../tests/ui/parity/cases/table_editing.rs) `prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends` compares incremental layout and hit testing with fresh results while scrolling, editing, repainting, rotating and resizing columns.
 
 Run `bazel test //tests:ui_scenario_test //tests:mlir_pass_test //examples/rust-native:native_test` to exercise the boundary. The scenario test generates a second Rust fixture from verified, unoptimized MLIR. It runs the same viewport updates and clicks through raw and optimized AOT and interpreter paths. The four paths also scroll a 10,000-row table, edit a visible cell, insert a row and resolve the original row by key. Only the optimized paths receive compiler proofs. The native test changes a background, accessible name, fixed caption and width using Rust state.
+
+When testing reuse, keep both prepared frames alive. Assert the layout identity with `Rc::ptr_eq(first.layout(), next.layout())`, then check the behavior on the new scene. The [timer rebinding test](../../crates/xrack-layout/src/engine/frame.rs) verifies that a retired callback disappears even when the geometry survives. The [frame driver tests](../../crates/xrack-layout/src/frame_driver.rs) cover the order of observations, reentrant changes and the finite retry budget.
+
+```sh
+bazel test //crates/xrack-layout:layout_test --test_arg=timer_rebinding
+bazel test //crates/xrack-layout:layout_test --test_arg=frame_driver::
+bazel test //tests:interpreter_parity_test --test_arg=prepared_virtual_table_matches_fresh_layout
+```
 
 <a name="帧性能分析"></a>
 

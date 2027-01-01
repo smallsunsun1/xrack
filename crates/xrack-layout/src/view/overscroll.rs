@@ -2,9 +2,7 @@ use crate::{LayoutNode, scroll_gesture::scroll_sample_due};
 use std::time::Duration;
 use web_time::Instant;
 use xrack_runtime::ItemKind;
-use xrack_runtime::{
-    FlickBoundsBehavior, FlickBoundsMovement, Node, Orientation, Value, ViewportHandle,
-};
+use xrack_runtime::{FlickBoundsBehavior, FlickBoundsMovement, Node, Orientation, ViewportHandle};
 
 const AXES: [Orientation; 2] = [Orientation::Horizontal, Orientation::Vertical];
 const REFRESH_THRESHOLD: f64 = 72.0;
@@ -24,7 +22,8 @@ impl ElasticOptions {
         if node.kind != ItemKind::Flickable {
             return None;
         }
-        let Some(Value::FlickBoundsBehavior(behavior)) = node.properties.get("bounds-behavior")
+        let Some(xrack_runtime::PropertyRef::FlickBoundsBehavior(behavior)) =
+            node.properties.get("bounds-behavior")
         else {
             return None;
         };
@@ -33,7 +32,7 @@ impl ElasticOptions {
         }
         let move_contents = !matches!(
             node.properties.get("bounds-movement"),
-            Some(Value::FlickBoundsMovement(
+            Some(xrack_runtime::PropertyRef::FlickBoundsMovement(
                 FlickBoundsMovement::StopAtBounds
             ))
         );

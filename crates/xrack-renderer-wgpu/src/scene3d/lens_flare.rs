@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use xrack_painter::renderer::programs::DevicePrograms as _;
 
-use xrack_runtime::{ImageAsset, Node, Value};
+use xrack_runtime::{ImageAsset, Node};
 
 use super::{
     Attachment, HDR_FORMAT, append_floats, attachment_view,
@@ -85,7 +85,7 @@ impl FlareSettings {
         )
         .clamp(0.0, 1.0);
         let heading = match node.properties.get("lens-flare-camera-direction") {
-            Some(Value::Vector3D(direction))
+            Some(xrack_runtime::PropertyRef::Vector3D(direction))
                 if [direction.x, direction.y, direction.z]
                     .into_iter()
                     .all(f64::is_finite) =>

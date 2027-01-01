@@ -230,7 +230,10 @@ fn material_and_grid_reference(rendered: &mut String) -> std::fmt::Result {
     }
     rendered.push_str("</ul><h3>Read-only snapshot fields</h3><ul>");
     for name in Type::MeshMaterial3D.builtin_fields() {
-        if let Some((_, ty)) = Type::MeshMaterial3D.builtin_field(name) {
+        if let Some(ty) = Type::MeshMaterial3D
+            .builtin_field(name)
+            .map(|field| field.ty)
+        {
             writeln!(
                 rendered,
                 "<li><code>{}: {}</code></li>",

@@ -131,7 +131,7 @@ pub(super) fn calendar_cells_field(key: &str) -> Ident {
 pub(super) fn child_slots(op: OperationRef<'_>) -> impl Iterator<Item = (usize, OperationRef<'_>)> {
     // The first two RangeSlider children are the generated handles.
     let first = if op.require_item_kind() == Ok(ItemKind::RangeSlider) {
-        xrack_runtime::Node::RANGE_THUMBS
+        xrack_runtime::RANGE_THUMBS
     } else {
         0
     };

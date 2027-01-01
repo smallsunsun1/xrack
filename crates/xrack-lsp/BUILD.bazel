@@ -5,13 +5,6 @@ mimalloc_binary(
     srcs = [
         "src/analysis.rs",
         "src/catalog.rs",
-        "src/completion/mod.rs",
-        "src/completion/builtin.rs",
-        "src/completion/index_cache.rs",
-        "src/completion/stack_routes.rs",
-        "src/completion/state_machine.rs",
-        "src/completion/symbols.rs",
-        "src/completion/workspace_index.rs",
         "src/editor_tokens.rs",
         "src/effect_diagnostics.rs",
         "src/formatting.rs",
@@ -20,7 +13,7 @@ mimalloc_binary(
         "src/server_events.rs",
         "src/stage.rs",
     ] + glob([
-        "src/completion/imports/*.rs",
+        "src/completion/**/*.rs",
         "src/tests/*.rs",
     ]),
     edition = "2024",

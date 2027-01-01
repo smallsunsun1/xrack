@@ -31,70 +31,74 @@ pub fn window(kind: ItemKind) -> Node {
     };
     let mut child = Node::new(base, Some("subject"));
     if kind.delegate_base().is_some() {
-        child.set_property("__item-delegate", true.into());
+        child.write_input("__item-delegate", true);
     }
-    child.set_property("width", Length(180.).into());
-    child.set_property("height", Length(64.).into());
+    child.write_input("width", Length(180.));
+    child.write_input("height", Length(64.));
     match base {
         // Non-editable tree cells deliberately route pointer input to the row.
         TableCell | TreeCell => {
-            child.set_property("editable", true.into());
-            child.set_property("text", "Entry".to_string().into());
+            child.write_input("editable", true);
+            child.write_input("text", "Entry".to_string());
         }
         SplitView => {
-            child.children.extend([
+            child.extend_children([
                 Node::new(Rectangle, Some("left")),
                 Node::new(Rectangle, Some("right")),
             ]);
             child.add_split_handles();
         }
-        Loader => child.children.push(Node::new(Button, Some("loaded"))),
-        RadioGroup => child.children.push(Node::new(RadioButton, Some("radio"))),
+        Loader => {
+            child.push_child(Node::new(Button, Some("loaded")));
+        }
+        RadioGroup => {
+            child.push_child(Node::new(RadioButton, Some("radio")));
+        }
         Menu => {
-            child.set_property("title", "File".to_string().into());
+            child.write_input("title", "File".to_string());
             let mut entry = Node::new(MenuItem, None);
-            entry.set_property("text", "Open".to_string().into());
-            child.children.push(entry);
+            entry.write_input("text", "Open".to_string());
+            child.push_child(entry);
         }
         Tab => {
-            child.set_property("title", "Page".to_string().into());
+            child.write_input("title", "Page".to_string());
         }
         Button if kind == StandardButton => {
-            child.set_property("kind", xrack_runtime::StandardButtonKind::Ok.into());
+            child.write_input("kind", xrack_runtime::StandardButtonKind::Ok);
         }
         GroupBox => {
-            child.set_property("checkable", true.into());
-            child.set_property("checked", true.into());
+            child.write_input("checkable", true);
+            child.write_input("checked", true);
         }
         PageIndicator => {
-            child.set_property("interactive", true.into());
-            child.set_property("count", 3_i64.into());
+            child.write_input("interactive", true);
+            child.write_input("count", 3_i64);
         }
         ScrollBar => {
-            child.set_property("size", 0.25_f64.into());
-            child.set_property("interactive", true.into());
-            child.set_property("policy", ScrollBarPolicy::AlwaysOn.into());
+            child.write_input("size", 0.25_f64);
+            child.write_input("interactive", true);
+            child.write_input("policy", ScrollBarPolicy::AlwaysOn);
         }
         PathView | Tumbler => {
             child.set_tumbler_source(Some(TumblerItems::new(VecModel::from(vec![
                 "One".to_string(),
                 "Two".to_string(),
             ]))));
-            child.set_property("current-index", 0_i64.into());
+            child.write_input("current-index", 0_i64);
         }
         RangeSlider => {
-            child.set_property("lower-value", 25_f64.into());
-            child.set_property("upper-value", 75_f64.into());
+            child.write_input("lower-value", 25_f64);
+            child.write_input("upper-value", 75_f64);
             child.add_range_thumbs();
         }
         StyledText => {
-            child.set_property("selectable", true.into());
+            child.write_input("selectable", true);
         }
         _ => {}
     }
     let mut group = Node::new(Rectangle, Some("owner"));
-    group.set_property("width", Length(180.).into());
-    group.set_property("height", Length(64.).into());
+    group.write_input("width", Length(180.));
+    group.write_input("height", Length(64.));
     let owner = match kind {
         Menu => Some(MenuBar),
         Tab => Some(TabWidget),
@@ -103,15 +107,15 @@ pub fn window(kind: ItemKind) -> Node {
     };
     if let Some(container) = owner {
         let mut host = Node::new(container, None);
-        host.set_property("width", Length(180.).into());
-        host.set_property("height", Length(64.).into());
-        host.children.push(child);
-        group.children.push(host);
+        host.write_input("width", Length(180.));
+        host.write_input("height", Length(64.));
+        host.push_child(child);
+        group.push_child(host);
     } else {
-        group.children.push(child);
+        group.push_child(child);
     }
     let mut window = Node::new(Window, None);
-    window.children.push(group);
+    window.push_child(group);
     window
 }
 
@@ -185,10 +189,10 @@ pub fn exercise<T>(
         let mut scene = original.clone();
         match stage {
             Disabled => {
-                scene.children[0].set_property("enabled", false.into());
+                scene.children_mut()[0].write_input("enabled", false);
             }
             Hidden => {
-                scene.children[0].set_property("visible", false.into());
+                scene.children_mut()[0].write_input("visible", false);
             }
             _ => {}
         }

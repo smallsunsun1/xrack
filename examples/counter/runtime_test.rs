@@ -1,6 +1,6 @@
 use counter_ui::{Counter, DesktopCounter, SecondaryWindowDemo};
 use std::{cell::Cell, rc::Rc};
-use xrack_runtime::{Component, Length, Value, VecModel};
+use xrack_runtime::{Component, ComponentExt, Length, Value, VecModel};
 
 #[test]
 fn secondary_window_preserves_its_component_and_writes_back_approved_closure() {
@@ -71,9 +71,22 @@ fn generated_component_updates_bindings_and_dispatches_events() {
     assert_eq!(ui.get_count(), 0);
     assert_eq!(ui.get_doubled(), 0);
     let scene = ui.render();
-    assert_eq!(scene.properties["width"], Value::Length(Length(320.0)));
     assert_eq!(
-        scene.find("label").unwrap().properties["text"],
+        scene
+            .properties
+            .get("width")
+            .and_then(xrack_runtime::PropertyRef::to_value)
+            .unwrap(),
+        Value::Length(Length(320.0))
+    );
+    assert_eq!(
+        scene
+            .find("label")
+            .unwrap()
+            .properties
+            .get("text")
+            .and_then(xrack_runtime::PropertyRef::to_value)
+            .unwrap(),
         Value::String("Count: 0".into())
     );
     ui.set_count(4);
@@ -82,7 +95,13 @@ fn generated_component_updates_bindings_and_dispatches_events() {
     assert_eq!(ui.get_count(), 5);
     assert_eq!(ui.get_doubled(), 10);
     assert_eq!(
-        ui.render().find("label").unwrap().properties["text"],
+        ui.render()
+            .find("label")
+            .unwrap()
+            .properties
+            .get("text")
+            .and_then(xrack_runtime::PropertyRef::to_value)
+            .unwrap(),
         Value::String("Count: 5".into())
     );
     assert!(!ui.dispatch("missing", "clicked"));

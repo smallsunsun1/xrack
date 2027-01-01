@@ -1,4 +1,4 @@
-use super::{Item, ItemAction, ItemEvent, ItemRef, MeasureContext, builtin::TextInput};
+use super::{ItemAction, ItemEvent, ItemRef, MeasureContext, TypedItem, builtin::TextInput};
 use crate::{LayoutNode, Point, Rect, place_in_direction};
 use xrack_runtime::{ControlAction, LayoutDirection, Node, text_input_value};
 
@@ -34,8 +34,11 @@ impl SearchGeometry {
     }
 
     pub fn actions(&self, node: &Node) -> impl Iterator<Item = (Rect, ControlAction)> {
-        let clear = (!node.boolean("read-only", false) && !text_input_value(node).is_empty())
-            .then_some((self.clear, ControlAction::ClearSearch));
+        let clear = (!node
+            .field(xrack_runtime::fields::search_field::READ_ONLY)
+            .unwrap_or(false)
+            && !text_input_value(node).is_empty())
+        .then_some((self.clear, ControlAction::ClearSearch));
         [(self.submit, ControlAction::SubmitSearch)]
             .into_iter()
             .chain(clear)
@@ -49,8 +52,9 @@ impl SearchGeometry {
 
 pub(super) struct SearchField;
 
-impl Item for SearchField {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for SearchField {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Editor;
         cx.editor(Editor::Search)
     }

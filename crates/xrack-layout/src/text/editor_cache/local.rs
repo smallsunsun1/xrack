@@ -177,10 +177,7 @@ mod tests {
         calls: &Cell<usize>,
     ) -> TextAreaLayout {
         let mut node = Node::new("TextArea", None);
-        node.set_property(
-            "horizontal-alignment",
-            TextHorizontalAlignment::Start.into(),
-        );
+        node.write_input("horizontal-alignment", TextHorizontalAlignment::Start);
         let alignment = TextAlignment::editor(&node, None);
         let glyphs = |r: Range<usize>| {
             let mut result = Vec::new();

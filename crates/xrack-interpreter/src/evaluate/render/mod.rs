@@ -238,7 +238,7 @@ impl Instance {
             Visual::Builtin(kind) => {
                 let (kind, application_window) = xrack_resources::visual::scene_element(kind);
                 let mut node = Node::new(kind, None);
-                node.application_window = application_window;
+                node.set_application_window(application_window);
                 node
             }
             Visual::Instance { .. } => {
@@ -280,9 +280,9 @@ impl Instance {
         if (node.kind.is_spatial() || node.kind == ItemKind::SceneView3D)
             && let Some((file, line, column)) = &element.spatial_editor_source
         {
-            node.set_property("__xr-editor-file", Value::from(file.as_ref().to_owned()));
-            node.set_property("__xr-editor-line", Value::Int(*line as i64));
-            node.set_property("__xr-editor-column", Value::Int(*column as i64));
+            node.write_input("__xr-editor-file", file.as_ref().to_owned());
+            node.write_input("__xr-editor-line", *line as i64);
+            node.write_input("__xr-editor-column", *column as i64);
         }
         if self.0.row.as_ref().is_none_or(|row| row.mounted) {
             node.set_item_mount(self.0.binding_lifetime.item_mounts(), &element.key);
@@ -311,7 +311,7 @@ impl Instance {
             .map(|_| xrack_runtime::RenderReadScope::begin());
         let mut pending = self.evaluate_bindings(element, &mut node, is_instance)?;
         self.apply_control_properties(element, &mut node, picker_value)?;
-        self.apply_state_properties(element, &mut node, is_instance)?;
+        self.apply_state_properties(element, &mut node)?;
         if let Some(reads) = reads {
             reads.finish(&mut node);
         }
@@ -326,7 +326,7 @@ impl Instance {
         }
         if let Some(enabled) = action_enabled {
             let enabled = enabled && node.boolean(Prop::ENABLED, true);
-            node.set_property(Prop::ENABLED, enabled.into());
+            node.write_input(Prop::ENABLED, enabled);
         }
         self.register_window_content(element, &mut node, &mut pending)?;
         if node.expander_collapsed()
@@ -481,8 +481,7 @@ impl Instance {
         let mut selections = Vec::with_capacity(element.children.len());
         for page in &element.children {
             let mut selected = None;
-            node.children
-                .push(self.render_element_body(page, false, Some(&mut selected))?);
+            node.push_child(self.render_element_body(page, false, Some(&mut selected))?);
             selections.push(selected);
         }
         node.try_mount_swipe_pages(|index, node| {
@@ -497,8 +496,7 @@ impl Instance {
 
     fn render_children(&self, element: &Element, node: &mut Node) -> Result<()> {
         if node.kind == ItemKind::DynamicContainer {
-            node.children
-                .extend(self.dynamic_children(&element.key).render());
+            node.extend_children(self.dynamic_children(&element.key).render());
         }
         if node.kind == ItemKind::Loader
             && let Some(source) = node.text(Prop::SOURCE_URL)
@@ -601,10 +599,8 @@ impl Instance {
         }
         if node.kind == ItemKind::RadioGroup {
             let selected = xrack_runtime::group_index(node);
-            for (index, child) in node.children.iter_mut().enumerate() {
-                child
-                    .properties
-                    .insert(Prop::CHECKED, (selected == Some(index)).into());
+            for (index, child) in node.children_mut().iter_mut().enumerate() {
+                child.write_input(Prop::CHECKED, selected == Some(index));
             }
         }
         Ok(())

@@ -112,10 +112,9 @@ pub(crate) struct NodeServices {
     pub(crate) attached_viewport: Option<ViewportTarget>,
     pub(super) window_registrations: Option<WindowRegistrationSource>,
     pub(crate) media_key: Option<std::num::NonZeroUsize>,
-    // Hand-built scenes can supply a service directly when there is no component owner.
-    pub(crate) list_row_renderer: Option<ListRowRenderer>,
-    pub(crate) list_section_renderer: Option<ListSectionRenderer>,
-    pub(crate) combo_option_renderer: Option<ComboOptionRenderer>,
+    // Unmounted scenes supply these delegates directly. Keeping the small
+    // set inline avoids a second allocation when constructing a virtual list.
+    pub(super) inline_layout: property::ItemLayoutServices,
     pub(crate) geometry_target: Option<GeometryTarget>,
     pub(crate) instance_geometry_target: Option<GeometryTarget>,
     pub(crate) loader_mount: Option<loader::LoaderMountTarget>,
@@ -126,6 +125,73 @@ pub(crate) struct NodeServices {
     pub(crate) external_component: Option<ExternalComponent>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ServiceUse {
+    Layout,
+    Paint,
+    All,
+}
+
+impl NodeServices {
+    // Keep this exhaustive. A new endpoint must declare whether preparation
+    // consumes it, drawing reads it, or the host only dispatches through it.
+    #[inline]
+    fn changes(&self, other: &Self, usage: ServiceUse) -> NodeChanges {
+        let Self {
+            layout_origin,
+            mounted_item,
+            viewport,
+            attached_viewport,
+            inline_layout,
+            geometry_target,
+            instance_geometry_target,
+            loader_mount,
+            external_component,
+            media_key,
+            window_registrations,
+            loader_frame,
+            observations,
+            scene_delegate_commits,
+            scene_loader_frames,
+        } = self;
+        // Preparation may materialize content or bind the new geometry target.
+        let prepare = layout_origin != &other.layout_origin
+            || mounted_item != &other.mounted_item
+            || viewport != &other.viewport
+            || attached_viewport != &other.attached_viewport
+            || inline_layout != &other.inline_layout
+            || geometry_target != &other.geometry_target
+            || instance_geometry_target != &other.instance_geometry_target
+            || loader_mount != &other.loader_mount
+            || external_component != &other.external_component;
+        let mut changes = NodeChanges::geometry(prepare);
+        if usage == ServiceUse::Layout {
+            return changes;
+        }
+        // Timers, dialogs and playback schedules are collected on the current
+        // scene even on a layout hit. Canvas requests also supply drawing data.
+        let window = window_registrations != &other.window_registrations;
+        changes.paint |= media_key != &other.media_key
+            || (window
+                && (window_registrations
+                    .as_ref()
+                    .is_some_and(|source| source.canvas)
+                    || other
+                        .window_registrations
+                        .as_ref()
+                        .is_some_and(|source| source.canvas)));
+        if usage == ServiceUse::All {
+            changes.input = prepare
+                || window
+                || loader_frame != &other.loader_frame
+                || observations != &other.observations
+                || scene_delegate_commits != &other.scene_delegate_commits
+                || scene_loader_frames != &other.scene_loader_frames;
+        }
+        changes
+    }
+}
+
 impl EmptyGroup for NodeServices {
     const EMPTY: &'static Self = &Self {
         layout_origin: None,
@@ -134,9 +200,11 @@ impl EmptyGroup for NodeServices {
         attached_viewport: None,
         window_registrations: None,
         media_key: None,
-        list_row_renderer: None,
-        list_section_renderer: None,
-        combo_option_renderer: None,
+        inline_layout: property::ItemLayoutServices {
+            list_rows: None,
+            list_sections: None,
+            choice_options: None,
+        },
         geometry_target: None,
         instance_geometry_target: None,
         loader_mount: None,
@@ -210,8 +278,15 @@ impl NodeMetadata {
             input,
             spatial,
         } = self;
-        let mut changes =
-            NodeChanges::geometry(services != &other.services || spatial != &other.spatial);
+        let mut changes = NodeChanges::geometry(spatial != &other.spatial);
+        if !services.shared_with(&other.services) {
+            let usage = if FULL {
+                ServiceUse::All
+            } else {
+                ServiceUse::Layout
+            };
+            changes.merge(services.changes(&other.services, usage));
+        }
         if !item.shared_with(&other.item) {
             changes.merge(item.changes::<FULL>(&other.item));
         }
@@ -228,7 +303,11 @@ impl NodeMetadata {
     }
 
     pub(crate) fn same_paint(&self, other: &Self) -> bool {
-        self.services == other.services
+        (self.services.shared_with(&other.services)
+            || !self
+                .services
+                .changes(&other.services, ServiceUse::Paint)
+                .paint)
             && self.spatial == other.spatial
             && (self.input.shared_with(&other.input) || self.input.same_paint(&other.input))
             && (self.item.shared_with(&other.item) || !self.item.changes::<true>(&other.item).paint)

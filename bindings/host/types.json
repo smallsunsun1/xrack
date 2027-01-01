@@ -8,7 +8,10 @@
     "swift": "XRackPoint2D",
     "kotlin": "dev.xrack.platform.XRackPoint2D",
     "typescript": "{ x: number; y: number }",
-    "model": false
+    "model": false,
+    "c": "xrack_point2d_fields",
+    "kind": 11,
+    "codec": "point2d"
   },
   {
     "name": "point3d",
@@ -19,7 +22,10 @@
     "swift": "XRackPoint3D",
     "kotlin": "dev.xrack.platform.XRackPoint3D",
     "typescript": "{ x: number; y: number; z: number }",
-    "model": false
+    "model": false,
+    "c": "xrack_point3d_fields",
+    "kind": 12,
+    "codec": "point3d"
   },
   {
     "name": "bool",
@@ -30,7 +36,10 @@
     "swift": "Swift.Bool",
     "kotlin": "kotlin.Boolean",
     "typescript": "boolean",
-    "model": false
+    "model": false,
+    "c": "uint8_t",
+    "kind": 1,
+    "codec": "bool"
   },
   {
     "name": "int",
@@ -41,7 +50,10 @@
     "swift": "Swift.Int64",
     "kotlin": "kotlin.Long",
     "typescript": "bigint",
-    "model": true
+    "model": true,
+    "c": "int64_t",
+    "kind": 2,
+    "codec": "int"
   },
   {
     "name": "float",
@@ -52,7 +64,10 @@
     "swift": "Swift.Double",
     "kotlin": "kotlin.Double",
     "typescript": "number",
-    "model": false
+    "model": false,
+    "c": "double",
+    "kind": 3,
+    "codec": "float"
   },
   {
     "name": "string",
@@ -63,40 +78,52 @@
     "swift": "Swift.String",
     "kotlin": "kotlin.String",
     "typescript": "string",
-    "model": true
+    "model": true,
+    "c": "xrack_bytes",
+    "kind": 4,
+    "codec": "string"
   },
   {
     "name": "Date",
     "variant": "Date",
     "rust": "::xrack_runtime::Date",
     "python": "xrack.Date",
-    "cpp": null,
+    "cpp": "xrack::Date",
     "swift": "Foundation.DateComponents",
     "kotlin": "java.time.LocalDate",
     "typescript": "{ year: number; month: number; day: number }",
-    "model": true
+    "model": true,
+    "c": "xrack_date_fields",
+    "kind": 9,
+    "codec": "date"
   },
   {
     "name": "Time",
     "variant": "Time",
     "rust": "::xrack_runtime::Time",
     "python": "xrack.Time",
-    "cpp": null,
+    "cpp": "xrack::Time",
     "swift": "Foundation.DateComponents",
     "kotlin": "java.time.LocalTime",
     "typescript": "{ hour: number; minute: number; second: number }",
-    "model": false
+    "model": false,
+    "c": "xrack_time_fields",
+    "kind": 10,
+    "codec": "time"
   },
   {
     "name": "ColorScheme",
     "variant": "ColorScheme",
     "rust": "::xrack_runtime::ColorScheme",
     "python": "xrack.ColorScheme",
-    "cpp": null,
+    "cpp": "xrack::ColorScheme",
     "swift": "XRackColorScheme",
     "kotlin": "dev.xrack.platform.XRackColorScheme",
     "typescript": "'system' | 'light' | 'dark'",
-    "model": false
+    "model": false,
+    "c": "int32_t",
+    "kind": 13,
+    "codec": "color_scheme"
   },
   {
     "name": "length",
@@ -107,7 +134,10 @@
     "swift": "XRackLength",
     "kotlin": "dev.xrack.platform.XRackLength",
     "typescript": "number",
-    "model": false
+    "model": false,
+    "c": "double",
+    "kind": 7,
+    "codec": "length"
   },
   {
     "name": "color",
@@ -118,6 +148,9 @@
     "swift": "XRackColor",
     "kotlin": "dev.xrack.platform.XRackColor",
     "typescript": "number",
-    "model": false
+    "model": false,
+    "c": "uint32_t",
+    "kind": 8,
+    "codec": "color"
   }
 ]

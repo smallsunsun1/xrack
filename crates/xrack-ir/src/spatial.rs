@@ -52,10 +52,7 @@ pub(crate) fn verify(
                 None
             };
             if let Some(message) = message {
-                return Err(Diagnostic {
-                    span: element.span,
-                    message: message.into(),
-                });
+                return Err(Diagnostic::new(element.span, message.into()));
             }
             verify_spatial_bindings(&element.members, kind, parent)?;
             visit(&element.members, kind, definitions)?;
@@ -100,10 +97,7 @@ pub(crate) fn verify(
                         .as_deref()
                         .is_ok_and(|value| !options.iter().any(|(name, _)| *name == value))
                 {
-                    return Err(Diagnostic {
-                        span: binding.value.span,
-                        message: message.into(),
-                    });
+                    return Err(Diagnostic::new(binding.value.span, message.into()));
                 }
             }
         }
@@ -114,10 +108,10 @@ pub(crate) fn verify(
                 _ => None,
             })
         {
-            return Err(Diagnostic {
-                span: binding.span,
-                message: "parent-node requires a direct Model3D parent".into(),
-            });
+            return Err(Diagnostic::new(
+                binding.span,
+                "parent-node requires a direct Model3D parent".into(),
+            ));
         }
         Ok(())
     }

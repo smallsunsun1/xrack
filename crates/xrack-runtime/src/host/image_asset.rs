@@ -78,19 +78,6 @@ impl From<ImageAsset> for Image {
     }
 }
 
-impl crate::Value {
-    /// Return a typed Rust image for host inputs and file-backed UI assets.
-    /// A loaded animation retains its complete timeline across the boundary.
-    #[doc(hidden)]
-    pub fn host_image(&self) -> Option<Image> {
-        match self {
-            Self::Image(image) => Some(image.clone()),
-            Self::ImageAsset(asset) => Some(asset.clone().into()),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct LoadedImage {
     source: Arc<LoadedImageSource>,

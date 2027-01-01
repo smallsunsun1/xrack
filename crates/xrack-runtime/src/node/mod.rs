@@ -14,14 +14,18 @@ pub(crate) use bindings::ItemInputBindings;
 pub use bindings::WindowRegistrations;
 use bindings::{NodeBindings, WindowRegistrationSource};
 use cache::NodeCache;
-pub use changes::NodeChanges;
+pub use changes::{NodeChanges, PaintComparison};
 pub use edit::{NodeBuilder, NodeEdit};
 use metadata::NodeMetadata;
 pub use metadata::NodeViewState;
 use plans::NodePlans;
-pub use properties::{NodeProperties, PropertyKey};
+pub use properties::*;
 
 /// A UI scene node with copy-on-write snapshot storage.
+///
+/// Read its fields directly. Use the builder for construction, named setters
+/// for individual writes and [Node::edit] for changes along a retained path.
+/// The public view is read-only so a write always updates dependent caches.
 #[derive(Clone, Debug)]
 pub struct Node(Rc<NodeStorage>);
 
@@ -196,19 +200,6 @@ impl std::ops::Deref for Node {
     }
 }
 
-impl std::ops::DerefMut for Node {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        // An unrestricted edit can replace the kind, properties or children.
-        // Invalidate before exposing the data, including on unwinding.
-        let storage = Rc::make_mut(&mut self.0);
-        storage.snapshot.cache = NodeCache::default();
-        storage.snapshot.needs_child_freeze = storage.snapshot.frozen;
-        storage.snapshot.layout_dependencies = None;
-        storage.data.invalidate_child_plans();
-        &mut storage.data
-    }
-}
-
 impl PartialEq for Node {
     fn eq(&self, other: &Self) -> bool {
         **self == **other
@@ -349,7 +340,7 @@ impl Node {
     /// An empty slot keeps the generated event paths stable across conditional renders.
     pub fn hidden() -> Self {
         Self::builder(ItemKind::Empty, None)
-            .property(PropertyId::VISIBLE, Value::Bool(false))
+            .input(PropertyId::VISIBLE, false)
             .build()
     }
     /// The source ID of a named element, including elements loaded at runtime.
@@ -408,3 +399,6 @@ impl Node {
 
 #[cfg(test)]
 mod tests;
+
+mod queries;
+pub use queries::editable_table_cell;

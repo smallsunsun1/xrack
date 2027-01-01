@@ -1,7 +1,8 @@
 use crate::{ItemKind, Node, PropertyId as Prop};
 
 pub fn combo_editable(node: &Node) -> bool {
-    node.kind == ItemKind::ComboBox && node.boolean(Prop::EDITABLE, false)
+    node.combo_box_properties()
+        .is_some_and(|props| props.editable)
 }
 
 pub fn text_input_value(node: &Node) -> &str {

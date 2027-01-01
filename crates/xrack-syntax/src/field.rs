@@ -346,6 +346,18 @@ macro_rules! builtin_value_fields {
     };
 }
 
+/// Checked identity of one built-in field. The schema owns the source name,
+/// MLIR operation, Rust access path, and result type. Actual reads belong to
+/// the execution backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltinField {
+    pub owner: Type,
+    pub name: &'static str,
+    pub operation: &'static str,
+    pub member: &'static str,
+    pub ty: Type,
+}
+
 macro_rules! field_type {
     ($($owner:ident, $op:literal { $($name:literal => $member:ident: $result:ident,)* })*) => {
         impl Type {
@@ -356,9 +368,15 @@ macro_rules! field_type {
                 }
             }
 
-            pub fn builtin_field(&self, name: &str) -> Option<(&'static str, Self)> {
+            pub fn builtin_field(&self, name: &str) -> Option<BuiltinField> {
                 match (self, name) {
-                    $($((Self::$owner, $name) => Some(($op, Self::$result)),)*)*
+                    $($((Self::$owner, $name) => Some(BuiltinField {
+                        owner: Self::$owner,
+                        name: $name,
+                        operation: $op,
+                        member: stringify!($member),
+                        ty: Self::$result,
+                    }),)*)*
                     _ => None,
                 }
             }

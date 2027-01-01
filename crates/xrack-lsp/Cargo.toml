@@ -10,7 +10,7 @@ publish = false
 serde.workspace = true
 tempfile = "3.27"
 serde_json.workspace = true
-xrack-assets = { path = "../xrack-assets", default-features = false }
+xrack-assets = { path = "../xrack-assets", default-features = false, features = ["shader"] }
 xrack-ir.workspace = true
 xrack-parser.workspace = true
 xrack-syntax.workspace = true

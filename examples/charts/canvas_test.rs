@@ -2,7 +2,7 @@ use canvas_playground_ui::{CanvasPaintLifecycle, CanvasPlayground};
 use runfiles::Runfiles;
 use xrack_interpreter::{HostValue, Program};
 use xrack_layout::{FrameCache, Interaction, Size, prepare_scene_with_input};
-use xrack_runtime::{Component, ItemKind, Length, Node, TimerQueue, Value};
+use xrack_runtime::{Component, ItemKind, Length, Node, PropertyRef, TimerQueue};
 use xrack_testing::FixedText;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -17,8 +17,8 @@ fn shapes(node: &Node) -> Vec<&Node> {
 
 fn dashes(node: &Node) -> Vec<i64> {
     match node.properties.get("stroke-dashes") {
-        Some(Value::IntList(model)) => model.clone(),
-        Some(Value::IntModel(model)) => model.snapshot(),
+        Some(PropertyRef::IntList(model)) => model.clone(),
+        Some(PropertyRef::IntModel(model)) => model.snapshot(),
         _ => Vec::new(),
     }
 }

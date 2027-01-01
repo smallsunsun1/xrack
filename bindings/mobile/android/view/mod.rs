@@ -27,8 +27,8 @@ use xrack_platform_winit::{
     android_sampled_font_scale, measure_embedded_component,
 };
 use xrack_runtime::{
-    ApplicationState, ColorScheme, Component, KeyEvent, KeyModifiers, LayoutDirection,
-    LocaleContext, Value,
+    ApplicationState, ColorScheme, Component, ComponentExt, KeyEvent, KeyModifiers,
+    LayoutDirection, LocaleContext, Value,
 };
 
 #[link(name = "android")]

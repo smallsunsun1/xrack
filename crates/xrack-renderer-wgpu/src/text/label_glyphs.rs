@@ -1515,9 +1515,8 @@ mod tests {
         use xrack_runtime::{Node, TextWrap};
 
         let mut node = Node::new("Label", None);
-        node.properties.insert("wrap", TextWrap::WordWrap.into());
-        node.properties
-            .insert("text", "用同一份文本验证换行。\n".repeat(256).into());
+        node.write_input("wrap", TextWrap::WordWrap);
+        node.write_input("text", "用同一份文本验证换行。\n".repeat(256));
         let system = TextSystem::bundled_only();
         let first = system.prepared_label(&node, Size::new(320.0, 800.0), None);
         let second = system.prepared_label(&node, Size::new(480.0, 900.0), None);
@@ -1529,8 +1528,7 @@ mod tests {
         let restored = cache.word_index_for_reflow(&first).unwrap();
         assert!(Rc::ptr_eq(&after_reflow, &restored));
 
-        node.properties
-            .insert("text", "替换文本后重建词边界。\n".repeat(256).into());
+        node.write_input("text", "替换文本后重建词边界。\n".repeat(256));
         let replaced = system.prepared_label(&node, Size::new(480.0, 900.0), None);
         assert!(cache.word_index_for_reflow(&replaced).is_none());
     }

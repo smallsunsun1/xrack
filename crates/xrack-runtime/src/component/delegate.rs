@@ -1185,7 +1185,7 @@ mod tests {
                 },
                 |ui, _, _, _, _| {
                     let mut node = Node::new("Text", None);
-                    node.properties.insert("text", ui.clone().into());
+                    node.write_input("text", ui.clone());
                     Ok(node)
                 },
             )
@@ -1221,7 +1221,7 @@ mod tests {
                         return Err("render error");
                     }
                     let mut node = Node::new("Text", None);
-                    node.properties.insert("text", item().into());
+                    node.write_input("text", item());
                     Ok(node)
                 },
             )
@@ -1251,8 +1251,7 @@ mod tests {
                 |_, index, item, _, _| {
                     draws.set(draws.get() + 1);
                     let mut node = Node::new("Text", None);
-                    node.properties
-                        .insert("text", format!("{index}:{}", item()).into());
+                    node.write_input("text", format!("{index}:{}", item()));
                     node
                 },
             )
@@ -1310,7 +1309,7 @@ mod tests {
                             }
                         }
                         let mut node = Node::new("Label", None);
-                        node.properties.insert("text", text.into());
+                        node.write_input("text", text);
                         node
                     },
                 )

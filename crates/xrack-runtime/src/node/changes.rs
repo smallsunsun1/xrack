@@ -1,8 +1,26 @@
 //! Compare actual snapshot inputs, respecting the shared compiler proofs.
-use crate::{ItemKind, Node, PropertyId, PropertyId as Id, PropertyKey, Value};
+use crate::items::LayoutComparison;
+use crate::{ItemKind, Node, PropertyId as Id, PropertyKey};
 use xrack_syntax::item_schema::PropertyEffect;
 
-type Key = PropertyKey<'static>;
+type Key<'a> = PropertyKey<'a>;
+
+/// What the renderer will handle separately when reusing paint work.
+/// Item variants compare only this node. Layer variants also compare every
+/// descendant with no exceptions for their position, opacity or canvas data.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaintComparison {
+    /// Canvas revisions are compared separately by the window damage tracker.
+    Item,
+    PositionResolved,
+    BackgroundResolved,
+    PositionAndBackgroundResolved,
+    /// Only the root opacity is applied during composition.
+    OpacityLayer,
+    /// The compositor verifies relative geometry and applies opacity and position.
+    CompositedLayer,
+}
 
 /// Changes at a single node. Descendants have their own identities and are
 /// reconciled separately. Position and transform changes do not imply a new
@@ -55,19 +73,16 @@ impl Node {
         if self.shares_storage_with(other) {
             return NodeChanges::default();
         }
-        self.compare_inputs::<true>(other, true, true, parent)
+        self.compare_inputs::<true>(other, LayoutComparison::Intrinsic, parent)
     }
 
-    pub(crate) fn same_own_layout_inputs(
+    fn same_own_layout_inputs(
         &self,
         other: &Self,
-        local: bool,
-        ignore_transform: bool,
+        scope: LayoutComparison,
         parent: Option<ItemKind>,
     ) -> bool {
-        !self
-            .compare_inputs::<false>(other, local, ignore_transform, parent)
-            .measure
+        !self.compare_inputs::<false>(other, scope, parent).measure
     }
 
     // The layout-only specialization can exit at the first miss, and avoids
@@ -75,8 +90,7 @@ impl Node {
     fn compare_inputs<const FULL: bool>(
         &self,
         other: &Self,
-        local: bool,
-        ignore_transform: bool,
+        scope: LayoutComparison,
         parent: Option<ItemKind>,
     ) -> NodeChanges {
         let mut result = self.metadata.changes::<FULL>(&other.metadata);
@@ -85,20 +99,22 @@ impl Node {
         if !FULL && result.measure {
             return result;
         }
-        let comparison =
-            crate::items::Comparison::new(self, other, parent, local, ignore_transform);
+        let comparison = crate::items::Comparison::new(self, other, parent, scope);
+        if FULL {
+            result.merge(comparison.input_changes());
+        }
         self.properties
-            .all_pairs(&other.properties, |key, before, after| {
+            .compare_pairs(&other.properties, |key, before, after| {
                 if let (Some(a), Some(b)) = (before, after) {
                     if FULL
                         || matches!(
                             a,
-                            Value::Length(_)
-                                | Value::Percent(_)
-                                | Value::Float(_)
-                                | Value::Int(_)
-                                | Value::Bool(_)
-                                | Value::Color(_)
+                            crate::PropertyRef::Length(_)
+                                | crate::PropertyRef::Percent(_)
+                                | crate::PropertyRef::Float(_)
+                                | crate::PropertyRef::Int(_)
+                                | crate::PropertyRef::Bool(_)
+                                | crate::PropertyRef::Color(_)
                         )
                     {
                         if a == b {
@@ -129,39 +145,43 @@ impl Node {
     #[doc(hidden)]
     #[inline]
     pub fn same_frame_inputs(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.compare_distinct_layout_inputs(other, false, None)
+        self.shares_storage_with(other)
+            || self.compare_distinct_layout_inputs(other, LayoutComparison::Frame, None)
     }
 
     /// Compare a subtree after its parent has resolved the root's position.
     /// Child positions and all layout-affecting inputs remain significant.
     #[doc(hidden)]
     pub fn same_local_layout_inputs(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.compare_distinct_layout_inputs(other, true, None)
+        self.shares_storage_with(other)
+            || self.compare_distinct_layout_inputs(other, LayoutComparison::Local, None)
     }
 
     #[doc(hidden)]
     pub fn same_local_layout_inputs_at_node(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.same_own_layout_inputs(other, true, false, None)
+        self.shares_storage_with(other)
+            || self.same_own_layout_inputs(other, LayoutComparison::Local, None)
     }
 
     #[doc(hidden)]
     pub fn same_measurement_inputs_at_node(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.same_own_layout_inputs(other, false, true, None)
+        self.shares_storage_with(other)
+            || self.same_own_layout_inputs(other, LayoutComparison::Measurement, None)
     }
 
     #[doc(hidden)]
     pub fn same_measurement_inputs_as_child(&self, other: &Self, parent: &Self) -> bool {
         self.shares_storage_with(other)
-            || self.same_own_layout_inputs(other, false, true, Some(parent.kind))
+            || self.same_own_layout_inputs(other, LayoutComparison::Measurement, Some(parent.kind))
     }
 
     fn compare_distinct_layout_inputs(
         &self,
         other: &Self,
-        local: bool,
+        scope: LayoutComparison,
         parent: Option<ItemKind>,
     ) -> bool {
-        if !self.same_own_layout_inputs(other, local, false, parent)
+        if !self.same_own_layout_inputs(other, scope, parent)
             || self.children.len() != other.children.len()
         {
             return false;
@@ -174,52 +194,54 @@ impl Node {
             .zip(&other.children)
             .all(|(child, other)| {
                 child.shares_storage_with(other)
-                    || child.compare_distinct_layout_inputs(other, false, Some(self.kind))
+                    || child.compare_distinct_layout_inputs(
+                        other,
+                        LayoutComparison::Frame,
+                        Some(self.kind),
+                    )
             })
     }
 
-    /// Compare this node's paint inputs. Descendants are tracked separately.
+    /// Compare inputs for one reuse decision, with the exact exceptions
+    /// declared by the caller. All variants check the same identity and proofs.
     #[doc(hidden)]
-    pub fn same_own_paint_inputs(&self, other: &Self) -> bool {
+    pub fn same_paint_inputs(&self, other: &Self, scope: PaintComparison) -> bool {
+        use PaintComparison::*;
         if self.shares_storage_with(other) {
             return true;
         }
-        let canvas = self.properties.has_named("__canvas-version");
-        self.same_own_paint_where(other, |key| {
-            !canvas
-                || key.id().is_some()
-                || !matches!(key.name(), "__canvas-model" | "__canvas-version")
-        })
-    }
-
-    /// Compare this node's paint inputs after the renderer has resolved its position.
-    #[doc(hidden)]
-    pub fn same_own_paint_except_position(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |key| {
-            !matches!(key.id(), Some(PropertyId::X | PropertyId::Y))
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn same_own_paint_except_background(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |key| key.id() != Some(PropertyId::BACKGROUND))
-    }
-
-    /// Compare paint inputs for a rectangle whose position or background changed.
-    #[doc(hidden)]
-    pub fn same_own_paint_except_position_and_background(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |key| {
-            !matches!(
-                key.id(),
-                Some(PropertyId::X | PropertyId::Y | PropertyId::BACKGROUND)
-            )
-        })
+        match scope {
+            Item => {
+                let canvas = self.properties.has_named("__canvas-version")
+                    && other.properties.has_named("__canvas-version");
+                self.same_own_paint_where(other, |key| {
+                    !canvas
+                        || key.id().is_some()
+                        || !matches!(key.name(), "__canvas-model" | "__canvas-version")
+                })
+            }
+            PositionResolved => {
+                self.same_own_paint_where(other, |key| !matches!(key.id(), Some(Id::X | Id::Y)))
+            }
+            BackgroundResolved => {
+                self.same_own_paint_where(other, |key| key.id() != Some(Id::BACKGROUND))
+            }
+            PositionAndBackgroundResolved => self.same_own_paint_where(other, |key| {
+                !matches!(key.id(), Some(Id::X | Id::Y | Id::BACKGROUND))
+            }),
+            OpacityLayer | CompositedLayer => {
+                self.same_own_paint_where(other, |key| {
+                    key.id() != Some(Id::OPACITY)
+                        && !(scope == CompositedLayer && matches!(key.id(), Some(Id::X | Id::Y)))
+                }) && self.same_child_paint(other)
+            }
+        }
     }
 
     pub(crate) fn same_own_paint_where(
         &self,
         other: &Self,
-        keep: impl Fn(PropertyKey<'static>) -> bool,
+        keep: impl Fn(PropertyKey<'_>) -> bool,
     ) -> bool {
         use xrack_syntax::item_schema::PropertyEffect;
         if self.shares_storage_with(other) {
@@ -234,35 +256,15 @@ impl Node {
         let accessible = self
             .shared_update_plan(other)
             .permits(PropertyEffect::Accessibility);
-        self.properties.all_pairs(&other.properties, |key, a, b| {
-            !keep(key)
-                || a == b
-                || (accessible
-                    && key
-                        .id()
-                        .is_some_and(|id| id.effect(self.kind) == PropertyEffect::Accessibility))
-        })
-    }
-
-    /// Compare a paint layer's content independently of its composited opacity.
-    #[doc(hidden)]
-    pub fn same_paint_except_opacity(&self, other: &Self) -> bool {
-        self.same_layer_content(other, false)
-    }
-
-    /// The painter must separately verify that changes to the root position
-    /// preserve the layout relative to the cached texture.
-    #[doc(hidden)]
-    pub fn same_paint_except_layer_composition(&self, other: &Self) -> bool {
-        self.same_layer_content(other, true)
-    }
-
-    fn same_layer_content(&self, other: &Self, moving: bool) -> bool {
-        self.shares_storage_with(other)
-            || self.same_own_paint_where(other, |key| {
-                key.id() != Some(PropertyId::OPACITY)
-                    && !(moving && matches!(key.id(), Some(PropertyId::X | PropertyId::Y)))
-            }) && self.same_child_paint(other)
+        self.properties
+            .compare_pairs(&other.properties, |key, a, b| {
+                !keep(key)
+                    || a == b
+                    || (accessible
+                        && key.id().is_some_and(|id| {
+                            id.effect(self.kind) == PropertyEffect::Accessibility
+                        }))
+            })
     }
 
     fn same_child_paint(&self, other: &Self) -> bool {
@@ -284,7 +286,7 @@ mod tests {
     #[test]
     fn warmed_link_features_follow_property_writes_and_removal() {
         let link = || {
-            Value::StyledText(
+            crate::PropertyValue::from(
                 crate::StyledText::from_markdown("[XRack](https://example.org)").unwrap(),
             )
         };
@@ -292,26 +294,26 @@ mod tests {
         let mut label = Node::new("StyledText", None);
         assert!(!linked(&label));
         let empty = label.clone();
-        label.set_property("text", link());
+        label.write_input("text", link());
         assert!(linked(&label));
         let snapshot = label.clone();
-        label.remove_property("text");
+        label.remove_input("text");
         assert!(!linked(&label));
         assert!(!linked(&empty) && linked(&snapshot));
 
         for kind in [ItemKind::TextEdit, ItemKind::TextArea] {
             let mut node = Node::new(kind, None);
             assert!(!linked(&node));
-            node.set_properties([
+            node.write_inputs([
                 ("text", "XRack".to_owned().into()),
                 ("styled-content", link()),
             ]);
             assert!(linked(&node));
-            node.set_property("text", "edited".to_owned().into());
+            node.write_input("text", "edited".to_owned());
             assert!(!linked(&node));
-            node.set_property("text", "XRack".to_owned().into());
+            node.write_input("text", "XRack".to_owned());
             assert!(linked(&node));
-            node.remove_property("styled-content");
+            node.remove_input("styled-content");
             assert!(!linked(&node));
         }
     }
@@ -335,36 +337,39 @@ mod tests {
     #[test]
     fn unchanged_pose_batch_retains_identity_until_a_real_edit() {
         let mut model = Node::new(ItemKind::Model3D, None);
-        let pose = |x| Value::Point3D(crate::Point3D::new(x, 1., 2.));
+        let pose = |x| crate::PropertyValue::from(crate::Point3D::new(x, 1., 2.));
         let props = || {
             [
                 ("position", pose(0.)),
-                ("animation", Value::String("Stand".into())),
-                ("scale", Value::Vector3D(crate::Vector3D::new(1., 1., 1.))),
+                ("animation", crate::PropertyValue::from("Stand")),
+                (
+                    "scale",
+                    crate::PropertyValue::from(crate::Vector3D::new(1., 1., 1.)),
+                ),
                 (
                     "orientation",
-                    Value::Quaternion3D(crate::Quaternion3D::IDENTITY),
+                    crate::PropertyValue::from(crate::Quaternion3D::IDENTITY),
                 ),
             ]
         };
-        model.set_properties(props());
+        model.write_inputs(props());
         let snapshot = model.clone();
         let id = model.snapshot_identity();
-        model.set_properties(props());
-        model.set_property("position", pose(0.));
+        model.write_inputs(props());
+        model.write_input("position", pose(0.));
         assert!(id.matches(&model));
-        model.set_properties([
+        model.write_inputs([
             ("position", pose(0.)),
             ("position", pose(3.)),
             ("position", pose(-0.)),
         ]);
         assert!(!id.matches(&model) && id.matches(&snapshot));
-        let Some(Value::Point3D(pt)) = model.properties.get("position") else {
+        let Some(crate::PropertyRef::Point3D(pt)) = model.properties.get("position") else {
             panic!()
         };
         assert_eq!(pt.x.to_bits(), (-0f64).to_bits());
         let id = model.snapshot_identity();
-        model.set_properties([("position", pose(0.))]);
+        model.write_inputs([("position", pose(0.))]);
         assert!(!id.matches(&model));
     }
 
@@ -373,13 +378,16 @@ mod tests {
         let mut node = Node::new(ItemKind::GridLayout, None);
         node.set_static_grid(&[]);
         node.set_natural_paint_order();
-        node.set_properties([(Id::Z, Value::Float(2.)), (Id::VISIBLE, Value::Bool(true))]);
+        node.write_inputs([
+            (Id::Z, crate::PropertyValue::Float(2.)),
+            (Id::VISIBLE, crate::PropertyValue::Bool(true)),
+        ]);
         assert_eq!(node.z(), 2.);
         assert!(node.is_visible() && node.can_skip_clipped_layout_group());
         assert!(!node.contains_scene_feature(SceneFeature::ScenePreload));
         let _ = node.intrinsic_height_independent();
         let old = node.clone();
-        node.set_property(Id::BACKGROUND, Color(0x123456ff).into());
+        node.write_input(Id::BACKGROUND, Color(0x123456ff));
         assert!(node.0.snapshot.cache.scene_features.get().is_some());
         assert!(
             node.0
@@ -390,27 +398,25 @@ mod tests {
                 .is_some()
         );
         assert!(node.0.snapshot.cache.clipped_layout_group.get().is_some());
-        assert!(node.0.snapshot.cache.opacity.get().is_some());
-        assert!(node.0.snapshot.cache.visibility.get().is_some());
-        assert_eq!(node.0.snapshot.cache.stacking_order.get(), Some(&2.));
+        assert_eq!(node.opacity(), 1.);
+        assert!(node.is_visible());
+        assert_eq!(node.z(), 2.);
         assert!(node.has_natural_paint_order() && node.static_grid().is_some());
-        node.set_property(Id::OPACITY, 0.5.into());
-        assert!(
-            node.0.snapshot.cache.opacity.get().is_none()
-                && node.0.snapshot.cache.clipped_layout_group.get().is_none()
-        );
+        node.write_input(Id::OPACITY, 0.5);
+        assert_eq!(node.opacity(), 0.5);
+        assert!(node.0.snapshot.cache.clipped_layout_group.get().is_none());
         assert!(!node.can_skip_clipped_layout_group());
-        node.remove_property(Id::OPACITY);
+        node.remove_input(Id::OPACITY);
         assert!(node.can_skip_clipped_layout_group());
-        node.set_property(Id::CACHE_RENDERING_HINT, true.into());
+        node.write_input(Id::CACHE_RENDERING_HINT, true);
         assert!(!node.can_skip_clipped_layout_group());
-        node.set_properties([(Id::VISIBLE, false.into()), (Id::Z, 4.0.into())]);
+        node.write_inputs([(Id::VISIBLE, false.into()), (Id::Z, 4.0.into())]);
         assert!(!node.is_visible());
         assert_eq!(node.z(), 4.);
         assert!(old.is_visible() && old.can_skip_clipped_layout_group());
         assert_eq!(old.z(), 2.);
         assert!(!old.properties.contains_key(Id::BACKGROUND));
-        node.children.push(Node::new(ItemKind::Text, None));
+        node.push_child(Node::new(ItemKind::Text, None));
         assert!(node.static_grid().is_none() && !node.has_natural_paint_order());
     }
 
@@ -419,25 +425,25 @@ mod tests {
         let mut node = Node::new(ItemKind::Rectangle, None);
         assert!(node.intrinsic_height_independent());
         assert!(!node.contains_scene_feature(SceneFeature::SceneTextureSource));
-        node.set_property("texture-source", Value::String("surface".into()));
+        node.write_input("texture-source", "surface");
         assert!(node.contains_scene_feature(SceneFeature::SceneTextureSource));
-        node.remove_property("texture-source");
+        node.remove_input("texture-source");
         assert!(!node.contains_scene_feature(SceneFeature::SceneTextureSource));
-        node.set_property(Id::HEIGHT, Percent(0.5).into());
+        node.write_input(Id::HEIGHT, Percent(0.5));
         assert!(!node.intrinsic_height_independent());
-        node.set_property(Id::HEIGHT, Length(22.).into());
+        node.write_input(Id::HEIGHT, Length(22.));
         assert!(node.intrinsic_height_independent());
-        node.set_property("extra", Percent(0.5).into());
+        node.write_input("extra", Percent(0.5));
         assert!(!node.intrinsic_height_independent());
-        node.remove_property("extra");
+        node.remove_input("extra");
         assert!(node.intrinsic_height_independent());
         let snapshot = node.clone();
         assert_eq!(
-            node.set_property(Id::HEIGHT, Length(22.).into()),
+            node.replace_input(Id::HEIGHT, Length(22.)),
             Some(Length(22.).into())
         );
-        node.remove_property("missing");
-        node.set_properties(std::iter::empty::<(Id, Value)>());
+        node.remove_input("missing");
+        node.write_inputs(std::iter::empty::<(Id, crate::PropertyValue)>());
         assert!(node.shares_storage_with(&snapshot));
     }
 
@@ -446,9 +452,9 @@ mod tests {
         let mut node = Node::new(ItemKind::Rectangle, None);
         node.mark_paint_only("accessible-name");
         node.mark_paint_only_background();
-        node.set_property("accessible-name", Value::String("first".into()));
+        node.write_input("accessible-name", "first");
         let old = node.clone();
-        node.set_property("accessible-name", Value::String("second".into()));
+        node.write_input("accessible-name", "second");
         let delta = old.changes_to(&node);
         assert_eq!(
             delta,
@@ -458,8 +464,8 @@ mod tests {
             }
         );
         assert!(old.same_frame_inputs(&node));
-        assert!(old.same_own_paint_inputs(&node));
-        assert!(old.same_paint_except_layer_composition(&node));
+        assert!(old.same_paint_inputs(&node, PaintComparison::Item));
+        assert!(old.same_paint_inputs(&node, PaintComparison::CompositedLayer));
         let mut index = SceneIndex::default();
         // Keep the mount generation stable across updates. A different
         // generation replaces the identity instead of diffing its fields.
@@ -470,8 +476,8 @@ mod tests {
             (0, 0, 1)
         );
         let prior = node.clone();
-        node.remove_property("accessible-name");
-        node.set_properties([
+        node.remove_input("accessible-name");
+        node.write_inputs([
             (Id::TRANSFORM_ROTATION, 45.0.into()),
             (Id::VISIBLE, false.into()),
             (Id::BORDER_RADIUS, Length(4.).into()),
@@ -509,34 +515,34 @@ mod tests {
     #[test]
     fn declared_effects_require_matching_proofs_and_keep_conditional_checks() {
         let mut before = Node::new(ItemKind::SceneView3D, None);
-        before.set_property("render-scale", 1.0.into());
+        before.write_input("render-scale", 1.0);
         let mut after = before.clone();
-        after.set_property("render-scale", 0.5.into());
+        after.write_input("render-scale", 0.5);
         assert!(!before.same_frame_inputs(&after));
         after.mark_paint_only("render-scale");
         assert!(!before.same_frame_inputs(&after));
         before.mark_paint_only("render-scale");
         assert!(before.same_frame_inputs(&after));
-        after.set_property("undocumented-property", true.into());
+        after.write_input("undocumented-property", true);
         after.mark_paint_only("undocumented-property");
         assert!(!before.same_frame_inputs(&after));
         let mut text = Node::new(ItemKind::Text, None);
         text.mark_paint_only("text");
         let mut changed = text.clone();
-        changed.set_property(Id::TEXT, Value::String("wrap".into()));
+        changed.write_input(Id::TEXT, "wrap");
         assert!(!text.same_frame_inputs(&changed));
         for item in [&mut text, &mut changed] {
-            item.set_properties([
+            item.write_inputs([
                 (Id::WIDTH, Length(60.).into()),
                 (Id::HEIGHT, Length(20.).into()),
             ]);
         }
         assert!(text.same_frame_inputs(&changed));
         let mut source = Node::new(ItemKind::Rectangle, None);
-        source.set_property(Id::TEXTURE_ONLY, true.into());
+        source.write_input(Id::TEXTURE_ONLY, true);
         source.mark_paint_only(Id::TEXTURE_SOURCE);
         let mut edit = source.clone();
-        edit.set_property(Id::TEXTURE_SOURCE, Value::String("surface".into()));
+        edit.write_input(Id::TEXTURE_SOURCE, "surface");
         assert!(!source.same_frame_inputs(&edit));
     }
     #[test]
@@ -544,32 +550,35 @@ mod tests {
         assert_eq!(size_of::<UpdatePlan>(), 1);
         let mut a = Node::new(ItemKind::Text, None);
         a.apply_update_plan(UpdatePlan::NONE.with(PropertyEffect::FixedText));
-        a.set_properties([
-            (Id::TEXT, Value::String("before".into())),
+        a.write_inputs([
+            (
+                Id::TEXT,
+                crate::PropertyValue::String(std::rc::Rc::new("before".into())),
+            ),
             (Id::WIDTH, Length(80.).into()),
             (Id::HEIGHT, Length(24.).into()),
         ]);
         let mut b = a.clone();
-        b.set_property(Id::TEXT, Value::String("after".into()));
+        b.write_input(Id::TEXT, "after");
         assert!(!a.changes_as_child(&b, Some(ItemKind::Window)).measure);
         assert!(a.changes_as_child(&b, Some(ItemKind::ComboBox)).measure);
         assert!(a.same_measurement_inputs_as_child(&b, &Node::new(ItemKind::Row, None)));
         assert!(!a.same_measurement_inputs_as_child(&b, &Node::new(ItemKind::ComboBox, None)));
-        b.remove_property(Id::HEIGHT);
+        b.remove_input(Id::HEIGHT);
         assert!(a.changes_to(&b).measure);
 
         let mut a = Node::new(ItemKind::SceneView3D, None);
         a.apply_update_plan(UpdatePlan::NONE.with(PropertyEffect::WindowLayer));
-        a.set_property(Id::RENDER_MODE, Value::String("offscreen".into()));
+        a.write_input(Id::RENDER_MODE, "offscreen");
         let mut b = a.clone();
-        b.set_property(Id::RENDER_MODE, Value::String("inline".into()));
+        b.write_input(Id::RENDER_MODE, "inline");
         assert!(!a.changes_as_child(&b, Some(ItemKind::Window)).measure);
-        b.set_property(Id::RENDER_MODE, Value::String("overlay".into()));
+        b.write_input(Id::RENDER_MODE, "overlay");
         assert!(a.changes_as_child(&b, Some(ItemKind::Window)).measure);
         let mut window = Node::new(ItemKind::Window, None);
-        window.children.push(a);
+        window.push_child(a);
         let mut changed = window.clone();
-        changed.children[0] = b;
+        changed.children_mut()[0] = b;
         assert!(!window.same_frame_inputs(&changed));
     }
 }

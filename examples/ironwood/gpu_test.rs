@@ -211,10 +211,10 @@ fn ordinary_scene_depth_prepass_reuses_hiz_with_msaa() -> Result<(), Box<dyn std
     let mut found = false;
     while let Some(node) = pending.pop() {
         if node.element_id() == Some("stage") || node.properties.get("shadow-map-size").is_some() {
-            node.properties.insert("depth-prepass", true.into());
+            node.write_input("depth-prepass", true);
             found = true;
         }
-        pending.extend(node.children.iter_mut());
+        pending.extend(node.children_mut().iter_mut());
     }
     assert!(found);
     let make = || {

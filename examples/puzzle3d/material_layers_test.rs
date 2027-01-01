@@ -418,13 +418,13 @@ fn split_viewports_refine_and_reset_independently() -> TestResult {
             .ok_or("missing viewport")?
             .clone();
         for (key, value) in [("x", x), ("y", 0.), ("width", 256.), ("height", 96.)] {
-            scene.set_property(key, Length(value).into());
+            scene.write_input(key, Length(value));
         }
         Ok(scene)
     };
     let mut root = Node::new("Window", None);
-    root.children.push(viewport(0., 140., 3)?);
-    root.children.push(viewport(256., 460., 6)?);
+    root.push_child(viewport(0., 140., 3)?);
+    root.push_child(viewport(256., 460., 6)?);
     // An independent renderer per side detects accidental resource
     // sharing, even if the two halves remain visually distinct.
     let mut isolated = [
@@ -435,8 +435,8 @@ fn split_viewports_refine_and_reset_independently() -> TestResult {
         for (side, reference) in isolated.iter_mut().enumerate() {
             let mut scene = Node::new("Window", None);
             let mut view = root.children[side].clone();
-            view.set_property("x", Length(0.).into());
-            scene.children.push(view);
+            view.write_input("x", Length(0.));
+            scene.push_child(view);
             let single = reference.snapshot(&scene, 256, 96, 1., &Default::default())?;
             let (rows, tail) = pixels.as_chunks::<{ 512 * 4 }>();
             let (expected, remainder) = single.rgba.as_chunks::<{ 256 * 4 }>();
@@ -485,7 +485,7 @@ fn split_viewports_refine_and_reset_independently() -> TestResult {
         }
     }
     // Changing only the right material must begin a new finite sequence.
-    root.children[1] = viewport(256., 210., 4)?;
+    root.children_mut()[1] = viewport(256., 210., 4)?;
     for step in 0..4 {
         let before = renderer.scene_draw_stats();
         let frame = renderer.snapshot(&root, 512, 96, 1., &Default::default())?;
@@ -510,9 +510,9 @@ fn split_viewports_refine_and_reset_independently() -> TestResult {
     let mut gallery = Node::new("Window", None);
     for side in 0..5 {
         let mut view = viewport(f64::from(side) * 160., 100. + 75. * f64::from(side), 2)?;
-        view.set_property("width", Length(160.).into());
-        view.set_property("height", Length(60.).into());
-        gallery.children.push(view);
+        view.write_input("width", Length(160.));
+        view.write_input("height", Length(60.));
+        gallery.push_child(view);
     }
     for step in 0..3 {
         let before = renderer.scene_draw_stats();
@@ -537,11 +537,11 @@ fn split_viewports_refine_and_reset_independently() -> TestResult {
         }
     }
     let mut scene = Node::new("Window", None);
-    scene.set_property("width", Length(512.).into());
-    scene.set_property("height", Length(96.).into());
+    scene.write_input("width", Length(512.));
+    scene.write_input("height", Length(96.));
     for mut camera in [viewport(0., 140., 3)?, viewport(256., 460., 6)?] {
-        camera.set_property("cache-rendering", true.into());
-        scene.children.push(camera);
+        camera.write_input("cache-rendering", true);
+        scene.push_child(camera);
     }
     let mut window = PreviewScene::new(Box::new(Window(scene)));
     let mut native = Renderer::with_device(device)?;
@@ -597,11 +597,11 @@ fn full_surface(app: &SurfaceLab) -> TestResult<xrack_runtime::Node> {
         .ok_or("missing viewport")?
         .clone();
     for (property, value) in [("x", 0.), ("y", 0.), ("width", 3840.), ("height", 2160.)] {
-        world.set_property(property, Length(value).into());
+        world.write_input(property, Length(value));
     }
-    world.set_property("camera-orthographic-height", Value::Float(4.4));
+    world.write_input("camera-orthographic-height", 4.4);
     let mut root = Node::new("Window", None);
-    root.children.push(world);
+    root.push_child(world);
     Ok(root)
 }
 
@@ -716,8 +716,8 @@ fn rr_quality_distinguishes_continuous_light_and_camera_motion_from_cuts() -> Te
         (20.84, 4.42, 1),
     ] {
         let mut frame = full_surface(&app)?;
-        frame.children[0].set_property("camera-yaw", Value::Float(yaw));
-        frame.children[0].set_property("camera-orthographic-height", Value::Float(height));
+        frame.children_mut()[0].write_input("camera-yaw", yaw);
+        frame.children_mut()[0].write_input("camera-orthographic-height", height);
         let before = renderer.scene_draw_stats();
         renderer.snapshot(&frame, 3840, 2160, 1., &Default::default())?;
         let after = renderer.scene_draw_stats();
@@ -1030,8 +1030,8 @@ fn dlss_first_image_survives_cold_start_and_output_recreation() -> TestResult {
         .enumerate()
     {
         let mut root = full_surface(&app)?;
-        root.children[0].set_property("width", Length(f64::from(width)).into());
-        root.children[0].set_property("height", Length(f64::from(height)).into());
+        root.children_mut()[0].write_input("width", Length(f64::from(width)));
+        root.children_mut()[0].write_input("height", Length(f64::from(height)));
         let before = renderer.scene_draw_stats();
         let image = renderer.snapshot(&root, width, height, 1., &Default::default())?;
         let after = renderer.scene_draw_stats();

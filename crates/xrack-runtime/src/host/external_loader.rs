@@ -335,7 +335,7 @@ impl ExternalLoader {
             }
             PreparedSource::Failed(error) => {
                 let mut node = Node::hidden();
-                node.properties.insert("load-error", error.into());
+                node.write_input("load-error", error);
                 node
             }
         }
@@ -690,17 +690,19 @@ mod tests {
         struct AppearanceProbe(SystemAppearanceBinding);
 
         impl Component for AppearanceProbe {
+            crate::component_capabilities!(WindowController);
+
             fn render(&self) -> Node {
                 let mut node = Node::hidden();
-                node.properties
-                    .insert("appearance", self.0.color_scheme().into());
+                node.write_input("appearance", self.0.color_scheme());
                 node
             }
 
             fn dispatch(&mut self, _id: &str, _event: &str) -> bool {
                 false
             }
-
+        }
+        impl crate::capabilities::WindowController for AppearanceProbe {
             fn set_system_appearance_context(&self, context: SystemAppearanceContext) {
                 self.0.set_context(context);
             }
@@ -722,7 +724,7 @@ mod tests {
         loader.render("example.xr");
 
         let read = || match component.borrow().ui.render().properties.get("appearance") {
-            Some(crate::Value::ColorScheme(value)) => *value,
+            Some(crate::PropertyRef::ColorScheme(value)) => *value,
             _ => panic!("missing appearance"),
         };
         context.update(SystemAppearance {

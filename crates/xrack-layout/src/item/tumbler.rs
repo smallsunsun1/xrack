@@ -1,4 +1,4 @@
-use super::{Item, MeasureContext};
+use super::{MeasureContext, TypedItem};
 use crate::{
     ControlInput, LayoutNode, LayoutSpace, Point, Rect, Size, Target, TextMeasurer, Transform2D,
     WindowSpace, input::valid, path_view::MeasuredPath,
@@ -104,13 +104,17 @@ impl TumblerGeometry {
         if !(bounds.width > 0.0 && bounds.height > 0.0) {
             return None;
         }
-        let commands = node.text("path").unwrap_or("M 0 0.5 L 1 0.5");
+        let commands = node
+            .field(xrack_runtime::fields::path_view::PATH)
+            .unwrap_or("M 0 0.5 L 1 0.5");
         let width = node
-            .length("item-width")
+            .field(xrack_runtime::fields::path_view::ITEM_WIDTH)
+            .and_then(xrack_runtime::Dimension::pixels)
             .unwrap_or(96.0)
             .clamp(0.0, bounds.width);
         let height = node
-            .length("item-height")
+            .field(xrack_runtime::fields::path_view::ITEM_HEIGHT)
+            .and_then(xrack_runtime::Dimension::pixels)
             .unwrap_or(72.0)
             .clamp(0.0, bounds.height);
         if !(width > 0.0 && height > 0.0) {
@@ -157,10 +161,10 @@ impl TumblerGeometry {
                 commands: commands.to_owned(),
                 bounds: view_box,
                 step: path.length() / wheel.visible() as f32,
-                axis: match node.properties.get("orientation") {
-                    Some(xrack_runtime::Value::Orientation(axis)) => *axis,
-                    _ => Orientation::Horizontal,
-                },
+                axis: node
+                    .field(xrack_runtime::fields::path_view::ORIENTATION)
+                    .copied()
+                    .unwrap_or(Orientation::Horizontal),
                 mirrored,
             }),
         })
@@ -419,7 +423,8 @@ impl TumblerDrag {
         let wheel = self.resolve(scene, layout)?;
         let node = scene.at_path(&self.target.path)?;
         let deceleration = node
-            .number("flick-deceleration")
+            .field(xrack_runtime::fields::path_view::FLICK_DECELERATION)
+            .filter(|v| v.is_finite())
             .unwrap_or(DEFAULT_FLICK_DECELERATION);
         if !deceleration.is_finite() || deceleration <= 0.0 {
             return None;
@@ -558,8 +563,9 @@ pub(crate) fn scroll(
 
 pub(super) struct TumblerItem(pub(super) bool);
 
-impl Item for TumblerItem {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for TumblerItem {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.framed(
             !self.0,

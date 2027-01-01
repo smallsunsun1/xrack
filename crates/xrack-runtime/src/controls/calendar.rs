@@ -1,7 +1,7 @@
 use crate::ItemKind;
 use crate::PropertyId as Prop;
 use crate::{
-    ControlAction, DialogRole, InputRoute, Node, Property, Value, VecModel,
+    ControlAction, DialogRole, InputRoute, Node, Property, VecModel,
     picker::{PickerSession, append_picker_dialog},
 };
 use std::{cell::RefCell, collections::BTreeMap, fmt, ops::RangeInclusive};
@@ -465,11 +465,11 @@ impl DateBounds {
             node.date("maximum-date").unwrap_or(Date::MAX),
         )
         .with_disabled_weekdays(match node.properties.get(Prop::DISABLED_WEEKDAYS) {
-            Some(Value::IntList(weekdays)) => weekday_mask(weekdays.iter().copied()),
+            Some(crate::PropertyRef::IntList(weekdays)) => weekday_mask(weekdays.iter().copied()),
             _ => 0,
         })
         .with_disabled_dates(match node.properties.get(Prop::DISABLED_DATES) {
-            Some(Value::DateList(dates)) => dates.clone(),
+            Some(crate::PropertyRef::DateList(dates)) => dates.clone(),
             _ => Vec::new(),
         })
     }
@@ -729,39 +729,41 @@ impl CalendarCells {
         let mut cache = self.0.borrow_mut();
         cache.retain(|date, _| dates.contains(&Some(*date)));
         let mut cells = Node::new("CalendarCells", None);
-        cells.children = dates
-            .into_iter()
-            .enumerate()
-            .map(|(index, date)| {
-                let Some(date) = date else {
-                    return Ok(Node::hidden());
-                };
-                let Some((week_year, week)) = date.iso_week() else {
-                    return Ok(Node::hidden());
-                };
-                let in_month = date.first_of_month() == state.month;
-                let mark = highlight.day(date, in_month);
-                let input = CalendarCell {
-                    date,
-                    index: index as i64,
-                    weekday: (start - 1 + index as i64) % 7 + 1,
-                    week,
-                    week_year,
-                    selected: date == state.selected && state.allows(date),
-                    today: Some(date) == today,
-                    in_month,
-                    enabled: state.allows(date),
-                    in_range: mark.in_range,
-                    range_start: mark.start,
-                    range_end: mark.end,
-                };
-                let cached = cache.entry(date).or_default();
-                cached.input.set_if_changed(input);
-                cached
-                    .scene
-                    .try_get(|| render_cell(cached.input.get(|| input)))
-            })
-            .collect::<Result<_, _>>()?;
+        cells.set_children(
+            dates
+                .into_iter()
+                .enumerate()
+                .map(|(index, date)| {
+                    let Some(date) = date else {
+                        return Ok(Node::hidden());
+                    };
+                    let Some((week_year, week)) = date.iso_week() else {
+                        return Ok(Node::hidden());
+                    };
+                    let in_month = date.first_of_month() == state.month;
+                    let mark = highlight.day(date, in_month);
+                    let input = CalendarCell {
+                        date,
+                        index: index as i64,
+                        weekday: (start - 1 + index as i64) % 7 + 1,
+                        week,
+                        week_year,
+                        selected: date == state.selected && state.allows(date),
+                        today: Some(date) == today,
+                        in_month,
+                        enabled: state.allows(date),
+                        in_range: mark.in_range,
+                        range_start: mark.start,
+                        range_end: mark.end,
+                    };
+                    let cached = cache.entry(date).or_default();
+                    cached.input.set_if_changed(input);
+                    cached
+                        .scene
+                        .try_get(|| render_cell(cached.input.get(|| input)))
+                })
+                .collect::<Result<_, _>>()?,
+        );
         Ok(cells)
     }
 }
@@ -813,19 +815,13 @@ impl DatePopupState {
             "font-italic",
         ] {
             if let Some(value) = dialog.properties.get(key) {
-                calendar.properties.insert(key, value.clone());
+                calendar.write_input(key, value.to_input());
             }
         }
-        calendar.properties.insert("date", state.selected.into());
-        calendar
-            .properties
-            .insert("display-month", state.month.into());
-        calendar
-            .properties
-            .insert("minimum-date", state.minimum.into());
-        calendar
-            .properties
-            .insert("maximum-date", state.maximum.into());
+        calendar.write_input("date", state.selected);
+        calendar.write_input("display-month", state.month);
+        calendar.write_input("minimum-date", state.minimum);
+        calendar.write_input("maximum-date", state.maximum);
         self.0.stamp(&mut calendar);
         append_picker_dialog(dialog, calendar, state.allows(state.selected));
         Ok(())
@@ -926,22 +922,21 @@ mod tests {
         let note = Property::default();
         let cells = CalendarCells::default();
         let mut grid = Node::new("MonthGrid", None);
-        grid.properties.insert("display-month", date(1).into());
-        grid.properties.insert("date", date(11).into());
+        grid.write_input("display-month", date(1));
+        grid.write_input("date", date(11));
         let render = |grid: &Node| {
             cells.render(grid, |day| {
                 evaluations.set(evaluations.get() + 1);
                 let mut cell = Node::new("Rectangle", None);
                 if day.date == date(12) {
-                    cell.properties
-                        .insert("accessible-description", note.get(String::new).into());
+                    cell.write_input("accessible-description", note.get(String::new));
                 }
                 cell
             })
         };
         assert_eq!(render(&grid).children.len(), 42);
         assert_eq!(evaluations.get(), 42);
-        grid.properties.insert("date", date(12).into());
+        grid.write_input("date", date(12));
         render(&grid);
         assert_eq!(evaluations.get(), 44);
         note.set_if_changed("Review".to_owned());
@@ -965,18 +960,16 @@ mod tests {
         let date = |day| Date::new(2024, 3, day).unwrap();
         let weekdays = VecModel::from(vec![6, 7, 6, -1, 8]);
         let mut node = Node::new("Calendar", None);
-        node.properties.insert("minimum-date", date(1).into());
-        node.properties.insert("maximum-date", date(8).into());
-        node.properties
-            .insert("disabled-weekdays", weekdays.clone().into());
+        node.write_input("minimum-date", date(1));
+        node.write_input("maximum-date", date(8));
+        node.write_input("disabled-weekdays", weekdays.clone());
         let old = node.clone();
         let state = CalendarState::from_node(&old);
         assert_eq!(state.selectable_from(date(2), true), Some(date(4)));
         assert_eq!(state.selectable_from(date(3), false), Some(date(1)));
         assert_eq!(state.apply(CalendarAction::Select(date(2)), None), None);
         weekdays.push(1);
-        node.properties
-            .insert("disabled-weekdays", weekdays.clone().into());
+        node.write_input("disabled-weekdays", weekdays.clone());
         assert_eq!(
             CalendarState::from_node(&old).selectable_from(date(2), true),
             Some(date(4))
@@ -985,8 +978,7 @@ mod tests {
             CalendarState::from_node(&node).selectable_from(date(2), true),
             Some(date(5))
         );
-        node.properties
-            .insert("disabled-weekdays", Value::IntList((1_i64..=7).collect()));
+        node.write_input("disabled-weekdays", (1_i64..=7).collect::<Vec<i64>>());
         assert_eq!(
             CalendarState::from_node(&node).selectable_from(date(1), true),
             None
@@ -1051,8 +1043,8 @@ mod tests {
         let previous = month.add_days(-1).unwrap();
         let next = month.add_months(1).unwrap();
         let last = month.last_of_month();
-        node.properties.insert("display-month", month.into());
-        node.properties.insert("fixed-month", true.into());
+        node.write_input("display-month", month);
+        node.write_input("fixed-month", true);
         let state = CalendarState::from_node(&node);
         assert!(state.shows(previous, 1));
         assert!(state.shows(next, 1));
@@ -1073,14 +1065,13 @@ mod tests {
         use std::cell::Cell;
         let date = |day| Date::new(2024, 2, day).unwrap();
         let mut grid = Node::new("MonthGrid", None);
-        grid.properties.insert("display-month", date(1).into());
-        grid.properties
-            .insert("disabled-dates", Value::DateList(vec![date(28)]));
+        grid.write_input("display-month", date(1));
+        grid.write_input("disabled-dates", vec![date(28)]);
         let rerendered = Cell::new(0);
         let cache = CalendarCells::default();
         cache.render(&grid, |_| Node::new("Rectangle", None));
-        grid.properties.insert("highlight-start", date(29).into());
-        grid.properties.insert("highlight-end", date(27).into());
+        grid.write_input("highlight-start", date(29));
+        grid.write_input("highlight-end", date(27));
         cache.render(&grid, |cell| {
             rerendered.set(rerendered.get() + 1);
             assert!(cell.in_range);
@@ -1091,11 +1082,11 @@ mod tests {
         });
         assert_eq!(rerendered.get(), 3);
         let next = Date::new(2024, 3, 1).unwrap();
-        grid.properties.insert("highlight-start", next.into());
+        grid.write_input("highlight-start", next);
         let range = CalendarHighlight::from_node(&grid, true);
         assert!(!range.day(next, false).in_range);
         assert!(range.day(next, true).end);
-        grid.properties.remove("highlight-start");
+        grid.remove_input("highlight-start");
         assert!(
             !CalendarHighlight::from_node(&grid, false)
                 .day(date(27), true)
@@ -1116,10 +1107,8 @@ mod tests {
                 day: 30,
             },
         ]);
-        node.properties
-            .insert("disabled-dates", Value::DateList(closures));
-        node.properties
-            .insert("disabled-weekdays", Value::IntList(vec![1]));
+        node.write_input("disabled-dates", closures);
+        node.write_input("disabled-weekdays", vec![1_i64]);
         let state = CalendarState::from_node(&node);
         assert_eq!(state.selectable_from(date(1), true), Some(date(12)));
         assert!(!state.allows(date(10)));
@@ -1131,9 +1120,9 @@ mod tests {
     fn date_bounds_disable_cells_and_week_start_changes_the_first_column() {
         let mut node = Node::new("Calendar", None);
         let date = |month, day| Date::new(2024, month, day).unwrap();
-        node.properties.insert("date", date(2, 29).into());
-        node.properties.insert("minimum-date", date(2, 20).into());
-        node.properties.insert("maximum-date", date(3, 5).into());
+        node.write_input("date", date(2, 29));
+        node.write_input("minimum-date", date(2, 20));
+        node.write_input("maximum-date", date(3, 5));
         let calendar = CalendarState::from_node(&node);
         assert_eq!(calendar.cells(1)[0], Some(date(1, 29)));
         assert_eq!(calendar.cells(7)[0], Some(date(1, 28)));

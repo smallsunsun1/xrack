@@ -4,7 +4,7 @@ use crate::{
     live_inspect::snapshot,
     live_query::{Query, run_query},
 };
-use serde_json::{Value as Json, json};
+use serde_json::json;
 use std::{
     env, fs, io,
     io::{BufRead, BufReader, Read, Write},

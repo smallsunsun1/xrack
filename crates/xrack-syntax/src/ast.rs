@@ -14,6 +14,71 @@ pub struct Span {
 pub struct Diagnostic {
     pub span: Span,
     pub message: String,
+    /// Optional structured context for tools. Display text can change independently.
+    #[serde(default, skip_serializing_if = "DiagnosticKind::is_general")]
+    pub kind: DiagnosticKind,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DiagnosticKind {
+    #[default]
+    General,
+    UnknownComponent {
+        name: Box<str>,
+    },
+    UnknownProperty {
+        name: Box<str>,
+    },
+    TypeMismatch {
+        expected: Box<str>,
+        actual: Box<str>,
+    },
+    RedundantAnchorSize {
+        dimension: Box<str>,
+    },
+}
+
+impl DiagnosticKind {
+    fn is_general(&self) -> bool {
+        matches!(self, Self::General)
+    }
+}
+
+impl Diagnostic {
+    pub fn new(span: Span, message: String) -> Self {
+        Self {
+            span,
+            message,
+            kind: DiagnosticKind::General,
+        }
+    }
+
+    pub fn unknown_component(span: Span, name: &str, message: String) -> Self {
+        Self {
+            span,
+            message,
+            kind: DiagnosticKind::UnknownComponent { name: name.into() },
+        }
+    }
+
+    pub fn unknown_property(span: Span, name: &str) -> Self {
+        Self {
+            span,
+            message: format!("unknown property `{name}`"),
+            kind: DiagnosticKind::UnknownProperty { name: name.into() },
+        }
+    }
+
+    pub fn type_mismatch(span: Span, expected: &str, actual: &str) -> Self {
+        Self {
+            span,
+            message: format!("type mismatch: expected {expected}, found {actual}"),
+            kind: DiagnosticKind::TypeMismatch {
+                expected: expected.into(),
+                actual: actual.into(),
+            },
+        }
+    }
 }
 
 impl std::fmt::Display for Diagnostic {
@@ -422,7 +487,7 @@ impl Type {
             | Self::Bounds3D
             | Self::WalkResult3D
             | Self::Vector2D
-            | Self::TouchPoint => self.builtin_field(field).map(|(_, ty)| ty),
+            | Self::TouchPoint => self.builtin_field(field).map(|field| field.ty),
             _ => None,
         }
     }
@@ -686,162 +751,6 @@ impl Type {
             Self::RecordList(name) => Some(Self::Record(name.clone())),
             Self::TouchPoints => Some(Self::TouchPoint),
             _ => None,
-        }
-    }
-
-    pub fn enum_variants(&self) -> &'static [&'static str] {
-        match self {
-            Self::PointerEventKind => &["down", "move", "up", "cancel"],
-            Self::PointerButton => &["primary", "secondary", "middle"],
-            Self::LogLevel => crate::builtins::LOG_LEVELS,
-            Self::ImageFit => &["fill", "contain", "cover", "preserve"],
-            Self::ImageTileMode => &["stretch", "repeat", "round"],
-            Self::ImageHorizontalAlignment => &["left", "center", "right"],
-            Self::ImageVerticalAlignment => &["top", "center", "bottom"],
-            Self::ImageRendering => &["smooth", "pixelated"],
-            Self::ButtonDisplay => &[
-                "icon-only",
-                "text-only",
-                "text-beside-icon",
-                "text-under-icon",
-            ],
-            Self::LayoutAlignment => &[
-                "stretch",
-                "center",
-                "start",
-                "end",
-                "space-between",
-                "space-around",
-                "space-evenly",
-            ],
-            Self::CrossAxisAlignment => &["auto", "stretch", "start", "end", "center", "baseline"],
-            Self::Orientation => &["horizontal", "vertical"],
-            Self::FlickDirection => &["both", "horizontal", "vertical"],
-            Self::FlickBoundsBehavior => &[
-                "stop-at-bounds",
-                "drag-over-bounds",
-                "overshoot-bounds",
-                "drag-and-overshoot-bounds",
-            ],
-            Self::FlickBoundsMovement => &["follow-bounds-behavior", "stop-at-bounds"],
-            Self::LayoutDirection => &["left-to-right", "right-to-left"],
-            Self::FlexboxLayoutDirection => &["row", "row-reverse", "column", "column-reverse"],
-            Self::FlexboxLayoutWrap => &["wrap", "no-wrap", "wrap-reverse"],
-            Self::DialInputMode => &["circular", "horizontal", "vertical"],
-            Self::ScrollBarPolicy => &["as-needed", "always-on", "always-off"],
-            Self::ScrollSnapMode => &["none", "always", "on-release"],
-            Self::ScrollAlignment => &["beginning", "center", "end", "visible", "contain"],
-            Self::TextWrap => &["word-wrap", "no-wrap", "char-wrap"],
-            Self::MouseSelectionMode => &["characters", "words", "caret"],
-            Self::InputValidity => &["invalid", "intermediate", "acceptable"],
-            Self::TextHorizontalAlignment => {
-                &["start", "end", "left", "center", "right", "justify"]
-            }
-            Self::TextVerticalAlignment => &["top", "center", "bottom"],
-            Self::TextOverflow => &["clip", "elide"],
-            Self::InputType => &[
-                "text", "password", "number", "decimal", "search", "email", "url", "tel",
-            ],
-            Self::InputPurpose => &[
-                "auto",
-                "username",
-                "current-password",
-                "new-password",
-                "one-time-code",
-                "email",
-                "tel",
-                "name",
-                "given-name",
-                "middle-name",
-                "family-name",
-                "street-address",
-                "address-line1",
-                "address-line2",
-                "address-city",
-                "address-region",
-                "postal-code",
-                "country-name",
-                "address-sublocality",
-            ],
-            Self::KeyboardCapitalization => &["auto", "none", "words", "sentences", "characters"],
-            Self::ReturnKey => &["auto", "next", "done", "go", "send", "search", "previous"],
-            Self::AccessibleLive => &["off", "polite", "assertive"],
-            Self::CursorShape => &[
-                "auto",
-                "default",
-                "pointer",
-                "text",
-                "crosshair",
-                "move",
-                "grab",
-                "grabbing",
-                "not-allowed",
-                "wait",
-                "help",
-                "resize-horizontal",
-                "resize-vertical",
-                "zoom-in",
-                "zoom-out",
-            ],
-            Self::ColorScheme => &["system", "light", "dark"],
-            Self::ApplicationState => &["active", "inactive", "background"],
-            Self::SceneToneMap => &[
-                "none",
-                "linear",
-                "reinhard",
-                "aces",
-                "hejl-dawson",
-                "filmic",
-            ],
-            Self::FileDialogMode => &[
-                "open-file",
-                "open-files",
-                "save-file",
-                "select-folder",
-                "select-folders",
-            ],
-            Self::MessageLevel => &["info", "warning", "error"],
-            Self::MessageButtons => &["ok", "ok-cancel", "yes-no", "yes-no-cancel"],
-            Self::CheckState => &["unchecked", "partially-checked", "checked"],
-            Self::DialogRole => &["accept", "reject"],
-            Self::SwipeSide => &["closed", "left", "right"],
-            Self::DragAction => &["none", "copy", "move", "link"],
-            Self::EventResult => &["accept", "reject"],
-            Self::FocusReason => &[
-                "programmatic",
-                "tab-navigation",
-                "pointer-click",
-                "popup-activation",
-                "window-activation",
-                "accessibility",
-                "layout-change",
-                "keyboard-navigation",
-            ],
-            Self::StandardButtonKind => &[
-                "ok",
-                "open",
-                "save",
-                "save-all",
-                "cancel",
-                "close",
-                "apply",
-                "reset",
-                "restore-defaults",
-                "help",
-                "yes",
-                "yes-to-all",
-                "no",
-                "no-to-all",
-                "abort",
-                "retry",
-                "ignore",
-                "discard",
-            ],
-            Self::DrawerEdge => &["left", "right", "top", "bottom"],
-            Self::PopupPlacement => &["below", "above", "left", "right", "offset"],
-            Self::SelectionTarget => &["rows", "cells", "columns"],
-            Self::SelectionGesture => &["auto", "drag", "press-and-hold"],
-            _ => &[],
         }
     }
 }

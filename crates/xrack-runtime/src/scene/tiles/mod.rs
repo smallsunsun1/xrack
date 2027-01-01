@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, ops::Range};
 
-use crate::{Length, Node, Point2D, Value, VecModel, Vector2D};
+use crate::{Length, Node, Point2D, PropertyValue, VecModel, Vector2D};
 
 mod edits;
 pub use edits::TileEdits;
@@ -19,13 +19,13 @@ pub use visibility::{
     tile_fog_texture, tile_line_of_sight, tile_visibility_path, tile_visible_cells,
 };
 
-impl Value {
+impl PropertyValue {
     /// Scene projection for the two TileMap2D streams. Track writes for
     /// invalidation and keep row identities for independent chunk observers.
     #[doc(hidden)]
     pub fn tile_stream(model: VecModel<i64>) -> Self {
         model.contents_stamp();
-        Self::IntModel(model)
+        Self::IntModel(std::rc::Rc::new(model))
     }
 }
 
@@ -61,7 +61,7 @@ impl<'a> TileSurfaces<'a> {
 #[doc(hidden)]
 pub fn tile_map_cell_size(node: &Node) -> Option<[f64; 2]> {
     let dims = ["tile-width", "tile-height"].map(|name| match node.properties.get(name) {
-        Some(Value::Length(value)) => value.0,
+        Some(crate::PropertyRef::Length(value)) => value.0,
         _ => 32.0,
     });
     dims.iter()
@@ -118,8 +118,8 @@ impl<'a> TileGrid<'a> {
 
     pub fn for_node_property(node: &'a Node, property: &str) -> Option<Self> {
         let cells = match node.properties.get(property)? {
-            Value::IntList(cells) => TileCells::Slice(cells),
-            Value::IntModel(cells) => TileCells::Model(cells),
+            crate::PropertyRef::IntList(cells) => TileCells::Slice(cells),
+            crate::PropertyRef::IntModel(cells) => TileCells::Model(cells),
             _ => return None,
         };
         Self::new(cells, node.int("map-columns").unwrap_or(1))

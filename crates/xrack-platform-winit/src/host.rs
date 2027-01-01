@@ -286,8 +286,8 @@ mod tests {
         use xrack_runtime::Node;
         let mut root = Node::new("Window", None);
         let mut target = Node::new("DropArea", Some("files"));
-        target.set_property("accept-files", true.into());
-        root.children.push(target);
+        target.write_input("accept-files", true);
+        root.push_child(target);
         for host in [
             MacOS::CAPABILITIES,
             IOS::CAPABILITIES,
@@ -296,7 +296,7 @@ mod tests {
             assert!(host.accepts_files(&root));
             for key in ["visible", "enabled"] {
                 let mut blocked = root.clone();
-                blocked.set_property(key, false.into());
+                blocked.write_input(key, false);
                 assert!(!host.accepts_files(&blocked));
             }
         }

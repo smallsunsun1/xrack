@@ -7,7 +7,9 @@ use std::{
 };
 
 #[derive(Debug, Clone, Copy, Eq, Hash, PartialEq, Ord, PartialOrd)]
-pub struct PropertyId(usize);
+// This index only addresses the finite, compiled-in vocabulary. u32 also
+// leaves space for the type tag next to a scene value on 64-bit targets.
+pub struct PropertyId(u32);
 
 /// Presence tracking in the layout engine. Margins alone never establish an anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,9 +31,9 @@ macro_rules! dispatch_keys {
                     _=>None,
                 }
             }
-            pub(crate) const fn index(self)->usize{self.0}
-            $(pub const $key: Self = Self(Index::$key as usize);)*
-            $(pub const $private: Self = Self(Index::$private as usize);)*
+            pub(crate) const fn index(self)->usize{self.0 as usize}
+            $(pub const $key: Self = Self(Index::$key as u32);)*
+            $(pub const $private: Self = Self(Index::$private as u32);)*
         }
         // AOT code refers to symbols. A process-local index must never be
         // embedded in generated Rust code or serialized into MLIR.
@@ -115,6 +117,7 @@ dispatch_keys! {
         CURRENT_INDEX => "current-index",
         CURRENT_TEXT => "current-text",
         EDITABLE => "editable",
+        EDIT_TEXT => "edit-text",
         ENABLED => "enabled",
         FILL => "fill",
         FOCUS => "focus",
@@ -127,6 +130,8 @@ dispatch_keys! {
         IMAGE_FIT => "image-fit",
         IMAGE_RENDERING => "image-rendering",
         INTERACTIVE => "interactive",
+        CURRENT_COLOR => "current-color",
+        LIVE => "live",
         LAYOUT_DIRECTION => "layout-direction",
         LAYOUT_ORDER => "layout-order",
         MAXIMUM => "maximum",
@@ -261,6 +266,10 @@ dispatch_keys! {
         Z => "z",
     }
     internal {
+        PICKER_VIEWPORT => "__picker-viewport",
+        TREE_HAS_CHILDREN => "tree-has-children",
+        SATURATION => "saturation",
+        BRIGHTNESS => "brightness",
         COLUMN_RANK => "__column-rank",
         FONT_PICKER_FIELD => "__font-picker-field",
         CANVAS_LAYOUT => "__canvas-layout",
@@ -278,6 +287,7 @@ dispatch_keys! {
         LETTER_SPACING => "letter-spacing",
         LINE_HEIGHT => "line-height",
         MAX_LENGTH => "max-length",
+        MAX_LINES => "max-lines",
     }
 }
 
@@ -306,7 +316,7 @@ static VOCABULARY: LazyLock<Names> = LazyLock::new(|| {
         .chain(&internal)
     {
         ids.entry(name).or_insert_with(|| {
-            let id = PropertyId(names.len());
+            let id = PropertyId(names.len() as u32);
             names.push(name);
             id
         });
@@ -326,13 +336,10 @@ impl PropertyId {
         VOCABULARY.ids.get(name).copied()
     }
     pub fn symbol(self) -> Option<&'static str> {
-        SYMBOLS.get(self.0).copied()
-    }
-    pub fn name_ref(self) -> &'static &'static str {
-        &VOCABULARY.names[self.0]
+        SYMBOLS.get(self.index()).copied()
     }
     pub fn name(self) -> &'static str {
-        VOCABULARY.names[self.0]
+        VOCABULARY.names[self.index()]
     }
     pub fn public() -> impl Iterator<Item = Self> {
         VOCABULARY.public.iter().copied()

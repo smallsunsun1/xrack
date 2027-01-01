@@ -60,7 +60,7 @@ genrule(
         "host_probe.json",
         "host_probe.mlir",
     ],
-    cmd = "$(location //crates/xrack-compiler:xrackc) --emit interface $(location //bindings:host_probe.xr) -o $(location host_probe.json) && " +
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit interface --host-target cpp $(location //bindings:host_probe.xr) -o $(location host_probe.json) && " +
           "$(location //crates/xrack-compiler:xrackc) --emit mlir $(location //bindings:host_probe.xr) -o $(location host_probe.mlir)",
     tools = ["//crates/xrack-compiler:xrackc"],
 )

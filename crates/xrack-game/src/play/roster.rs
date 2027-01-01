@@ -255,6 +255,7 @@ impl SceneWorld {
 
 impl Roster<'_> {
     pub fn spawn(&mut self, prototype: u32) -> io::Result<u32> {
+        self.app.ensure_committed().map_err(io::Error::other)?;
         let origin = world_pose(&self.app.world, self.layer, self.pivots, prototype)
             .ok_or_else(|| invalid("Select a scene object"))?
             .origin();
@@ -321,6 +322,7 @@ impl Roster<'_> {
         Ok(key)
     }
     pub fn retire(&mut self, id: u32) -> io::Result<u32> {
+        self.app.ensure_committed().map_err(io::Error::other)?;
         let owner = self
             .layer
             .entity(id)
@@ -387,6 +389,7 @@ impl Roster<'_> {
         Err(invalid("Spawn ownership depth exceeded"))
     }
     pub fn flush_tree_commands(&mut self) -> io::Result<()> {
+        self.app.ensure_committed().map_err(io::Error::other)?;
         let mut requests = vec![];
         for (_, spawner, point) in self.app.world.join_mut::<TreeSpawner, Placement>() {
             if !spawner.pending.is_empty() {
@@ -462,6 +465,7 @@ impl Roster<'_> {
         positions: &[[u32; 2]],
         owner: Option<u32>,
     ) -> io::Result<Vec<u32>> {
+        self.app.ensure_committed().map_err(io::Error::other)?;
         if positions.is_empty() {
             return Ok(Vec::new());
         }
@@ -546,6 +550,7 @@ impl Roster<'_> {
         self.retire_trees(&ids)
     }
     pub fn retire_trees(&mut self, keys: &[u32]) -> io::Result<()> {
+        self.app.ensure_committed().map_err(io::Error::other)?;
         if keys.is_empty() {
             return Ok(());
         }

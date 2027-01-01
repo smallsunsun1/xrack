@@ -182,7 +182,9 @@ fn file_link(link: &StyledLink) -> Option<Cow<'static, str>> {
 }
 
 fn inline_file_link(document: &StyledText, span: &StyledRun) -> Option<Cow<'static, str>> {
-    if !span.style.monospace {
+    // The Markdown reader marks fenced paragraphs as no-wrap. Both inline
+    // code and single-line fences can otherwise have identical text and style.
+    if !span.style.monospace || document.paragraph_style_at(span.start).no_wrap {
         return None;
     }
     let raw = &document.text()[span.start..span.end];
@@ -315,6 +317,26 @@ mod tests {
             .map(|link| &document.text()[link.start..link.end])
             .collect::<Vec<_>>();
         assert_eq!(labels, ["first.rs:8", "配置", "second.rs:11"]);
+    }
+
+    #[test]
+    fn a_path_in_a_fenced_example_never_becomes_a_workspace_link() {
+        let mut stream = TranscriptStream::default();
+        for fence in ["```", "~~~"] {
+            let inline = "见 `src/界面.rs:7`";
+            let path = "src/界面.rs:7";
+            let open = format!("{inline}\n\n{fence}sh\n{path}");
+            let closed = format!("{open}\n{fence}");
+            for source in [inline, open.as_str(), closed.as_str(), inline] {
+                let document = transcript_document(source, Some(&mut stream));
+                assert_eq!(document, transcript_document(source, None));
+                let [link] = document.links() else {
+                    panic!("only the prose reference should be active: {source:?}");
+                };
+                assert_eq!(link.start, "见 ".len());
+                assert_eq!(&document.text()[link.start..link.end], path);
+            }
+        }
     }
 
     #[test]

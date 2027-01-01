@@ -527,7 +527,7 @@ pub fn attach(ui: &mut AgentWorkbench) {
 mod tests {
     use super::*;
     use xrack_layout::FocusObservers;
-    use xrack_runtime::{Component, EventResult, KeyEvent, KeyPhase, Length};
+    use xrack_runtime::{ComponentExt, EventResult, KeyEvent, KeyPhase, Length};
     use xrack_testing::{Size, UiDriver};
 
     #[test]

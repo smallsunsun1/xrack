@@ -102,9 +102,9 @@ impl<K: Kind> Default for Widget<K> {
 impl<K: Kind> Widget<K> {
     pub fn new() -> Self {
         let mut node = Node::new(K::KIND, None);
-        node.application_window = K::APPLICATION;
+        node.set_application_window(K::APPLICATION);
         if K::DELEGATE {
-            node.set_property("__item-delegate", Value::Bool(true));
+            node.write_input("__item-delegate", true);
         }
         Self {
             element: Element {
@@ -154,17 +154,42 @@ impl<K: Kind> Widget<K> {
             .configured(&self.element.node, &mut self.element.listeners);
         self
     }
+    fn bind_field<
+        T: xrack_runtime::FieldValue + 'static,
+        U: xrack_runtime::IntoField<T> + 'static,
+    >(
+        mut self,
+        field: xrack_runtime::SceneField<T>,
+        value: impl IntoBinding<U>,
+    ) -> Self {
+        self.element.bindings.connect(
+            &mut self.element.node,
+            field.key(),
+            value,
+            move |node, v| {
+                node.bind_field(field, v);
+            },
+        );
+        self.without_link(field.key())
+    }
+
+    fn without_link(mut self, key: xrack_runtime::PropertyKey<'static>) -> Self {
+        if !self.element.listeners.writers.is_empty() {
+            self.element.listeners.writers.remove(key.name());
+        }
+        self
+    }
+
     fn set<T: 'static>(
         mut self,
-        name: &'static str,
+        key: xrack_runtime::PropertyKey<'static>,
         value: impl IntoBinding<T>,
-        encode: fn(T) -> Value,
+        encode: fn(T) -> xrack_runtime::PropertyValue,
     ) -> Self {
         self.element
             .bindings
-            .set(&mut self.element.node, name, value, encode);
-        self.element.listeners.writers.remove(name);
-        self
+            .set(&mut self.element.node, key, value, encode);
+        self.without_link(key)
     }
     fn listen(mut self, name: &'static str, handler: impl Fn(&[Value]) -> bool + 'static) -> Self {
         self.element
@@ -183,9 +208,11 @@ impl<K: Kind> Widget<K> {
         self.element.listeners.writers.insert(
             name,
             std::rc::Rc::new(move |v| {
-                if let Some(value) = read(v) {
-                    setter.set(value);
-                }
+                let Some(value) = read(v) else {
+                    return false;
+                };
+                setter.set(value);
+                true
             }),
         );
         self

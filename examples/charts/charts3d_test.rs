@@ -25,7 +25,8 @@ fn interpreted() -> TestResult<Instance> {
 fn viewport_models(scene: &Node) -> Vec<&SceneModel> {
     fn collect<'a>(node: &'a Node, models: &mut Vec<&'a SceneModel>) {
         if node.kind == ItemKind::SceneView3D
-            && let Some(Value::SceneObjects(model)) = node.properties.get("model")
+            && let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                node.properties.get("model")
         {
             models.push(model);
         }

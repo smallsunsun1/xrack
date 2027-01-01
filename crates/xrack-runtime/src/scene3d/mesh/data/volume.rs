@@ -234,8 +234,7 @@ impl MeshGeometry {
             parts,
             part_centers,
             volume_sections: OnceLock::new(),
-            pick_tree: OnceLock::new(),
-            raster_tree: OnceLock::new(),
+            queries: Default::default(),
             ..(*self).clone()
         })
     }

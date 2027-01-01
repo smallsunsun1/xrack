@@ -196,7 +196,7 @@ impl Key {
             Arc::make_mut(shader).full_store = Some(i);
         }
         let graphics = g.pass(
-            self.graphics.keys().0,
+            self.graphics.keys().0.label(),
             Pipe::Graphics,
             [target.all(Access::DepthWrite)],
             true,

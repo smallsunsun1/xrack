@@ -41,7 +41,7 @@ These conventions apply throughout the repository. Start with `git status --shor
 
 | Area | Source |
 | --- | --- |
-| Grammar, AST and built-ins | `grammar/Xrack.g4`, `crates/xrack-parser/src/antlr.rs`, `crates/xrack-syntax/src/{ast,builtins}.rs` |
+| Grammar, AST and built-ins | `grammar/Xrack.g4`, `crates/xrack-parser/src/antlr.rs`, `crates/xrack-syntax/src/{ast.rs,builtins/mod.rs}` |
 | Type checking, HIR and compiler CLI | `crates/xrack-ir/src/semantic/mod.rs`, `crates/xrack-ir/src/debug_hir.rs`, `crates/xrack-compiler/src/{lib,main}.rs` |
 | MLIR lowering and verification | `crates/xrack-mlir/src/lowering.rs`, `mlir/include/xrack/Dialect/XR/IR/Xrack.td`, `mlir/lib/Dialect/XR/IR/XrackDialect.cc` |
 | MLIR optimization | `mlir/include/xrack/Dialect/XR/Transforms/Passes.td`, `mlir/lib/Pass/XrackPipeline.cc`, `mlir/lib/Dialect/XR/Transforms/VisualCache.cc`, `mlir/lib/Dialect/XR/Transforms/ScenePlan.cc` |

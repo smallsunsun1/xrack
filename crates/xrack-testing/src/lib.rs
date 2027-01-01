@@ -78,6 +78,24 @@ pub struct UiDriver<C, T = FixedText> {
     reveal_editor: bool,
 }
 
+impl<C: Component, T: TextMeasurer> xrack_layout::FrameHost for UiDriver<C, T> {
+    type Ui = C;
+    fn refresh_frame(&mut self) {
+        self.prepare();
+    }
+    fn observe_frame(&mut self) {
+        self.session
+            .observe_frame(&self.frame, &self.input, &mut self.text, None);
+    }
+    fn delivery(&mut self) -> (&mut WindowSession, &mut C, &Node) {
+        (&mut self.session, &mut self.component, self.frame.scene())
+    }
+    fn after_delivery(&mut self, _: bool) -> bool {
+        self.apply_input_requests();
+        !self.focus_requests.is_empty()
+    }
+}
+
 impl<C: Component> UiDriver<C> {
     /// Use deterministic text metrics and a viewport in logical pixels.
     pub fn headless(component: C, viewport: Size) -> Self {
@@ -149,25 +167,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     fn settle_lifecycle(&mut self) {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
-        let settled = xrack_runtime::settle_scene(|pass| {
-            if pass != 0 {
-                self.prepare();
-            }
-            self.session.observers.sync_frame(&self.frame);
-            self.session
-                .observers
-                .sync_text(&self.frame, &self.input, &mut self.text);
-            let delivered = self
-                .session
-                .dispatch_component_events(&mut self.component, self.frame.scene());
-            self.apply_input_requests();
-            delivered && !self.component.scene_dirty() && self.focus_requests.is_empty()
-        });
-        if !settled && self.component.scene_dirty() {
-            // Publish the latest values even if a feedback loop used up the
-            // budget. Leave notification delivery pending for the next tick.
-            self.prepare();
-        }
+        let _ = xrack_layout::FrameDriver::settle(self);
     }
 
     /// Match the desktop and embedded command order. In particular the next

@@ -354,7 +354,10 @@ impl<'a> Passes<'_, 'a> {
         let shadow_marker = has_shadows
             .then(|| crate::feature_profile::begin("shadows"))
             .flatten();
-        let shadow_phase = crate::viewport_gpu_timing::deferred::phase("Shadow");
+        let shadow_phase = crate::viewport_gpu_timing::deferred::group(
+            crate::rdg::PassKind::View(xrack_runtime::scene3d::forward_view::Pass::Shadow),
+            &[],
+        );
         let shadow = scene.shadows.prepare(
             ctx,
             queue,

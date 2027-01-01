@@ -1,4 +1,4 @@
-use super::{DeferredLayout, Item, ItemLayout, ItemPaint, MeasureContext};
+use super::{DeferredLayout, ItemLayout, ItemPaint, MeasureContext, TypedItem};
 use crate::{MenuKey, Size, linear::Metrics};
 use xrack_runtime::Node;
 
@@ -47,7 +47,7 @@ pub(crate) fn entries(menu: &Node) -> impl Iterator<Item = (usize, &Node)> {
 }
 
 pub(crate) fn enabled(row: &Node) -> bool {
-    role(row) != Some(MenuRole::Separator) && row.boolean("enabled", true)
+    role(row) != Some(MenuRole::Separator) && row.common_properties().enabled
 }
 
 pub(crate) fn label(row: &Node) -> &str {
@@ -61,8 +61,9 @@ pub(crate) fn label(row: &Node) -> &str {
 
 pub(super) struct Menu;
 
-impl Item for Menu {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Menu {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::{Children, Content};
         let active = cx.input.menu_header_open(cx.path)
             || cx.input.is_hovered(cx.path)
@@ -146,8 +147,9 @@ impl MenuItem for Menu {
 
 pub(super) struct MenuEntry(pub(super) MenuRole);
 
-impl Item for MenuEntry {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for MenuEntry {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 

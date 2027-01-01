@@ -25,6 +25,9 @@ pub enum GameError {
     DuplicatePlugin(&'static str),
     Schedule(ScheduleError),
     Host(String),
+    /// Simulation succeeded but a read-only frame consumer could not present
+    /// it. The committed world remains usable, including for a zero-step retry.
+    Presentation(String),
 }
 impl std::fmt::Display for GameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -32,7 +35,7 @@ impl std::fmt::Display for GameError {
             Self::InvalidStep => f.write_str("a simulation step must be positive"),
             Self::DuplicatePlugin(name) => write!(f, "plugin already installed: {name}"),
             Self::Schedule(e) => e.fmt(f),
-            Self::Host(msg) => f.write_str(msg),
+            Self::Host(msg) | Self::Presentation(msg) => f.write_str(msg),
         }
     }
 }
@@ -81,11 +84,47 @@ pub trait GameModule: Plugin + Default {
     }
 }
 
+/// The last committed clock is independent of a failed attempt. Physics
+/// leases and arbitrary ECS resources cannot in general be rolled back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SimulationState {
+    Running,
+    Paused,
+    Failed { attempted_tick: u64 },
+}
+
+impl SimulationState {
+    pub fn ensure_committed(self) -> Result<(), GameError> {
+        if let Self::Failed { attempted_tick } = self {
+            return Err(GameError::Host(format!(
+                "Tick {attempted_tick} failed. Restore a committed checkpoint or replace the world"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Resource)]
+struct FailedTick;
+
+pub(crate) fn check_committed_world(world: &World) -> std::io::Result<()> {
+    if world.resource::<FailedTick>().is_some() {
+        return Err(std::io::Error::other(
+            "Cannot use an incomplete simulation tick. Restore a committed checkpoint or replace the world",
+        ));
+    }
+    Ok(())
+}
+
 /// Hosts can own thread-local engine objects such as a physics world.
 /// The default host is headless and Send + Sync.
 pub trait GameHost {
     /// Drop host-owned resources after scene teardown. The default host has none.
     fn shutdown(&mut self) {}
+    /// Reject invalid configuration before consuming events or running systems.
+    fn validate_tick(&self, _world: &World, _next: FixedTime) -> Result<(), GameError> {
+        Ok(())
+    }
     fn physics(&mut self, world: &mut World, time: FixedTime) -> Result<(), GameError>;
 }
 impl GameHost for () {
@@ -105,7 +144,7 @@ pub struct GameApp<H = ()> {
     graph: TransformGraph,
     time: FixedTime,
     lag: Duration,
-    paused: bool,
+    state: SimulationState,
     max_steps: u32,
 }
 impl GameApp {
@@ -122,7 +161,7 @@ impl GameApp {
             graph: self.graph,
             time: self.time,
             lag: self.lag,
-            paused: self.paused,
+            state: self.state,
             max_steps: self.max_steps,
         }
     }
@@ -159,6 +198,7 @@ impl<H: GameHost> GameApp<H> {
         mut world: World,
         lifecycle: crate::lifecycle::Lifecycle,
     ) -> Result<Self, GameError> {
+        check_committed_world(&world).map_err(|e| GameError::Host(e.to_string()))?;
         let step = time.delta;
         if step.is_zero() {
             return Err(GameError::InvalidStep);
@@ -175,7 +215,7 @@ impl<H: GameHost> GameApp<H> {
             graph: TransformGraph::default(),
             time,
             lag: Duration::ZERO,
-            paused: false,
+            state: SimulationState::Running,
             max_steps: 8,
         })
     }
@@ -193,17 +233,57 @@ impl<H: GameHost> GameApp<H> {
         self.max_steps = max.max(1);
     }
     pub fn pause(&mut self, paused: bool) {
+        if self.failed() {
+            return;
+        }
         self.lifecycle.pause(paused);
-        self.paused = paused;
+        self.state = if paused {
+            SimulationState::Paused
+        } else {
+            SimulationState::Running
+        };
     }
     pub fn paused(&self) -> bool {
-        self.paused
+        self.state != SimulationState::Running
+    }
+    pub fn simulation_state(&self) -> SimulationState {
+        self.state
+    }
+    pub fn failed(&self) -> bool {
+        matches!(self.state, SimulationState::Failed { .. })
+    }
+    pub fn ensure_committed(&self) -> Result<(), GameError> {
+        self.state.ensure_committed()
+    }
+    pub(crate) fn validate_tick(&mut self) -> Result<FixedTime, GameError> {
+        self.ensure_committed()?;
+        self.schedule.validate()?;
+        let next = self.time.next_tick()?;
+        self.host.validate_tick(&self.world, next)?;
+        Ok(next)
+    }
+    /// An error after input delivery is terminal for this instance. Keep
+    /// the world available for inspection, but never save it or run it again.
+    #[doc(hidden)]
+    #[cold]
+    pub fn fail_tick(&mut self, committed: FixedTime) {
+        if self.failed() {
+            return;
+        }
+        self.time = committed;
+        self.world.insert_resource(committed);
+        self.world.insert_resource(FailedTick);
+        self.incoming.clear();
+        self.state = SimulationState::Failed {
+            attempted_tick: committed.tick.saturating_add(1),
+        };
+        self.lifecycle.transition(crate::ScenePhase::Failed);
     }
     pub fn time(&self) -> FixedTime {
         self.time
     }
     pub fn alpha(&self) -> f64 {
-        if self.paused {
+        if self.paused() {
             1.
         } else {
             self.lag.as_secs_f64() / self.time.delta.as_secs_f64()
@@ -224,12 +304,18 @@ impl<H: GameHost> GameApp<H> {
         &mut self,
         before: impl FnOnce(&mut World, FixedTime) -> Result<(), GameError>,
     ) -> Result<(), GameError> {
-        self.schedule.validate()?;
-        let next = self.time.next_tick()?;
-        before(&mut self.world, next)?;
-        self.ecs_tick().before_physics(next)?;
-        self.host.physics(&mut self.world, self.time)?;
-        self.ecs_tick().after_physics()
+        let next = self.validate_tick()?;
+        let committed = self.time;
+        let result = (|| {
+            before(&mut self.world, next)?;
+            self.ecs_tick().before_physics(next)?;
+            self.host.physics(&mut self.world, next)?;
+            self.ecs_tick().after_physics()
+        })();
+        if result.is_err() {
+            self.fail_tick(committed);
+        }
+        result
     }
 
     pub(crate) fn ecs_tick(&mut self) -> EcsTick<'_> {
@@ -251,7 +337,8 @@ impl<H: GameHost> GameApp<H> {
         elapsed: Duration,
         mut before: impl FnMut(&mut World, FixedTime) -> Result<(), GameError>,
     ) -> Result<Advance, GameError> {
-        if self.paused {
+        self.ensure_committed()?;
+        if self.paused() {
             return Ok(Advance {
                 steps: 0,
                 dropped: Duration::ZERO,
@@ -261,9 +348,14 @@ impl<H: GameHost> GameApp<H> {
         self.schedule.validate()?;
         let plan =
             crate::session::FramePlan::new(self.time.delta, self.lag, elapsed, self.max_steps)?;
-        self.lag = plan.remainder;
         let (steps, dropped) = (plan.steps, plan.dropped);
-        for _ in 0..steps {
+        // Rejecting the first tick must leave the interpolation fraction
+        // intact. A corrected host can then retry the same elapsed time.
+        if steps > 0 {
+            self.step_with(&mut before)?;
+        }
+        self.lag = plan.remainder;
+        for _ in 1..steps {
             self.step_with(&mut before)?;
         }
         Ok(Advance {

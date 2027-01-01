@@ -32,7 +32,7 @@ pub(crate) fn clip_range(canvas: &Canvas<WGPURenderer>, layout: &LayoutNode) -> 
 }
 use xrack_runtime::{
     Node, StyledText, TextHorizontalAlignment, TextOverflow, TextStyle, TextVerticalAlignment,
-    TextWrap, Value,
+    TextWrap,
 };
 
 #[derive(Clone, PartialEq)]
@@ -486,20 +486,25 @@ impl Cache {
             || width <= 0.0
             || width.is_nan()
             || node.properties.get("horizontal-alignment")
-                == Some(&Value::TextHorizontalAlignment(
-                    TextHorizontalAlignment::Justify,
+                == Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(
+                    &TextHorizontalAlignment::Justify,
                 ))
             || node.int("max-lines").is_some_and(|count| count > 0)
-            || node.properties.get("overflow") == Some(&Value::TextOverflow(TextOverflow::Elide))
-            || node
-                .properties
-                .get("wrap")
-                .is_some_and(|wrap| *wrap != Value::TextWrap(TextWrap::WordWrap))
+            || node.properties.get("overflow")
+                == Some(xrack_runtime::PropertyRef::TextOverflow(
+                    &TextOverflow::Elide,
+                ))
+            || node.properties.get("wrap").is_some_and(|wrap| {
+                wrap != xrack_runtime::PropertyRef::TextWrap(&TextWrap::WordWrap)
+            })
             || node
                 .properties
                 .get("vertical-alignment")
                 .is_some_and(|alignment| {
-                    *alignment != Value::TextVerticalAlignment(TextVerticalAlignment::Top)
+                    alignment
+                        != xrack_runtime::PropertyRef::TextVerticalAlignment(
+                            &TextVerticalAlignment::Top,
+                        )
                 })
         {
             return None;
@@ -544,14 +549,18 @@ impl Cache {
         }
         let document = self.document.as_mut()?;
         let alignment = match node.properties.get("horizontal-alignment") {
-            Some(Value::TextHorizontalAlignment(TextHorizontalAlignment::Left)) => Alignment::Left,
-            Some(Value::TextHorizontalAlignment(TextHorizontalAlignment::Right)) => {
-                Alignment::Right
-            }
-            Some(Value::TextHorizontalAlignment(TextHorizontalAlignment::Center)) => {
-                Alignment::Center
-            }
-            Some(Value::TextHorizontalAlignment(TextHorizontalAlignment::End)) => Alignment::End,
+            Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(
+                TextHorizontalAlignment::Left,
+            )) => Alignment::Left,
+            Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(
+                TextHorizontalAlignment::Right,
+            )) => Alignment::Right,
+            Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(
+                TextHorizontalAlignment::Center,
+            )) => Alignment::Center,
+            Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(
+                TextHorizontalAlignment::End,
+            )) => Alignment::End,
             _ => Alignment::Start,
         };
         let wrapped = (width.to_bits(), alignment);

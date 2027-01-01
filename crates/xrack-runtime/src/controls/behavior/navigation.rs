@@ -261,15 +261,17 @@ impl Node {
         let start = blocks.last().map_or(0, |block| block.end);
         let scope = blocks.len() as u64 + 1;
         Rc::make_mut(blocks).push(RadioOptionBlock { end, stamp });
-        for (row, option) in self.children[start..end].iter_mut().enumerate() {
+        for (row, option) in self.children_mut()[start..end].iter_mut().enumerate() {
             if option.kind == ItemKind::RadioButton {
                 // Keep both anonymous fixed options and repeat rows identifiable after a reflow.
-                option.row_key.get_or_insert(crate::RowKey {
-                    model: 0,
-                    row: row as u64,
-                    scope: 0,
-                });
-                option.row_scope = scope;
+                if option.row_key.is_none() {
+                    option.set_row_key(Some(crate::RowKey {
+                        model: 0,
+                        row: row as u64,
+                        scope: 0,
+                    }));
+                }
+                option.set_row_scope(scope);
             }
         }
     }
@@ -593,7 +595,7 @@ impl Node {
             },
             |model| render(&model),
         )?;
-        self.children.extend(options);
+        self.extend_children(options);
         if radio {
             self.push_radio_option_block(stamp);
         }
@@ -705,7 +707,7 @@ impl Node {
             preview.page = if pages.is_empty() { None } else { painted };
         }
         self.set_model_stamp(stamp);
-        self.children.extend(pages);
+        self.extend_children(pages);
         Ok(())
     }
 
@@ -768,7 +770,7 @@ impl Node {
             return None;
         }
         let index = group_index(self)?;
-        Some(mount(index, &mut self.children[index]))
+        Some(mount(index, &mut self.children_mut()[index]))
     }
 
     /// Populate the adjacent page outside the live scene while a swipe is in progress.
@@ -797,7 +799,7 @@ impl Node {
             if let Some(index) = self.stack_page_index()
                 && eligible(&self.children[index])
             {
-                mount(index, &mut self.children[index])?;
+                mount(index, &mut self.children_mut()[index])?;
             }
             if let Some((handle, index, mut page)) = preview {
                 if let (Some(stack), Some(property)) =

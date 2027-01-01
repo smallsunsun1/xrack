@@ -46,6 +46,7 @@ mod link;
 mod maps;
 mod orders;
 mod player_thread;
+mod project_tape;
 mod quartermaster;
 mod realm;
 mod room;
@@ -2424,7 +2425,9 @@ fn start_project_match(
     game.set_houses(Default::default());
     let runner = authored::Runner::new(&mut game, assets)?;
     let tape = record
-        .map(|path| link::Tape::create(path, game.wilds.seed, game.scenario.as_deref(), snapshot))
+        .map(|path| {
+            project_tape::Tape::create(path, game.wilds.seed, game.scenario.as_deref(), snapshot)
+        })
         .transpose()?;
     let (ui, scope, _) = bind_player(uhd, game, None, tape, runner);
     Ok((ui, scope))
@@ -2656,7 +2659,7 @@ pub fn begin(launch: Launch<'_>) -> std::io::Result<(Ironwood, SceneScope)> {
     game.scenario = scenario;
     let seed = game.wilds.seed;
     let mut file = record
-        .map(|path| link::Tape::create(path, seed, game.scenario.as_deref(), None))
+        .map(|path| project_tape::Tape::create(path, seed, game.scenario.as_deref(), None))
         .transpose()?;
     let feed = port
         .map(|port| link::serve(port, seed, game.scenario.as_deref()))
@@ -2691,7 +2694,7 @@ pub fn resume(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, S
 }
 
 pub fn replay(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, SceneScope)> {
-    let (mut game, tape) = link::Tape::open(path)?;
+    let (mut game, tape) = project_tape::Tape::open(path)?;
     let runner = authored::Runner::new(&mut game, tape.assets.clone())?;
     let mut rows = PublishedFigures::default();
     let mut ui = Ironwood::new();
@@ -3144,7 +3147,10 @@ fn mount_duel(
     scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
         let mut state = state.borrow_mut();
         let (game, landscape, runner, rows) = &mut *state;
-        match worker.borrow_mut().advance(game, runner.as_mut()) {
+        match worker
+            .borrow_mut()
+            .advance(game, authored::turn_hook(runner))
+        {
             Ok(true) => game.view(|b| {
                 landscape.update(b, ui);
                 if let Some(r) = runner {

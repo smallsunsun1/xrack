@@ -5,11 +5,15 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-use xrack_ir::modules::{ModuleError, normalize_source_path, resolve_document};
-use xrack_parser::ast::{Diagnostic, Span};
+use xrack_ir::{
+    FrontendSession, SourceContext,
+    modules::{ModuleError, normalize_source_path},
+};
+use xrack_parser::ast::{Diagnostic, DiagnosticKind, Span};
 
 #[derive(Default)]
 pub(crate) struct Analysis {
+    frontend: FrontendSession,
     pub(crate) diagnostics: BTreeMap<String, Vec<Value>>,
     pub(crate) symbols: Vec<Value>,
     pub(crate) inputs: BTreeMap<PathBuf, Span>,
@@ -18,189 +22,181 @@ pub(crate) struct Analysis {
 
 #[cfg(test)]
 pub(crate) fn analyze(uri: &str, text: &str, workspace: Option<&Workspace<'_>>) -> Analysis {
-    reanalyze(uri, text, workspace, &effect_diagnostics::Shaders::new())
+    reanalyze(uri, text, workspace, Analysis::default())
 }
 
 pub(crate) fn reanalyze(
     uri: &str,
     text: &str,
     workspace: Option<&Workspace<'_>>,
-    previous: &effect_diagnostics::Shaders,
+    previous: Analysis,
 ) -> Analysis {
+    let Analysis {
+        mut frontend,
+        shaders: previous_shaders,
+        ..
+    } = previous;
     let source = Source::new(text);
-    let document = match xrack_parser::parse(text) {
-        Ok(document) => document,
-        Err(errors) => {
-            return Analysis {
-                diagnostics: BTreeMap::from([(uri.into(), source.diagnostics(errors, "syntax"))]),
-                ..Analysis::default()
-            };
-        }
+    let (path, context) = match workspace {
+        Some(w) => (w.entry.as_path(), SourceContext::Editor(w.buffers())),
+        None => (
+            Path::new(uri),
+            SourceContext::Standalone {
+                import_error: "save the document to resolve relative imports",
+            },
+        ),
     };
-
-    let symbols = document
-        .components
-        .iter()
-        .map(|component| {
-            let declaration = source.offset(component.span);
-            let name = source.name_offset(declaration, component.exported);
-            let range = if source.text[name..].starts_with(&component.name) {
-                source.range(name, name + component.name.len())
-            } else {
-                source.range(declaration, declaration)
-            };
-            // A flat SymbolInformation location only needs to cover the declaration name.
-            json!({
-                "name": component.name,
-                "kind": 5,
-                "location": { "uri": uri, "range": range },
+    let mut first_import = None;
+    let mut symbols = Vec::new();
+    let resolved = frontend.resolve_with(text, path, context, |document| {
+        first_import = document.imports.first().map(|import| import.span);
+        symbols = document
+            .components
+            .iter()
+            .map(|component| {
+                let declaration = source.offset(component.span);
+                let name = source.name_offset(declaration, component.exported);
+                let range = if source.text[name..].starts_with(&component.name) {
+                    source.range(name, name + component.name.len())
+                } else {
+                    source.range(declaration, declaration)
+                };
+                // A flat SymbolInformation location only needs to cover the declaration name.
+                json!({
+                    "name": component.name,
+                    "kind": 5,
+                    "location": { "uri": uri, "range": range },
+                })
             })
-        })
-        .collect();
-
+            .collect();
+    });
+    let xrack_ir::SourceDependencies { inputs, files } = frontend.take_dependencies();
     let mut analysis = Analysis {
+        frontend,
         symbols,
+        inputs,
         ..Analysis::default()
     };
-    let mut files = Vec::new();
-    let first_import = document.imports.first().map(|import| import.span);
-    let document = if let Some(workspace) = workspace {
-        match resolve_document(
-            document,
-            &workspace.entry,
-            None,
-            &workspace.buffers(),
-            &mut analysis.inputs,
-            Some(&mut files),
-        ) {
-            Ok(document) => document,
-            Err(ModuleError::Diagnostics {
-                filename,
-                diagnostics,
-                syntax,
-            }) => {
+    let document = match resolved {
+        Ok(doc) => doc,
+        Err(ModuleError::Diagnostics {
+            filename,
+            diagnostics,
+            syntax,
+        }) => {
+            let phase = if syntax { "syntax" } else { "semantic" };
+            if let Some(workspace) = workspace {
                 let file = normalize_source_path(Path::new(&filename));
                 let import = analysis.inputs.get(&file).copied();
                 for error in diagnostics {
-                    analysis.report(
-                        uri,
-                        &source,
-                        workspace,
-                        &file,
-                        error,
-                        if syntax { "syntax" } else { "semantic" },
-                        import,
-                    );
+                    analysis.report(uri, &source, workspace, &file, error, phase, import);
                 }
-                return analysis;
+            } else {
+                analysis
+                    .diagnostics
+                    .insert(uri.into(), source.diagnostics(diagnostics, phase));
             }
-            Err(ModuleError::Io {
-                path,
-                source: error,
-            }) => {
+            return analysis;
+        }
+        Err(ModuleError::Io {
+            path,
+            source: error,
+        }) => {
+            let diagnostic = Diagnostic::new(first_import.unwrap_or_default(), error.to_string());
+            if let Some(workspace) = workspace {
                 analysis.report(
                     uri,
                     &source,
                     workspace,
                     &path,
-                    Diagnostic {
-                        span: first_import.unwrap_or_default(),
-                        message: error.to_string(),
-                    },
+                    diagnostic,
                     "semantic",
                     first_import,
                 );
-                return analysis;
-            }
-        }
-    } else if first_import.is_none() {
-        document
-    } else {
-        analysis.diagnostics.insert(
-            uri.into(),
-            source.diagnostics(
-                vec![Diagnostic {
-                    span: first_import.unwrap_or_default(),
-                    message: "save the document to resolve relative imports".into(),
-                }],
-                "semantic",
-            ),
-        );
-        return analysis;
-    };
-    let document = xrack_ir::declare_handles(&document);
-    let mut shaders = workspace.map(|workspace| {
-        effect_diagnostics::Scan::new(workspace, &document.records, &files, previous)
-    });
-    let semantic = xrack_ir::semantic::for_each_component(&document, |_, members| {
-        if let Some(shaders) = &mut shaders {
-            shaders.component(&members);
-        }
-    });
-    if let Err(errors) = semantic {
-        for error in errors {
-            if let Some((workspace, file)) =
-                workspace.zip(error.span.source.checked_sub(1).and_then(|i| files.get(i)))
-            {
-                let import = analysis.inputs.get(file).copied();
-                analysis.report(uri, &source, workspace, file, error, "semantic", import);
             } else {
                 analysis
                     .diagnostics
-                    .entry(uri.into())
-                    .or_default()
-                    .push(source.diagnostic(error, "semantic"));
+                    .insert(uri.into(), source.diagnostics(vec![diagnostic], "semantic"));
             }
+            return analysis;
         }
-    } else {
-        if let Some(shaders) = shaders {
-            analysis.inputs.extend(shaders.inputs);
-            analysis.shaders = shaders.shaders;
-            for error in shaders.errors {
+    };
+    match analysis.frontend.analyze(&document) {
+        Err(errors) => {
+            for error in errors {
                 if let Some((workspace, file)) =
                     workspace.zip(error.span.source.checked_sub(1).and_then(|i| files.get(i)))
                 {
                     let import = analysis.inputs.get(file).copied();
-                    analysis.report(
-                        uri,
-                        &source,
-                        workspace,
-                        file,
-                        error,
-                        "shader-uniform",
-                        import,
-                    );
+                    analysis.report(uri, &source, workspace, file, error, "semantic", import);
                 } else {
                     analysis
                         .diagnostics
                         .entry(uri.into())
                         .or_default()
-                        .push(source.diagnostic(error, "shader-uniform"));
+                        .push(source.diagnostic(error, "semantic"));
                 }
             }
         }
-        for warning in xrack_ir::semantic::anchor_size_warnings(&document) {
-            let file = warning
-                .span
-                .source
-                .checked_sub(1)
-                .and_then(|index| files.get(index));
-            if let Some((workspace, file)) = workspace.zip(file)
-                && *file != normalize_source_path(&workspace.entry)
-            {
-                if let Some((target, text)) = workspace.uri(file).zip(workspace.load(file)) {
+        Ok(checked) => {
+            let document = checked.syntax();
+            if let Some(workspace) = workspace {
+                let mut shaders = effect_diagnostics::Scan::new(
+                    workspace,
+                    &document.records,
+                    &files,
+                    &previous_shaders,
+                );
+                for component in checked.components() {
+                    shaders.component(component.members());
+                }
+                analysis.inputs.extend(shaders.inputs);
+                analysis.shaders = shaders.shaders;
+                for error in shaders.errors {
+                    if let Some(file) = error.span.source.checked_sub(1).and_then(|i| files.get(i))
+                    {
+                        let import = analysis.inputs.get(file).copied();
+                        analysis.report(
+                            uri,
+                            &source,
+                            workspace,
+                            file,
+                            error,
+                            "shader-uniform",
+                            import,
+                        );
+                    } else {
+                        analysis
+                            .diagnostics
+                            .entry(uri.into())
+                            .or_default()
+                            .push(source.diagnostic(error, "shader-uniform"));
+                    }
+                }
+            }
+            for warning in xrack_ir::semantic::anchor_size_warnings(document) {
+                let file = warning
+                    .span
+                    .source
+                    .checked_sub(1)
+                    .and_then(|index| files.get(index));
+                if let Some((workspace, file)) = workspace.zip(file)
+                    && *file != normalize_source_path(&workspace.entry)
+                {
+                    if let Some((target, text)) = workspace.uri(file).zip(workspace.load(file)) {
+                        analysis
+                            .diagnostics
+                            .entry(target)
+                            .or_default()
+                            .push(Source::new(&text).anchor_warning(warning));
+                    }
+                } else {
                     analysis
                         .diagnostics
-                        .entry(target)
+                        .entry(uri.into())
                         .or_default()
-                        .push(Source::new(&text).anchor_warning(warning));
+                        .push(source.anchor_warning(warning));
                 }
-            } else {
-                analysis
-                    .diagnostics
-                    .entry(uri.into())
-                    .or_default()
-                    .push(source.anchor_warning(warning));
             }
         }
     }
@@ -241,13 +237,13 @@ impl Analysis {
             let diagnostic = Source::new(&text).diagnostic(error, phase);
             if let Some(span) = import {
                 let mut dependent = source.diagnostic(
-                    Diagnostic {
+                    Diagnostic::new(
                         span,
-                        message: format!(
+                        format!(
                             "{}: {message}",
                             file.file_name().unwrap_or_default().to_string_lossy()
                         ),
-                    },
+                    ),
                     "import",
                 );
                 dependent["relatedInformation"] = json!([{
@@ -351,11 +347,24 @@ impl<'a> Source<'a> {
             "code": phase,
             "message": error.message,
         });
-        if phase == "semantic"
-            && let Some(name) = missing_component(&error.message)
-            && self.text.get(start..start + width) == Some(name)
-        {
-            diagnostic["data"] = json!({"missingComponent": name});
+        if phase == "semantic" || phase == "redundant-anchor-size" {
+            match &error.kind {
+                DiagnosticKind::UnknownComponent { name }
+                    if self.text.get(start..start + width) == Some(name.as_ref()) =>
+                {
+                    diagnostic["data"] = json!({"missingComponent":name});
+                }
+                DiagnosticKind::UnknownProperty { name } => {
+                    diagnostic["data"] = json!({"unknownProperty":name})
+                }
+                DiagnosticKind::TypeMismatch { expected, actual } => {
+                    diagnostic["data"] = json!({"expected":expected,"actual":actual})
+                }
+                DiagnosticKind::RedundantAnchorSize { dimension } => {
+                    diagnostic["data"] = json!({"dimension":dimension})
+                }
+                _ => {}
+            }
         }
         diagnostic
     }
@@ -375,22 +384,6 @@ impl<'a> Source<'a> {
     }
 }
 
-fn missing_component(message: &str) -> Option<&str> {
-    message
-        .strip_prefix("unknown element or component `")
-        .and_then(|name| name.strip_suffix('`'))
-        .or_else(|| {
-            message
-                .strip_prefix("unknown base element or component `")
-                .and_then(|name| name.strip_suffix('`'))
-        })
-        .or_else(|| {
-            message
-                .strip_prefix("component or element `")
-                .and_then(|name| name.strip_suffix("` is not in scope"))
-        })
-}
-
 fn skip_trivia(mut text: &str) -> &str {
     loop {
         text = text.trim_start_matches([' ', '\t', '\r', '\n', '\u{feff}']);
@@ -401,5 +394,99 @@ fn skip_trivia(mut text: &str) -> &str {
         } else {
             return text;
         }
+    }
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+
+    #[test]
+    fn reuse_validates_imports_and_recovers_after_bad_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("main.xr");
+        let library = dir.path().join("card.xr");
+        std::fs::write(
+            &library,
+            "export component Card inherits Rectangle { width: 4px; }",
+        )
+        .unwrap();
+        let uri = crate::completion::Workspace::new("file:///app.xr", std::iter::empty())
+            .unwrap()
+            .uri(&entry)
+            .unwrap();
+        let file = Workspace::new(&uri, std::iter::empty())
+            .unwrap()
+            .uri(&library)
+            .unwrap();
+        let source = r#"import { Card } from "card.xr";
+            component Sibling inherits Rectangle { height: 9px; }
+            export component App inherits Window { Card {} Sibling {} }"#;
+        let analyze_overlay = |text: &str, prev: Analysis| {
+            let workspace = Workspace::new(&uri, [(file.as_str(), text)].into_iter()).unwrap();
+            reanalyze(&uri, source, Some(&workspace), prev)
+        };
+        let first = analyze_overlay(
+            "export component Card inherits Rectangle { width: 1px; }",
+            Default::default(),
+        );
+        assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
+        let changed = analyze_overlay(
+            "export component Card inherits Rectangle { width: 2px; }",
+            first,
+        );
+        assert!(changed.diagnostics.is_empty(), "{:?}", changed.diagnostics);
+        assert!(
+            changed.frontend.reused_components().contains("Sibling"),
+            "{:?}",
+            changed.frontend.reused_components()
+        );
+        assert!(!changed.frontend.reused_components().contains("App"));
+        let invalid = analyze_overlay(
+            "export component Card inherits Rectangle { width: false; }",
+            changed,
+        );
+        let diagnostic = &invalid.diagnostics[&file][0];
+        assert_eq!(diagnostic["data"]["actual"], "bool");
+        let repaired = analyze_overlay(
+            "export component Card inherits Rectangle { width: 3px; }",
+            invalid,
+        );
+        assert!(repaired.diagnostics.is_empty());
+        assert!(repaired.frontend.reused_components().contains("Sibling"));
+        let clean = analyze_overlay(
+            "export component Card inherits Rectangle { width: 3px; }",
+            Default::default(),
+        );
+        assert_eq!(repaired.diagnostics, clean.diagnostics);
+        assert_eq!(repaired.inputs, clean.inputs);
+        assert_eq!(repaired.symbols, clean.symbols);
+    }
+
+    #[test]
+    fn quick_fix_uses_the_symbol_even_if_diagnostic_wording_changes() {
+        let source = Source::new("Card {}");
+        let error = Diagnostic::unknown_component(
+            Span {
+                line: 1,
+                column: 1,
+                source: 0,
+            },
+            "Card",
+            "Resolve this declaration".to_owned(),
+        );
+        assert_eq!(
+            source.diagnostic(error, "semantic")["data"]["missingComponent"],
+            "Card"
+        );
+        let plain = Diagnostic::new(
+            Span {
+                line: 1,
+                column: 1,
+                source: 0,
+            },
+            "unknown element or component `Card`".to_owned(),
+        );
+        assert!(source.diagnostic(plain, "semantic").get("data").is_none());
     }
 }

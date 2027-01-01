@@ -34,7 +34,7 @@ pub unsafe extern "C" fn xrack_component_set_ios_application_state(
     state: i32,
     notify: u8,
 ) {
-    use xrack_runtime::{ApplicationState, Component};
+    use xrack_runtime::{ApplicationState, ComponentExt};
 
     ffi((), || {
         let mut instance = unsafe { handle(component)? }.clone();

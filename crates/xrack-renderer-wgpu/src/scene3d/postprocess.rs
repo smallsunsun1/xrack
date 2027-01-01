@@ -7,7 +7,7 @@ use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use crate::{GpuPaintContext, transient_textures::create_render_texture};
 use xrack_runtime::{
-    Color, Node, SceneToneMap, Value,
+    Color, Node, SceneToneMap,
     scene3d::{SceneCamera, linear_color},
 };
 
@@ -111,7 +111,7 @@ impl<'a> PostSettings<'a> {
         let flare = FlareSettings::from_node(node);
         let metering = super::exposure::Settings::from_node(node);
         let curve = match node.properties.get("scene-tone-map") {
-            Some(Value::SceneToneMap(curve)) => Some(*curve),
+            Some(xrack_runtime::PropertyRef::SceneToneMap(curve)) => Some(*curve),
             _ => None,
         };
         let adjustments = ["scene-brightness", "scene-contrast", "scene-saturation"]
@@ -1788,9 +1788,9 @@ impl ToneMap {
         for filter in filters.drain(..) {
             filter.encode(ctx.encoder);
         }
-        let _stage = window_target
-            .filter(|(t, _)| t == ctx.target)
-            .map(|_| crate::viewport_gpu_timing::deferred::phase("display transform"));
+        let _stage = window_target.filter(|(t, _)| t == ctx.target).map(|_| {
+            crate::viewport_gpu_timing::deferred::group(crate::rdg::PassKind::DisplayTransform, &[])
+        });
         Self::encode(
             &self.pipeline,
             ctx.encoder,

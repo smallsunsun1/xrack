@@ -74,41 +74,31 @@ impl FontPopupState {
         else {
             return Ok(());
         };
-        dialog
-            .properties
-            .entry(Prop::TITLE)
-            .or_insert_with(|| "Select font".to_owned().into());
+        dialog.write_default_input(Prop::TITLE, || "Select font".to_owned());
         let mut body = Node::new("VerticalLayout", None);
-        body.properties.insert(Prop::SPACING, Length(8.0).into());
+        body.write_input(Prop::SPACING, Length(8.0));
 
         let mut family = Node::new("ComboBox", None);
-        family
-            .properties
-            .insert(Prop::CURRENT_VALUE, font.family.clone().into());
+        family.write_input(Prop::CURRENT_VALUE, font.family.clone());
         set_font_family_choices(&mut family, &[]);
 
         let mut size = Node::new("DoubleSpinBox", None);
-        size.properties.insert(Prop::VALUE, font.size.0.into());
-        size.properties.insert(Prop::MINIMUM, 1.0_f64.into());
-        size.properties.insert(Prop::MAXIMUM, 512.0_f64.into());
-        size.properties.insert("decimals", 1_i64.into());
-        size.properties.insert(Prop::EDITABLE, true.into());
+        size.write_input(Prop::VALUE, font.size.0);
+        size.write_input(Prop::MINIMUM, 1.0_f64);
+        size.write_input(Prop::MAXIMUM, 512.0_f64);
+        size.write_input("decimals", 1_i64);
+        size.write_input(Prop::EDITABLE, true);
 
         let mut weight = Node::new("SpinBox", None);
-        weight.properties.insert(Prop::VALUE, font.weight.into());
-        weight.properties.insert(Prop::MINIMUM, 1_i64.into());
-        weight.properties.insert(Prop::MAXIMUM, 1000_i64.into());
-        weight.properties.insert(Prop::STEP_SIZE, 100_i64.into());
-        weight.properties.insert(Prop::EDITABLE, true.into());
+        weight.write_input(Prop::VALUE, font.weight);
+        weight.write_input(Prop::MINIMUM, 1_i64);
+        weight.write_input(Prop::MAXIMUM, 1000_i64);
+        weight.write_input(Prop::STEP_SIZE, 100_i64);
+        weight.write_input(Prop::EDITABLE, true);
 
         let mut style = Node::new("ComboBox", None);
-        style.properties.insert(
-            Prop::MODEL,
-            vec!["Regular".to_owned(), "Italic".to_owned()].into(),
-        );
-        style
-            .properties
-            .insert(Prop::CURRENT_INDEX, i64::from(font.italic).into());
+        style.write_input(Prop::MODEL, vec!["Regular".to_owned(), "Italic".to_owned()]);
+        style.write_input(Prop::CURRENT_INDEX, i64::from(font.italic));
 
         for (field, label, mut control) in [
             ("family", "Family", family),
@@ -117,51 +107,30 @@ impl FontPopupState {
             ("style", "Style", style),
         ] {
             self.0.stamp(&mut control);
-            control.properties.insert(FIELD, field.to_owned().into());
-            control
-                .properties
-                .insert("accessible-name", label.to_owned().into());
-            control
-                .properties
-                .insert(Prop::HORIZONTAL_STRETCH, 1.0_f64.into());
+            control.write_input(FIELD, field.to_owned());
+            control.write_input("accessible-name", label.to_owned());
+            control.write_input(Prop::HORIZONTAL_STRETCH, 1.0_f64);
             let mut caption = Node::new("Text", None);
-            caption
-                .properties
-                .insert(Prop::TEXT, label.to_owned().into());
-            caption.properties.insert(Prop::WIDTH, Length(80.0).into());
-            caption.properties.insert(
-                Prop::VERTICAL_ALIGNMENT,
-                TextVerticalAlignment::Center.into(),
-            );
+            caption.write_input(Prop::TEXT, label.to_owned());
+            caption.write_input(Prop::WIDTH, Length(80.0));
+            caption.write_input(Prop::VERTICAL_ALIGNMENT, TextVerticalAlignment::Center);
             let mut row = Node::new("HorizontalLayout", None);
-            row.properties.insert(Prop::SPACING, Length(8.0).into());
-            row.children.extend([caption, control]);
-            body.children.push(row);
+            row.write_input(Prop::SPACING, Length(8.0));
+            row.extend_children([caption, control]);
+            body.push_child(row);
         }
 
         let mut preview = Node::new("Text", None);
         let sample = dialog.text("preview-text").unwrap_or("Aa Bb Cc 0123");
-        preview
-            .properties
-            .insert(Prop::TEXT, sample.to_owned().into());
-        preview.properties.insert("font", font.into());
-        preview.properties.insert(Prop::HEIGHT, Length(82.0).into());
-        preview
-            .properties
-            .insert(Prop::OVERFLOW, TextOverflow::Elide.into());
-        preview
-            .properties
-            .insert(Prop::WRAP, TextWrap::NoWrap.into());
-        preview.properties.insert("max-lines", 1_i64.into());
-        preview.properties.insert(
-            Prop::HORIZONTAL_ALIGNMENT,
-            TextHorizontalAlignment::Center.into(),
-        );
-        preview.properties.insert(
-            Prop::VERTICAL_ALIGNMENT,
-            TextVerticalAlignment::Center.into(),
-        );
-        body.children.push(preview);
+        preview.write_input(Prop::TEXT, sample.to_owned());
+        preview.write_input("font", font);
+        preview.write_input(Prop::HEIGHT, Length(82.0));
+        preview.write_input(Prop::OVERFLOW, TextOverflow::Elide);
+        preview.write_input(Prop::WRAP, TextWrap::NoWrap);
+        preview.write_input("max-lines", 1_i64);
+        preview.write_input(Prop::HORIZONTAL_ALIGNMENT, TextHorizontalAlignment::Center);
+        preview.write_input(Prop::VERTICAL_ALIGNMENT, TextVerticalAlignment::Center);
+        body.push_child(preview);
         append_picker_dialog(dialog, body, true);
         Ok(())
     }
@@ -235,5 +204,5 @@ pub fn set_font_family_choices(node: &mut Node, available: &[String]) {
     } else {
         families.insert(0, selected.to_owned());
     }
-    node.properties.insert(Prop::MODEL, families.into());
+    node.write_input(Prop::MODEL, families);
 }

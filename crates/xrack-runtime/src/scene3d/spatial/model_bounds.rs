@@ -3,7 +3,7 @@
 use std::{cell::OnceCell, collections::BTreeMap};
 
 use crate::{
-    Bounds3D, GeometryHandle, GeometryTarget, ItemKind, Node, SceneFeature, Value,
+    Bounds3D, GeometryHandle, GeometryTarget, ItemKind, Node, SceneFeature,
     scene::geometry::ModelBoundsTarget,
 };
 
@@ -51,7 +51,9 @@ pub(super) fn collect(
             {
                 continue;
             }
-            if let Some(Value::SceneObjects(scene)) = node.properties.get("scene-model") {
+            if let Some(crate::PropertyRef::SceneObjects(scene)) =
+                node.properties.get("scene-model")
+            {
                 results.extend(scene.model_bounds_targets().iter().copied());
             }
             if node.kind == ItemKind::Model3D {
@@ -95,11 +97,11 @@ pub(super) fn collect(
 
 fn model_geometry(node: &Node, imported: &impl Fn(&str) -> Option<MeshAsset>) -> Option<MeshAsset> {
     let geometry = match node.properties.get("geometry") {
-        Some(Value::SpatialGeometry(Some(geometry))) => Some(geometry.input()),
+        Some(crate::PropertyRef::SpatialGeometry(Some(geometry))) => Some(geometry.input()),
         _ => None,
     };
     let asset = match node.properties.get("mesh-asset") {
-        Some(Value::MeshAsset3D(asset)) => Some(asset),
+        Some(crate::PropertyRef::MeshAsset3D(asset)) => Some(asset),
         _ => None,
     };
     resolve_scene_mesh(
@@ -123,7 +125,7 @@ impl Node {
                 return;
             }
             if node.kind == ItemKind::SceneView3D
-                && let Some(Value::SceneObjects(model)) = node.properties.get("model")
+                && let Some(crate::PropertyRef::SceneObjects(model)) = node.properties.get("model")
             {
                 for &(target, bounds) in model.model_bounds_targets() {
                     if let Some(handle) = target.resolve() {

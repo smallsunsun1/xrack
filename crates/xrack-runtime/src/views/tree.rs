@@ -1,7 +1,8 @@
 use crate::PropertyId as Prop;
+pub use crate::data::TreeCommandMethod;
 use crate::{
     ChangeSignal, ControlAction, ListMetrics, Node, Property, RowKey, RowSelection,
-    TableSelectionAction, Value, VecModel, list::MAX_ROWS,
+    TableSelectionAction, VecModel, list::MAX_ROWS,
 };
 use std::{
     cell::RefCell,
@@ -38,34 +39,7 @@ pub enum TreeCommand {
     ExpandTo(i64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum TreeCommandMethod {
-    Expand,
-    Collapse,
-    ToggleExpanded,
-    ExpandRecursively,
-    CollapseRecursively,
-    ExpandTo,
-}
-
 impl TreeCommandMethod {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "expand" => Self::Expand,
-            "collapse" => Self::Collapse,
-            "toggle-expanded" => Self::ToggleExpanded,
-            "expand-recursively" => Self::ExpandRecursively,
-            "collapse-recursively" => Self::CollapseRecursively,
-            "expand-to" => Self::ExpandTo,
-            _ => return None,
-        })
-    }
-
-    pub fn requires_depth(self) -> bool {
-        self == Self::ExpandRecursively
-    }
-
     pub fn action(self, key: i64, depth: Option<i64>) -> Option<TreeCommand> {
         Some(match self {
             Self::Expand => TreeCommand::Expand(key),
@@ -1330,9 +1304,7 @@ impl TreeState {
             row_count: tree.rows().len(),
             first_row: 0,
         });
-        node.properties
-            .entry("current-key")
-            .or_insert(Value::Int(-1));
+        node.write_default_input("current-key", || -1_i64);
         node.tree_view_mut().selection = node
             .boolean(Prop::MULTI_SELECT, false)
             .then(|| self.selection());

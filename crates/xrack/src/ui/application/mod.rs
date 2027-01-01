@@ -71,12 +71,7 @@ impl Mount {
     }
     pub fn write(&self, property: &str, value: Value) -> bool {
         let writer = self.listeners.borrow().writers.get(property).cloned();
-        if let Some(write) = writer {
-            write(value);
-            true
-        } else {
-            false
-        }
+        writer.is_some_and(|write| write(value))
     }
     pub fn has(&self, event: &str) -> bool {
         self.listeners.borrow().handlers.contains_key(event)
@@ -180,7 +175,8 @@ impl Mount {
         use xrack_runtime::{
             ListMetrics, ListModel, ListRowLocator, ListRowRenderer, standard_list_rows,
         };
-        if let Some(Value::StringModel(rows)) = node.remove_property("model") {
+        if let Some(xrack_runtime::PropertyValue::StringModel(rows)) = node.remove_input("model") {
+            let rows = Rc::unwrap_or_clone(rows);
             node.list_view_mut().metrics = Some(ListMetrics {
                 row_count: rows.row_count(),
                 first_row: 0,
@@ -524,12 +520,15 @@ impl App {
         for name in ["environment", "skybox-source"] {
             if let Some(key) = node.text(name) {
                 let probe = environment(key);
-                node.set_property(name, Value::SceneEnvironment(probe));
+                node.write_input(name, xrack_runtime::PropertyValue::SceneEnvironment(probe));
             }
         }
         if let Some(key) = node.text("skybox-texture") {
             let sky = texture(key).and_then(TextureAsset3D::into_cubemap);
-            node.set_property("skybox-texture", Value::SceneCubemap(sky));
+            node.write_input(
+                "skybox-texture",
+                xrack_runtime::PropertyValue::SceneCubemap(sky),
+            );
         }
         node.apply_scene_environment_settings(environment, texture);
         node.prepare_spatial_view(

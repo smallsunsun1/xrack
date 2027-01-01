@@ -376,19 +376,27 @@ fn viewport_effects_reuse_geometry_but_publish_new_values() -> Result<(), Box<dy
             assert_eq!(sample.layout_direct_reuses, usize::from(reuse));
             assert_eq!(
                 view.properties.get("render-scale"),
-                Some(&Value::Float(0.5))
+                Some(xrack_runtime::PropertyRef::Float(0.5))
             );
             assert_eq!(
                 view.properties.get("texture-width"),
-                Some(&Value::Int(if phase >= 2 { 512 } else { 256 }))
+                Some(xrack_runtime::PropertyRef::Int(if phase >= 2 {
+                    512
+                } else {
+                    256
+                }))
             );
             assert_eq!(
                 view.properties.get("texture-height"),
-                Some(&Value::Int(if phase >= 3 { 512 } else { 256 }))
+                Some(xrack_runtime::PropertyRef::Int(if phase >= 3 {
+                    512
+                } else {
+                    256
+                }))
             );
             assert_eq!(
                 view.properties.get("fixed-texture-size"),
-                Some(&Value::Bool(phase >= 6))
+                Some(xrack_runtime::PropertyRef::Bool(phase >= 6))
             );
             assert_eq!(
                 ui.bounds("view").width,

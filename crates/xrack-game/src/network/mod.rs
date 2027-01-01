@@ -20,6 +20,7 @@ impl<I: Send + Sync + 'static> Resource for Inputs<I> {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SubmitError {
+    Failed,
     UnknownPeer,
     WrongStream,
     TooLate,
@@ -35,7 +36,6 @@ pub struct AuthoritativeServer<I, H = ()> {
     horizon: u16,
     peers: BTreeSet<NetId>,
     queue: BTreeMap<u64, BTreeMap<NetId, I>>,
-    failed: bool,
 }
 impl<I: Send + Sync + 'static, H: GameHost> AuthoritativeServer<I, H> {
     pub fn new(app: GameApp<H>, stream: u64, horizon: u16) -> Self {
@@ -45,7 +45,6 @@ impl<I: Send + Sync + 'static, H: GameHost> AuthoritativeServer<I, H> {
             horizon: horizon.max(1),
             peers: BTreeSet::new(),
             queue: BTreeMap::new(),
-            failed: false,
         }
     }
     pub fn join(&mut self, id: NetId) -> bool {
@@ -67,6 +66,9 @@ impl<I: Send + Sync + 'static, H: GameHost> AuthoritativeServer<I, H> {
         tick: u64,
         input: I,
     ) -> Result<(), SubmitError> {
+        if self.app.failed() {
+            return Err(SubmitError::Failed);
+        }
         if !self.peers.contains(&peer) {
             return Err(SubmitError::UnknownPeer);
         }
@@ -90,29 +92,17 @@ impl<I: Send + Sync + 'static, H: GameHost> AuthoritativeServer<I, H> {
     /// Failed host steps may have partially mutated the simulation. Never
     /// publish that state or retry it as if it were a fresh tick.
     pub fn step(&mut self) -> Result<(), GameError> {
-        if self.failed {
-            return Err(GameError::Host("restart the failed stream".into()));
-        }
-        self.app.schedule.validate()?;
-        let tick = self
-            .tick()
-            .checked_add(1)
-            .ok_or_else(|| GameError::Host("clock exhausted".into()))?;
-        let values = self.queue.remove(&tick).unwrap_or_default();
-        self.app.world.insert_resource(Inputs { tick, values });
-        if let Err(e) = self.app.step() {
-            self.failed = true;
-            return Err(e);
-        }
-        Ok(())
+        self.app.step_with(|world, time| {
+            let tick = time.tick;
+            let values = self.queue.remove(&tick).unwrap_or_default();
+            world.insert_resource(Inputs { tick, values });
+            Ok(())
+        })
     }
     pub fn snapshot<T>(
         &self,
         mut project: impl FnMut(&World, Entity) -> Option<T>,
     ) -> io::Result<StateFrame<T>> {
-        if self.failed {
-            return Err(io::Error::other("failed simulation"));
-        }
         let world = &self.app.world;
         StateFrame::capture(world, self.stream, self.tick(), |id| project(world, id))
     }

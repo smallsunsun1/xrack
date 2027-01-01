@@ -6,7 +6,7 @@ use crate::Renderer;
 use std::collections::{HashMap, VecDeque};
 use xrack_layout::{ImageAtlas, ImageRegion, LayoutNode, Rect};
 use xrack_painter::Quad;
-use xrack_runtime::{ImagePixels, Node, TileEdits, TileGrid, Value, tile_map_cell_size};
+use xrack_runtime::{ImagePixels, Node, TileEdits, TileGrid, tile_map_cell_size};
 
 const SIDE: usize = 16;
 const MAX_CHUNKS: usize = 65536 / (SIDE * SIDE);
@@ -50,8 +50,8 @@ enum Source {
 impl Source {
     fn for_node(node: &Node, name: &str) -> Self {
         match node.properties.get(name) {
-            Some(Value::IntModel(m)) => Self::Model(m.edit_stamp().0),
-            Some(Value::IntList(_)) => Self::Literal(node.snapshot_identity()),
+            Some(xrack_runtime::PropertyRef::IntModel(m)) => Self::Model(m.edit_stamp().0),
+            Some(xrack_runtime::PropertyRef::IntList(_)) => Self::Literal(node.snapshot_identity()),
             _ => Self::Absent,
         }
     }
@@ -81,7 +81,7 @@ impl Layer {
             frame,
             input,
             observers: STREAMS.map(|name| match node.properties.get(name) {
-                Some(Value::IntModel(m)) => Some(TileEdits::watch(m)),
+                Some(xrack_runtime::PropertyRef::IntModel(m)) => Some(TileEdits::watch(m)),
                 _ => None,
             }),
             chunks: HashMap::new(),
@@ -96,12 +96,12 @@ impl Layer {
         let mut changes = Vec::new();
         for (name, observer) in STREAMS.into_iter().zip(&mut self.observers) {
             match (node.properties.get(name), observer) {
-                (Some(Value::IntModel(m)), Some(watch)) => {
+                (Some(xrack_runtime::PropertyRef::IntModel(m)), Some(watch)) => {
                     if !watch.drain(m, &mut changes) {
                         return None;
                     }
                 }
-                (Some(Value::IntModel(_)), _) | (_, Some(_)) => return None,
+                (Some(xrack_runtime::PropertyRef::IntModel(_)), _) | (_, Some(_)) => return None,
                 _ => {}
             }
         }

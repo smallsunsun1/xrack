@@ -1,6 +1,6 @@
 //! Shared reactive snapshots of solver collider outlines.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::collections::VecDeque;
 
 use rapier3d::{
     pipeline::{
@@ -10,33 +10,9 @@ use rapier3d::{
 };
 
 use super::PhysicsWorld3D;
-use crate::{Node, Value};
+use crate::Node;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PhysicsDebugVertex {
-    pub position: [f32; 3],
-    pub color: [u8; 4],
-}
-
-#[derive(Clone, Debug)]
-pub struct PhysicsDebugLines(Arc<[PhysicsDebugVertex]>);
-
-impl PhysicsDebugLines {
-    pub(crate) fn from_vertices(vertices: Vec<PhysicsDebugVertex>) -> Self {
-        Self(vertices.into())
-    }
-
-    pub fn vertices(&self) -> &Arc<[PhysicsDebugVertex]> {
-        &self.0
-    }
-}
-
-impl PartialEq for PhysicsDebugLines {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
+use crate::{PhysicsDebugLines, PhysicsDebugVertex};
 struct Snapshot {
     body: i64,
     epoch: u64,
@@ -129,7 +105,7 @@ impl PhysicsWorld3D {
             collector.anchors(first, second);
         }
         let lines = match previous {
-            Some(item) if *item.lines.0 == collector.vertices => item.lines,
+            Some(item) if item.lines.vertices().as_ref() == collector.vertices => item.lines,
             _ => PhysicsDebugLines::from_vertices(collector.vertices),
         };
         cache.snapshots.push_front(Snapshot {
@@ -150,17 +126,19 @@ impl Node {
         let lines = if self.boolean("physics-debug", false) {
             let body = self.int("physics-debug-body").unwrap_or(0);
             match self.properties.get("physics-world") {
-                Some(Value::PhysicsWorld3D(world)) => world.debug_lines(body),
+                Some(crate::PropertyRef::PhysicsWorld3D(world)) => world.debug_lines(body),
                 _ => None,
             }
         } else {
             None
         };
-        if let Some(lines) = lines.filter(|lines| !lines.0.is_empty()) {
-            self.properties
-                .insert("__xr-physics-debug-lines", Value::PhysicsDebugLines(lines));
+        if let Some(lines) = lines.filter(|lines| !lines.vertices().is_empty()) {
+            self.write_input(
+                "__xr-physics-debug-lines",
+                crate::PropertyValue::from(lines),
+            );
         } else if self.properties.contains_key("__xr-physics-debug-lines") {
-            self.properties.remove("__xr-physics-debug-lines");
+            self.remove_input("__xr-physics-debug-lines");
         }
     }
 }

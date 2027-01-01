@@ -173,8 +173,8 @@ fn window_commands_and_timeline_match_interpreted_source()
         )),
     )?;
     let context = xrack_runtime::LocaleContext::default();
-    xrack_runtime::Component::set_locale_context(left.component(), context.clone());
-    xrack_runtime::Component::set_locale_context(&live, context.clone());
+    xrack_runtime::ComponentExt::set_locale_context(left.component(), context.clone());
+    xrack_runtime::ComponentExt::set_locale_context(&live, context.clone());
     for (language, label) in [("en-US", "Footstep"), ("zh-CN", "脚步")] {
         context.set_locale(language)?;
         left.resize(size);

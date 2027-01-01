@@ -12,7 +12,7 @@ use xrack_painter::{
     renderer::WGPURenderer,
 };
 use xrack_runtime::{
-    CanvasTextProvider, CanvasTextScope, Font, Length, Node, Value, canvas_text_single_line,
+    CanvasTextProvider, CanvasTextScope, Font, Length, Node, canvas_text_single_line,
 };
 
 pub(super) const OBLIQUE_DEGREES: f32 = -12.0;
@@ -551,7 +551,7 @@ impl TextSystem {
             self.font_request(attributes, TextStyle::default())
         };
         let size = match node.properties.get("font-size") {
-            Some(Value::Length(Length(size))) => *size,
+            Some(xrack_runtime::PropertyRef::Length(Length(size))) => size,
             _ => f64::from(
                 node.font_size()
                     .or(self.default_size)
@@ -567,7 +567,7 @@ impl TextSystem {
         );
         // Tab stops belong to authored Canvas coordinates, even when the
         // renderer changes the local unit used to shape and paint text.
-        if let Some(Value::Transform2D(transform)) =
+        if let Some(xrack_runtime::PropertyRef::Transform2D(transform)) =
             node.properties.get("__canvas-path-paint-space")
         {
             styled.tab_width *= transform.coefficients()[0];
@@ -606,29 +606,39 @@ impl TextSystem {
         line: Option<&CanvasTextLine<'_>>,
     ) -> Result<(), String> {
         let fonts = self.font_context();
-        if let Some(line) = line
-            && line.runs.iter().any(|run| run.shear_angle != 0.0)
-        {
+        if let Some(line) = line {
             let mut paint = paint.clone();
-            for run in &line.runs {
+            // A tab or bidi boundary can split a single stroke into runs.
+            // Share its coverage mask, but composite changes of size (small
+            // caps) or face separately, as for the equivalent painted text.
+            for runs in line.runs.chunk_by(|a, b| {
+                a.shear_angle == 0.0 && b.shear_angle == 0.0 && a.size == b.size && a.font == b.font
+            }) {
+                let first = &runs[0];
+                let slanted = first.shear_angle != 0.0;
                 let mut path = Path::new();
                 let mut raster = Vec::new();
-                paint.set_font_size(run.size);
-                fonts.append_outlines(
-                    &mut path,
-                    &paint,
-                    &run.metrics,
-                    [0.0; 2],
-                    0.0,
-                    Some(&mut raster),
-                );
-                // A synthetic slant transforms the pen along with the
-                // glyph, like the equivalent authored Canvas shear.
-                canvas.save();
-                canvas.translate(origin[0] + run.offset, origin[1]);
-                if run.shear_angle != 0.0 {
-                    canvas.skew_x(run.shear_angle);
+                paint.set_font_size(first.size);
+                for run in runs {
+                    let at = [origin[0] + run.offset, origin[1]];
+                    fonts.append_outlines(
+                        &mut path,
+                        &paint,
+                        &run.metrics,
+                        if slanted { [0.0; 2] } else { at },
+                        0.0,
+                        Some(&mut raster),
+                    );
                 }
+                if !slanted {
+                    stroke_canvas_outlines(canvas, &paint, &path, raster)?;
+                    continue;
+                }
+                // A synthetic slant needs its own origin to transform the
+                // pen along with the glyph, like an authored Canvas shear.
+                canvas.save();
+                canvas.translate(origin[0] + first.offset, origin[1]);
+                canvas.skew_x(first.shear_angle);
                 let result = stroke_canvas_outlines(canvas, &paint, &path, raster);
                 canvas.restore();
                 result?;
@@ -637,7 +647,7 @@ impl TextSystem {
         }
         let mut path = Path::new();
         let mut raster = Vec::new();
-        fonts.canvas_outlines(&mut path, paint, text, origin, line, Some(&mut raster))?;
+        fonts.canvas_outlines(&mut path, paint, text, origin, None, Some(&mut raster))?;
         stroke_canvas_outlines(canvas, paint, &path, raster)
     }
 }

@@ -154,17 +154,12 @@ impl Instance {
     ) -> Result<Node> {
         let sample = self.sample_group_option(page, repeat, model, slot)?;
         let kind = match page.visual {
-            Visual::Builtin(ItemKind::Tab) => "Tab",
-            Visual::Builtin(ItemKind::StackItem) => "StackItem",
-            _ => "SwipePage",
+            Visual::Builtin(kind @ (ItemKind::Tab | ItemKind::StackItem)) => kind,
+            _ => ItemKind::SwipePage,
         };
         let mut header = Node::new(kind, None);
-        header
-            .properties
-            .insert("visible", sample.visual_flag(page, "visible", true)?.into());
-        header
-            .properties
-            .insert("enabled", sample.visual_flag(page, "enabled", true)?.into());
+        header.write_input("visible", sample.visual_flag(page, "visible", true)?);
+        header.write_input("enabled", sample.visual_flag(page, "enabled", true)?);
         let mut properties = vec![
             "title",
             "value",
@@ -194,7 +189,9 @@ impl Instance {
                 sample.binding_value(page, property)?
             };
             if let Some(value) = value {
-                header.properties.insert(property, value);
+                header
+                    .try_set_property(property, value)
+                    .map_err(|err| Error::Evaluation(err.to_string()))?;
             }
         }
         Ok(header)

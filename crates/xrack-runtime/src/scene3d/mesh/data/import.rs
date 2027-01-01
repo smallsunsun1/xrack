@@ -150,8 +150,7 @@ impl Mesh3D {
             morph: None,
             heightfield: None,
             node_catalog: None,
-            pick_tree: OnceLock::new(),
-            raster_tree: OnceLock::new(),
+            queries: Default::default(),
             primitive: None,
             authored_tangents: false,
         });

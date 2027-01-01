@@ -1,5 +1,5 @@
 //! Host-independent media state shared by compiled and interpreted components.
-
+pub use crate::data::MediaCommand;
 mod spatial;
 
 pub use spatial::{SoundDistanceModel, SoundSpatial, SoundSpatialMode};
@@ -132,15 +132,6 @@ pub struct MediaState {
     pub buffer_progress: f64,
     pub bitrate: i64,
     pub loops_remaining: i64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MediaCommand {
-    Play,
-    Pause,
-    Stop,
-    Seek(f64),
-    GoLive,
 }
 
 pub trait MediaSession {

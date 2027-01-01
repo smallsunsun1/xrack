@@ -341,34 +341,27 @@ pub fn layout_tooltip(
     let area = viewport.inset(6.0);
     let mut surface = Node::new(ItemKind::VerticalLayout, None);
     if let Some(opacity) = node.properties.get("opacity") {
-        surface.properties.insert("opacity", opacity.clone());
+        surface.write_input("opacity", opacity.to_input());
     }
-    surface.properties.insert(
+    surface.write_input(
         "background",
         node.properties
             .get("background")
-            .cloned()
+            .map(xrack_runtime::PropertyRef::to_input)
             .unwrap_or_else(|| Color(0x25334bff).into()),
     );
-    surface.properties.insert(
+    surface.write_input(
         "padding",
         Length(f64::from(
             node.length("padding").unwrap_or(8.0).clamp(0.0, 32.0),
-        ))
-        .into(),
+        )),
     );
-    surface
-        .properties
-        .insert("border-radius", Length(5.0).into());
-    surface
-        .properties
-        .insert("border-width", Length(1.0).into());
-    surface
-        .properties
-        .insert("border-color", Color(0x627596ff).into());
+    surface.write_input("border-radius", Length(5.0));
+    surface.write_input("border-width", Length(1.0));
+    surface.write_input("border-color", Color(0x627596ff));
     if let Some(value) = node.text("text") {
         let mut label = Node::new(ItemKind::Text, None);
-        label.properties.insert("text", value.to_owned().into());
+        label.write_input("text", value.to_owned());
         for name in [
             "font",
             "font-size",
@@ -377,18 +370,18 @@ pub fn layout_tooltip(
             "font-italic",
         ] {
             if let Some(value) = node.properties.get(name) {
-                label.properties.insert(name, value.clone());
+                label.write_input(name, value.to_input());
             }
         }
         if label.font_size().is_none() && text.default_font_size().is_none() {
-            label.properties.insert("font-size", Length(14.0).into());
+            label.write_input("font-size", Length(14.0));
         }
         if let Some(color) = node.color("color") {
-            label.properties.insert("color", color.into());
+            label.write_input("color", color);
         }
-        surface.children.push(label);
+        surface.push_child(label);
     } else {
-        surface.children.clone_from(&node.children);
+        surface.set_children(node.children.clone());
     }
 
     let cap = node

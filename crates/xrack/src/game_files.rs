@@ -3,50 +3,73 @@
 use crate::{
     assets::{
         AssetDatabase,
-        native::{Pack, Source},
+        project::{BundleReader, ProjectArchive, Source},
     },
-    game::{Game, RunningGame, project::Manifest},
+    game::{Game, RunningGame, map::WorldMap, project::Manifest},
 };
-use std::io;
+use std::{io, path::Path, sync::OnceLock};
 
 /// One portable release. Only the requested map and referenced assets are
 /// decoded. Project files are keyed by their original logical names.
 pub struct GameFiles {
-    files: Pack,
+    files: ProjectArchive,
     manifest: Manifest,
+    assets: OnceLock<io::Result<AssetDatabase>>,
 }
 
 impl GameFiles {
     pub fn open(source: Source) -> io::Result<Self> {
-        let files = Pack::project(source)?;
-        let manifest = Manifest::decode(files.project_file("game.json")?)?;
-        Ok(Self { files, manifest })
+        let files = ProjectArchive::open(source)?;
+        let manifest = Manifest::read_from(|name, limit| files.file(name, limit))?;
+        Ok(Self {
+            files,
+            manifest,
+            assets: OnceLock::new(),
+        })
+    }
+
+    /// Resolve the map without starting a window, a game loop or a script host.
+    pub fn map(&self, game: &Game, requested: Option<&str>) -> io::Result<WorldMap> {
+        game.load_from(&self.manifest, requested, |name, limit| {
+            self.files.file(name, limit)
+        })
     }
 
     pub fn level(&self, game: Game, requested: Option<&str>) -> io::Result<RunningGame> {
-        let id = requested.unwrap_or(&self.manifest.entry);
-        if !self.manifest.levels.iter().any(|v| v == id) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Unknown project level",
-            ));
-        }
-        let name = format!("{id}.tmj");
-        let map = game.load_embedded(
-            self.files.project_file("game.json")?,
-            &[(&name, self.files.project_file(&name)?)],
-            Some(id),
-        )?;
+        let map = self.map(&game, requested)?;
         game.start(map)
     }
 
+    /// Resolve one map directly from a cooked release, including a delta
+    /// over a previously installed project. No staging directory is needed.
+    pub fn cooked_map(
+        game: &Game,
+        bundle: &Path,
+        base: Option<&Path>,
+        requested: Option<&str>,
+    ) -> io::Result<WorldMap> {
+        let files = BundleReader::open(bundle, base)?;
+        let read = |name: &str, limit| files.read(name, limit);
+        let manifest = Manifest::read_from(read)?;
+        game.load_from(&manifest, requested, read)
+    }
+
     pub fn asset(&self, key: &str) -> io::Result<&[u8]> {
-        let db = AssetDatabase::from_manifest(self.files.project_file("assets.json")?)?;
+        let db = self
+            .assets
+            .get_or_init(|| {
+                let data = self
+                    .files
+                    .file("assets.json", crate::assets::MAX_ASSET_BYTES as usize)?;
+                AssetDatabase::from_manifest(data)
+            })
+            .as_ref()
+            .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
         let name = db
             .source(key)
             .and_then(|src| src.file.to_str())
             .ok_or_else(|| io::Error::other("Unknown asset"))?;
-        self.files.project_file(name)
+        self.file(name)
     }
 
     /// Browser hosts do not have system font access. Studio writes the
@@ -64,7 +87,7 @@ impl GameFiles {
     }
 
     pub fn file(&self, name: &str) -> io::Result<&[u8]> {
-        self.files.project_file(name)
+        self.files.file(name, usize::MAX)
     }
 }
 
@@ -205,3 +228,73 @@ export function readArchive(name,offset,bytes) {
 }
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web::browser;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::assets::{native::Writer, project::CookIndex};
+    use std::{collections::BTreeSet, fs};
+
+    #[test]
+    fn identical_maps_from_directories_archives_and_partial_bundles() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("xrack-world-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let north = WorldMap::new([4, 5], [16, 16])?;
+        let south = WorldMap::new([7, 9], [24, 24])?;
+        let game = Game::new("trial")?;
+        let manifest =
+            br#"{"version":1,"game":"trial","entry":"north","levels":["south","north"]}"#;
+        let archive = root.join("world.xra");
+        let mut writer = Writer::create(&archive, |_| Err("no view resources".into()))?;
+        let mut table = AssetDatabase::default();
+        table.register("tile", "art/tile.bin".into(), BTreeSet::new())?;
+        let mut documents = AssetDatabase::default();
+        fs::create_dir(root.join("art"))?;
+        for (name, bytes) in [
+            ("game.json", manifest.to_vec()),
+            ("south.tmj", south.to_tiled()?),
+            ("north.tmj", north.to_tiled()?),
+            ("art/tile.bin", vec![1, 2, 3]),
+            ("assets.json", table.manifest()?),
+        ] {
+            fs::write(root.join(name), &bytes)?;
+            writer.project_file(name, bytes.as_slice())?;
+            documents.register(name, name.into(), BTreeSet::new())?;
+        }
+        writer.finish()?;
+        let files = GameFiles::open(Source::file(fs::File::open(&archive)?)?)?;
+        let full = root.join("release");
+        let base = root.join("installed");
+        let index = CookIndex::build(&documents, &root, "desktop")?;
+        index.publish(&root, None, &full)?;
+        CookIndex::install(&full, None, &base)?;
+        for (id, expected) in [(None, &north), (Some("south"), &south)] {
+            assert_eq!(&game.load(&root, id)?, expected);
+            assert_eq!(&files.map(&game, id)?, expected);
+            assert_eq!(&GameFiles::cooked_map(&game, &full, None, id)?, expected);
+        }
+        assert!(files.map(&game, Some("elsewhere")).is_err());
+        assert!(files.map(&Game::new("other")?, None).is_err());
+        assert!(files.assets.get().is_none());
+        assert_eq!(files.asset("tile")?, [1, 2, 3]);
+        assert!(files.assets.get().is_some());
+        assert!(std::ptr::eq(files.asset("tile")?, files.asset("tile")?));
+        let patch = root.join("patch");
+        fs::write(root.join("north.tmj"), south.to_tiled()?)?;
+        let target = CookIndex::build(&documents, &root, "desktop")?;
+        assert_eq!(target.publish(&root, Some(&index), &patch)?, 1);
+        assert_eq!(
+            GameFiles::cooked_map(&game, &patch, Some(&base), None)?,
+            south
+        );
+        assert!(GameFiles::cooked_map(&game, &patch, None, None).is_err());
+        fs::write(base.join("south.tmj"), b"corrupt")?;
+        assert!(GameFiles::cooked_map(&game, &patch, Some(&base), Some("south")).is_err());
+        assert_eq!(
+            GameFiles::cooked_map(&game, &patch, Some(&base), None)?,
+            south
+        );
+        drop(files);
+        fs::remove_dir_all(&root)
+    }
+}

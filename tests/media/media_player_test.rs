@@ -4,7 +4,8 @@ use std::{path::Path, time::Instant};
 use xrack_layout::{Interaction, Point, Size, TextMeasurer, layout};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    Component, MediaCommand, MediaOptions, MediaQueue, MediaSession, MediaState, Value,
+    Component, ComponentExt, MediaCommand, MediaOptions, MediaQueue, MediaSession, MediaState,
+    Value,
 };
 
 struct Playback(MediaState);

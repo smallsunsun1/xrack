@@ -155,9 +155,8 @@ pub(super) fn lower_animation(
                     .parse::<u32>()
                     .ok()
                     .filter(|ms| *ms <= 60_000)
-                    .ok_or_else(|| Diagnostic {
-                        span: option.span,
-                        message: format!("animation {name} must be 0–60000ms"),
+                    .ok_or_else(|| {
+                        Diagnostic::new(option.span, format!("animation {name} must be 0–60000ms"))
                     })?;
                 if name == "duration" {
                     timing.duration_ms = value;

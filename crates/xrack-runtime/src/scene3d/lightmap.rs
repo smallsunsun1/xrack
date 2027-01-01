@@ -114,9 +114,20 @@ impl BakedLightmap {
 
     #[doc(hidden)]
     pub fn from_value(value: &Value, mode: &str, intensity: f64, atlas: [f64; 4]) -> Option<Self> {
+        Self::from_input(value.property_ref(), mode, intensity, atlas)
+    }
+    pub(super) fn from_input(
+        value: crate::PropertyRef<'_>,
+        mode: &str,
+        intensity: f64,
+        atlas: [f64; 4],
+    ) -> Option<Self> {
         let image = match value {
-            Value::Image(image) | Value::ImageAsset(ImageAsset::Embedded(image)) => image.clone(),
-            Value::ImageAsset(ImageAsset::Loaded(image)) => Image::Loaded(image.clone()),
+            crate::PropertyRef::Image(image)
+            | crate::PropertyRef::ImageAsset(ImageAsset::Embedded(image)) => image.clone(),
+            crate::PropertyRef::ImageAsset(ImageAsset::Loaded(image)) => {
+                Image::Loaded(image.clone())
+            }
             _ => return None,
         };
         Self::new(image, mode, intensity, atlas)

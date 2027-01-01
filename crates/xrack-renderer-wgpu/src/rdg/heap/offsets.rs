@@ -122,6 +122,7 @@ pub(super) fn owners(block: &Block, edges: &mut Vec<HeapSwitch>) -> Result<(), S
 
 #[cfg(test)]
 mod tests {
+    use super::layout::Placement;
     use super::*;
     fn item(slot: usize, first: usize, last: usize, bytes: u64, alignment: u64) -> Requirement {
         Requirement {

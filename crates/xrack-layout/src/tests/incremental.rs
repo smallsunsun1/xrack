@@ -33,19 +33,15 @@ fn window(kind: ItemKind, rows: usize) -> Node {
         for j in 0..rows {
             let mut label = Node::new(ItemKind::Label, None);
             length(&mut label, "font-size", 10.);
-            label
-                .properties
-                .insert("text", "abcdefghijklmnopqr".to_string().into());
-            label
-                .properties
-                .insert("wrap", xrack_runtime::TextWrap::CharWrap.into());
+            label.write_input("text", "abcdefghijklmnopqr".to_string());
+            label.write_input("wrap", xrack_runtime::TextWrap::CharWrap);
             if kind == ItemKind::GridLayout {
-                label.properties.insert("row", Value::Int(j as i64));
-                label.properties.insert("col", Value::Int(0));
+                label.write_input("row", j as i64);
+                label.write_input("col", 0_i64);
             }
-            group.children.push(label.into_shared());
+            group.push_child(label.into_shared());
         }
-        window.children.push(group.into_shared());
+        window.push_child(group.into_shared());
     }
     window
 }
@@ -62,9 +58,7 @@ fn local_budget_has_no_per_group_cutoff_and_new_fonts_miss() {
             let old = layout_with_input_cached(&root, viewport, &mut text, &input, &mut cache);
             let cold = text.calls;
             let before = cache.stats().subtree_reuses;
-            root.children[0].children[0]
-                .properties
-                .insert("text", "Short".to_string().into());
+            root.children_mut()[0].children_mut()[0].write_input("text", "Short".to_string());
             text.calls = 0;
             let fresh = layout_with_input_cached(&root, viewport, &mut text, &input, &mut cache);
             assert_eq!(
@@ -98,26 +92,24 @@ fn nested_measurements_survive_unrelated_edits_but_respect_constraints() {
     ] {
         let mut root = window(ItemKind::VerticalLayout, 12);
         let mut outer = Node::new(kind, None);
-        outer.children = std::mem::take(&mut root.children);
-        for child in &mut outer.children {
-            child.properties.remove("width");
-            child.properties.remove("height");
-            child.properties.remove("x");
+        outer.set_children(root.take_children().unwrap());
+        for child in outer.children_mut() {
+            child.remove_input("width");
+            child.remove_input("height");
+            child.remove_input("x");
         }
         // The clip rules out whole-subtree placement reuse. The individual
         // metric entries must still serve the unchanged labels.
-        outer.properties.insert("clip", true.into());
-        root.children.push(outer);
+        outer.write_input("clip", true);
+        root.push_child(outer);
         let input = Interaction::default();
         let mut cache = RowLayoutCache::default();
         let mut text = Counter::default();
         let mut cold = 0;
         for (step, width) in [640., 640., 410., 640.].into_iter().enumerate() {
             if step == 1 {
-                root.children[0].children[2].children[4].properties.insert(
-                    "text",
-                    "different paragraph with more letters".to_string().into(),
-                );
+                root.children_mut()[0].children_mut()[2].children_mut()[4]
+                    .write_input("text", "different paragraph with more letters".to_string());
             }
             let size = Size::new(width, 530.);
             text.calls = 0;
@@ -149,9 +141,9 @@ fn nested_node_edits_match_fresh_geometry_features_and_hits() {
     let mut fresh = Node::new(ItemKind::Window, None);
     for group in 0..3 {
         let mut column = Node::builder(ItemKind::VerticalLayout, None)
-            .property(Id::X, Length(group as f64 * 38.).into())
-            .property(Id::WIDTH, Length(82.).into())
-            .property(Id::HEIGHT, Length(132.).into())
+            .input(Id::X, Length(group as f64 * 38.))
+            .input(Id::WIDTH, Length(82.))
+            .input(Id::HEIGHT, Length(132.))
             .build();
         for i in 0..4 {
             let kind = if i == 3 {
@@ -160,8 +152,8 @@ fn nested_node_edits_match_fresh_geometry_features_and_hits() {
                 ItemKind::Button
             };
             let cell = Node::builder(kind, None)
-                .property(Id::WIDTH, Length(74.).into())
-                .property(Id::HEIGHT, Length(24.).into())
+                .input(Id::WIDTH, Length(74.))
+                .input(Id::HEIGHT, Length(24.))
                 .build();
             column.push_child(cell);
         }
@@ -189,7 +181,8 @@ fn nested_node_edits_match_fresh_geometry_features_and_hits() {
                 let index = (next() % 4) as usize;
                 let v = next() % 8;
                 let value = v as f64;
-                let (key, property): (Id, Option<Value>) = match next() % 12 {
+                let (key, property): (Id, Option<xrack_runtime::PropertyValue>) = match next() % 12
+                {
                     0 => (Id::VISIBLE, Some((v % 2 == 0).into())),
                     1 => (Id::ENABLED, Some((v % 2 == 0).into())),
                     2 => (Id::HEIGHT, Some(Length(value + 19.).into())),
@@ -203,7 +196,7 @@ fn nested_node_edits_match_fresh_geometry_features_and_hits() {
                     10 => (Id::TEXT, None),
                     _ => {
                         let h = &handles[v as usize % 2];
-                        fresh.children[group].children[index].set_focus_handle(h);
+                        fresh.children_mut()[group].children_mut()[index].set_focus_handle(h);
                         root.child(group, |row| {
                             row.child(index, |cell| cell.set_focus_handle(h))
                         })
@@ -212,19 +205,19 @@ fn nested_node_edits_match_fresh_geometry_features_and_hits() {
                         continue;
                     }
                 };
-                let expected = &mut fresh.children[group].children[index];
+                let expected = &mut fresh.children_mut()[group].children_mut()[index];
                 let prior = if let Some(property) = &property {
-                    expected.properties.insert(key, property.clone())
+                    expected.replace_input(key, property.clone())
                 } else {
-                    expected.properties.remove(key)
+                    expected.remove_input(key)
                 };
                 let actual = root
                     .child(group, |row| {
                         row.child(index, |cell| {
                             if let Some(property) = property {
-                                cell.set_property(key, property)
+                                cell.replace_input(key, property)
                             } else {
-                                cell.remove_property(key)
+                                cell.remove_input(key)
                             }
                         })
                     })

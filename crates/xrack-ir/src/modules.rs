@@ -276,10 +276,7 @@ impl ModuleError {
     fn at(file: &Path, span: ast::Span, message: impl Into<String>) -> Self {
         Self::Diagnostics {
             filename: file.to_string_lossy().into_owned(),
-            diagnostics: vec![ast::Diagnostic {
-                span,
-                message: message.into(),
-            }],
+            diagnostics: vec![ast::Diagnostic::new(span, message.into())],
             syntax: false,
         }
     }
@@ -324,80 +321,72 @@ fn module_number(key: &str) -> u64 {
     })
 }
 
-pub fn resolve_modular_document(
-    entry: ast::Document,
-    file: &Path,
-    declared_sources: Option<&[PathBuf]>,
-) -> Result<ast::Document, ModuleError> {
-    resolve(
-        entry,
-        file,
-        declared_sources,
-        SourceLookup {
-            cache: None,
-            modular: true,
-            widget_library: false,
-            buffers: &BTreeMap::new(),
-            parsed: None,
-            imports: None,
-            ui_modules: None,
-        },
-        &mut BTreeMap::new(),
-        None,
-    )
+/// The import policy belongs to the current request. Reusing a parsed
+/// tree never carries permissions, search roots or virtual files across jobs.
+pub enum SourceContext<'a> {
+    /// Ordinary compilation, optionally restricted to declared source files.
+    File(Option<&'a [PathBuf]>),
+    /// Stable module identities for separate compilation.
+    Modular(Option<&'a [PathBuf]>),
+    /// Rebase asset URLs to the entry directory before lowering.
+    Preview {
+        buffers: BTreeMap<PathBuf, &'a str>,
+        ui_modules: Option<&'a Path>,
+    },
+    /// Preserve file-local URLs and record the file behind each source span.
+    Editor(BTreeMap<PathBuf, &'a str>),
+    /// A buffer without a local directory. No imports or filesystem probes.
+    Standalone { import_error: &'static str },
 }
 
-/// Resolve imports with optional editor buffers and source provenance.
-/// `inputs` also records attempted reads so failed imports can be invalidated.
-pub fn resolve_document(
-    entry: ast::Document,
-    file: &Path,
-    declared_sources: Option<&[PathBuf]>,
-    buffers: &BTreeMap<PathBuf, &str>,
-    inputs: &mut BTreeMap<PathBuf, ast::Span>,
-    source_files: Option<&mut Vec<PathBuf>>,
-) -> Result<ast::Document, ModuleError> {
-    resolve(
-        entry,
-        file,
-        declared_sources,
-        SourceLookup {
-            cache: None,
-            modular: false,
-            widget_library: false,
-            buffers,
-            parsed: None,
-            imports: None,
-            ui_modules: None,
-        },
-        inputs,
-        source_files,
-    )
+#[derive(Default)]
+pub struct SourceDependencies {
+    /// Includes failed lookups, so creating a missing file can wake the editor.
+    pub inputs: BTreeMap<PathBuf, ast::Span>,
+    /// Paths indexed by one-based diagnostic source IDs in editor mode.
+    pub files: Vec<PathBuf>,
 }
 
-/// Resolve `xrack/ui/...` against the host's installed directory after local imports.
-pub fn resolve_document_with_ui_modules(
+pub(crate) fn resolve_source(
     entry: ast::Document,
     file: &Path,
-    buffers: &BTreeMap<PathBuf, &str>,
-    inputs: &mut BTreeMap<PathBuf, ast::Span>,
-    ui_modules: &Path,
+    context: SourceContext<'_>,
+    cache: &mut ParseCache,
+    dependencies: &mut SourceDependencies,
 ) -> Result<ast::Document, ModuleError> {
+    let editor = matches!(context, SourceContext::Editor(_));
+    let modular = matches!(context, SourceContext::Modular(_));
+    let (declared, buffers, ui_modules) = match context {
+        SourceContext::File(declared) | SourceContext::Modular(declared) => {
+            (declared, BTreeMap::new(), None)
+        }
+        SourceContext::Editor(buffers) => (None, buffers, None),
+        SourceContext::Preview {
+            buffers,
+            ui_modules,
+        } => (None, buffers, ui_modules),
+        SourceContext::Standalone { import_error } => {
+            if let Some(import) = entry.imports.first() {
+                return Err(ModuleError::at(file, import.span, import_error));
+            }
+            (None, BTreeMap::new(), None)
+        }
+    };
     resolve(
         entry,
         file,
-        None,
+        declared,
         SourceLookup {
-            cache: None,
-            modular: false,
+            cache: Some(cache),
+            modular,
             widget_library: false,
-            buffers,
+            buffers: &buffers,
             parsed: None,
             imports: None,
-            ui_modules: Some(ui_modules),
+            ui_modules,
         },
-        inputs,
-        None,
+        &mut dependencies.inputs,
+        editor.then_some(&mut dependencies.files),
     )
 }
 
@@ -486,15 +475,24 @@ pub fn resolve_widget_library(
     )
 }
 
-/// Per-window cache of unmodified syntax trees. A hit still resolves names,
-/// rebases resources and validates the entire document for this generation.
+/// A cache hit returns a private copy. Module resolution rewrites names,
+/// resource paths and source locations on that copy.
 #[derive(Default)]
-pub struct ParseCache {
+pub(crate) struct ParseCache {
     documents: BTreeMap<PathBuf, (String, ast::Document)>,
+    pub(crate) single_use: bool,
+    pub(crate) reused: usize,
 }
 
 impl ParseCache {
-    fn parse(
+    pub(crate) fn single_use() -> Self {
+        Self {
+            single_use: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn parse(
         &mut self,
         key: &Path,
         file: &Path,
@@ -503,73 +501,20 @@ impl ParseCache {
         if let Some((previous, document)) = self.documents.get(key)
             && previous == source
         {
+            self.reused += 1;
             return Ok(document.clone());
         }
         let parsed = parse(source).map_err(|errors| ModuleError::syntax(file, errors))?;
-        self.documents
-            .insert(key.to_owned(), (source.to_owned(), parsed.clone()));
+        if !self.single_use {
+            self.documents
+                .insert(key.to_owned(), (source.to_owned(), parsed.clone()));
+        }
         Ok(parsed)
     }
 
-    /// Resolve one live editor snapshot. Cache only inputs reached on this
-    /// traversal, including when a newly edited dependency fails to parse.
-    pub fn resolve(
-        &mut self,
-        source: &str,
-        file: &Path,
-        buffers: &BTreeMap<PathBuf, &str>,
-        inputs: &mut BTreeMap<PathBuf, ast::Span>,
-    ) -> Result<ast::Document, ModuleError> {
-        self.resolve_cached(source, file, buffers, inputs, None, false)
-    }
-
-    /// Recheck the current action's declared imports even on an AST hit.
-    pub fn resolve_modular(
-        &mut self,
-        source: &str,
-        file: &Path,
-        declared: Option<&[PathBuf]>,
-    ) -> Result<ast::Document, ModuleError> {
-        self.resolve_cached(
-            source,
-            file,
-            &BTreeMap::new(),
-            &mut BTreeMap::new(),
-            declared,
-            true,
-        )
-    }
-
-    fn resolve_cached(
-        &mut self,
-        source: &str,
-        file: &Path,
-        buffers: &BTreeMap<PathBuf, &str>,
-        inputs: &mut BTreeMap<PathBuf, ast::Span>,
-        declared: Option<&[PathBuf]>,
-        modular: bool,
-    ) -> Result<ast::Document, ModuleError> {
-        let key = normalize_source_path(file);
-        let entry = self.parse(&key, file, source)?;
-        let result = resolve(
-            entry,
-            file,
-            declared,
-            SourceLookup {
-                cache: Some(self),
-                modular,
-                widget_library: false,
-                buffers,
-                parsed: None,
-                imports: None,
-                ui_modules: None,
-            },
-            inputs,
-            None,
-        );
+    pub(crate) fn retain_inputs(&mut self, entry: &Path, dependencies: &SourceDependencies) {
         self.documents
-            .retain(|path, _| path == &key || inputs.contains_key(path));
-        result
+            .retain(|path, _| path == entry || dependencies.inputs.contains_key(path));
     }
 }
 
@@ -615,7 +560,7 @@ fn resolve(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let base = if source_files.is_some() {
+    let base = if source_files.is_some() || !lookup.buffers.is_empty() {
         lookup.key(directory)
     } else {
         directory.canonicalize().map_err(|source| ModuleError::Io {
@@ -966,10 +911,17 @@ impl Loader<'_> {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            let actual = directory.canonicalize().map_err(|source| ModuleError::Io {
-                path: file.into(),
-                source,
-            })?;
+            // Imported unsaved buffers can live under directories that have
+            // not been created yet. Rebase their URLs against the same key
+            // the resolver used to find the buffer.
+            let actual = if self.lookup.buffers.is_empty() {
+                directory.canonicalize().map_err(|source| ModuleError::Io {
+                    path: file.into(),
+                    source,
+                })?
+            } else {
+                self.lookup.key(directory)
+            };
             relative_directory(&self.base, &actual)
         };
         if let Some(files) = &mut self.source_files {
@@ -1069,11 +1021,15 @@ fn rewrite_type(
     if let Some(symbol) = names.get(name) {
         *name = symbol.clone();
     } else if !semantic::is_builtin(name) {
-        return Err(ModuleError::at(
-            file,
-            span,
-            format!("component or element `{name}` is not in scope"),
-        ));
+        return Err(ModuleError::Diagnostics {
+            filename: file.to_string_lossy().into_owned(),
+            diagnostics: vec![ast::Diagnostic::unknown_component(
+                span,
+                name,
+                format!("component or element `{name}` is not in scope"),
+            )],
+            syntax: false,
+        });
     }
     Ok(())
 }

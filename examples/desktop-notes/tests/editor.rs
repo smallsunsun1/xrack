@@ -1,7 +1,7 @@
 use std::{cell::RefCell, fs, path::Path, rc::Rc};
 use xrack::{
-    Component, FileDialogMode, NativeDialogOptions, NativeDialogQueue, NativeDialogResult,
-    StandardButtonKind,
+    Component, ComponentExt, FileDialogMode, NativeDialogOptions, NativeDialogQueue,
+    NativeDialogResult, StandardButtonKind,
 };
 use xrack_desktop_notes::{FieldNotes, connect};
 use xrack_testing::{Size, UiDriver};

@@ -1,5 +1,30 @@
 # Retained item comparison on macOS
 
+## Local commands and sparse mesh edits
+
+```sh
+CARGO_BAZEL_ISOLATED=false bazel test -c opt //tests:window_damage_test //examples/rust-native:trace_test
+CARGO_BAZEL_ISOLATED=false bazel build -c opt //benchmarks:paint_nodes_benchmark
+WGPU_BACKEND=metal bazel-bin/benchmarks/paint_nodes_benchmark --test-threads=1 --ignored --nocapture retained_drawing_work
+```
+
+The [local drawing benchmark](retained.rs) discards 16 warm-up frames and records 96 updates per case. Each JSON line includes first-frame time, CPU time through submission and time through synchronous queue completion. Each pair is p50 and p95 in nanoseconds. Readback for the pixel hash happens after the measurement. Neither timing measures display presentation or isolated GPU execution. Use several alternating builds and compare pixel hashes before comparing timings.
+
+For an independent GPU pass measurement, run the same binary again with `XRACK_PAINT_GPU_CSV` set to a writable output directory. The adapter must support timestamp queries. Each case writes its own CSV of completed UI samples. `ui_busy_ns` merges overlapping pass intervals. `ui_span_ns` includes the gaps between passes. Count returned samples before computing percentiles. The query pass and readback affect frame time, so keep the ordinary run for CPU and queue completion comparisons.
+
+| Cases | What to check |
+| --- | --- |
+| `rectangles`, `mixed` | Batch counts and CPU cost of 1,000 built-in rectangles and runs of local fills interrupted by strokes. |
+| `page-small`, `page-wide`, `page-tint` | Paths rebuilt for pointer motion and for a color change. |
+| `tint`, `point`, `sparse`, `dense` | Count converted vertices separately from full mesh uploads and range writes. Check the ends of a long ribbon as well as a full replacement. |
+| `candles`, `active` | A stable plot under a moving cursor and a plot with every candle changing. Only the stable series should acquire a resident mesh. |
+| `cursor-auto`, `cursor-window` | Compare the default window policy with forced damage tracking. Narrow damage may require several scissor submissions. |
+| `dashboard`, `terminal`, `terminal-forced` | Put the same plot under 120 or 540 labels. Check how much work a clipped redraw can skip. |
+
+`records` counts series callbacks. `paths` counts new CPU paths. `mesh_bytes` and `mesh_patch` count full geometry uploads and patch bytes. `stream_bytes` counts streamed vertex bytes. `damage` sums physical pixels. The renderer also exposes `PaintNodeStats::barrier_reasons` for the first command that interrupted each parent batch. See [native drawing](../../docs/custom-items.md#reuse-parts-of-a-control) for the author-facing API.
+
+## Qt Quick comparison
+
 Build the XRack harness and the Qt Quick reference in release mode. The Qt build
 requires Qt Quick and the Qt Gui private QRhi headers. Set CMAKE_PREFIX_PATH to
 the Qt prefix when CMake cannot locate the kit.

@@ -12,7 +12,8 @@ pub const ENABLED: bool = cfg!(any(
 ));
 
 mod assets;
-pub use assets::SceneAssets;
+/// Resolved scene assets with mounted instance models.
+pub type SceneAssets = assets::SceneAssets<InstanceTable3D>;
 pub(crate) mod bounds;
 pub(crate) mod camera;
 pub(crate) mod cast;
@@ -44,6 +45,7 @@ mod path;
 #[doc(hidden)]
 pub use path::ScenePathPoints;
 pub(super) mod physics;
+pub(crate) mod physics_data;
 pub use physics::PhysicsEventData;
 pub(crate) use physics::{BodyObservation, PhysicsTransitionRoute};
 pub(crate) mod pick;
@@ -58,12 +60,10 @@ mod sky_uniforms;
 mod spatial;
 mod transform;
 #[doc(hidden)]
-pub use spatial::{
-    SpatialChild, SpatialPanelPlane, SpatialPhysicsFrame, SpatialPose, prepare_spatial_model_list,
-};
-pub(crate) use spatial::{
-    SpatialFrameProjection, SpatialPanelSource, SpatialPhysicsPlan, unregister_spatial_panel,
-};
+pub use spatial::SpatialPhysicsFrame;
+pub(crate) use spatial::SpatialPhysicsPlan;
+pub use spatial::{SpatialChild, SpatialPanelPlane, SpatialPose, prepare_spatial_model_list};
+pub(crate) use spatial::{SpatialFrameProjection, SpatialPanelSource, unregister_spatial_panel};
 pub(crate) use spatial::{SpatialLeafCache, SpatialPoseTarget};
 pub use transform::Transform3D;
 pub(crate) mod section;
@@ -148,12 +148,10 @@ pub use crate::scene3d::mesh::material::{
 pub use crate::scene3d::mesh::morph::{
     MAX_MORPH_DELTAS, MAX_MORPH_TARGETS, MorphDelta, MorphGeometry, MorphWeights,
 };
-pub use crate::scene3d::mesh::nodes::{
-    MeshAssetTexture, MeshNodeCatalog, prepare_imported_node_overrides,
-};
+pub use crate::scene3d::mesh::nodes::{MeshAssetTexture, MeshNodeCatalog};
 pub use crate::scene3d::mesh::skin::{
     JointPalette, JointRows, MAX_SKIN_JOINTS, MeshInfluence, MeshSkin, MeshSkinJoint,
-    SKIN_INFLUENCES, SceneSkinJoint, prepare_scene_skin_joints,
+    SKIN_INFLUENCES,
 };
 pub use crate::scene3d::particles::affectors::{
     MAX_PARTICLE_AFFECTORS, ParticleAffector, ParticleAffectorDefinition, model_particle_affectors,
@@ -172,8 +170,8 @@ pub use crate::scene3d::particles::track::{
 pub use crate::scene3d::particles::{
     MAX_PARTICLE_EMITTERS, MAX_PARTICLE_TEXTURE_BYTES, MAX_PARTICLES, ParticleBlend,
     ParticleEmitter, ParticleEmitterDefinition, ParticleFadeEffect, ParticleFollowPlan,
-    ParticleInstanceModel, ParticleModelSource, ParticleSample, ParticleSortMode, ParticleSprite,
-    TrailTexcoordMode, model_particles, record_particles,
+    ParticleInputs, ParticleInstanceModel, ParticleModelSource, ParticleSample, ParticleSortMode,
+    ParticleSprite, TrailTexcoordMode, model_particles, record_particles,
 };
 use crate::scene3d::pick::BoundsSegment;
 pub use crate::scene3d::projection::{SceneMeshPreload, SceneProjectionCache};
@@ -190,8 +188,9 @@ pub use crate::scene3d::surface::{SurfaceSample, corresponding_vertices};
 pub use crate::scene3d::visibility::{SceneVisibility, VisibilityIndex};
 #[doc(hidden)]
 pub use hierarchy::{MAX_SCENE_NODES, SceneLoaderTransform, SceneMountPlacement, ScenePreparation};
+pub use mesh::asset::prepare_imported_node_overrides;
+pub use mesh::joints::{SceneSkinJoint, prepare_scene_skin_joints};
 
-/// The default content layer for an authored model, light or camera.
 pub use crate::scene3d::lighting::{viewport_lighting, viewport_lighting_for_geometry};
 pub use crate::scene3d::lightmap::{
     BakeRole, BakedLightmap, LightmapMode, LightmapResolution, LightmapTrace,
@@ -215,66 +214,12 @@ pub use mesh::texture_data::{TextureData2D, TextureData3D, VolumeImage3D};
 pub(crate) use object::InstancingLodRange;
 pub use object::{InstanceOrder, SceneObject};
 
-pub const MAIN_LAYER: u64 = 1;
+mod prepared;
 use crate::{Color, VecModel};
 use nalgebra::{Matrix2, Vector2, Vector3};
+pub use prepared::instances::InstanceTableData;
+pub use prepared::{MAIN_LAYER, Vector3D};
 use std::{collections::BTreeMap, sync::Arc};
-
-/// A displacement or direction in 3D scene coordinates.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Vector3D {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-}
-
-impl Vector3D {
-    pub const fn new(x: f64, y: f64, z: f64) -> Self {
-        Self { x, y, z }
-    }
-
-    pub fn dot(self, other: Self) -> f64 {
-        Vector3::new(self.x, self.y, self.z).dot(&Vector3::new(other.x, other.y, other.z))
-    }
-
-    pub fn cross(self, other: Self) -> Self {
-        let v =
-            Vector3::new(self.x, self.y, self.z).cross(&Vector3::new(other.x, other.y, other.z));
-        Self::new(v.x, v.y, v.z)
-    }
-
-    /// Returns the unsigned angle in degrees, or -1 for a zero or non-finite direction.
-    pub fn angle_between(self, other: Self) -> f64 {
-        let left = self.normalized();
-        let right = other.normalized();
-        if left == Self::default() || right == Self::default() {
-            return -1.0;
-        }
-        let cross = left.cross(right);
-        let sine = cross.x.hypot(cross.y.hypot(cross.z));
-        let angle = sine.atan2(left.dot(right)).to_degrees();
-        if angle.is_finite() { angle } else { -1.0 }
-    }
-
-    pub fn normalized(self) -> Self {
-        let v = Vector3::new(self.x, self.y, self.z);
-        let scale = v.amax();
-        if !v.iter().all(|value| value.is_finite()) || scale == 0.0 {
-            return Self::default();
-        }
-        let v = (v / scale).normalize();
-        Self::new(v.x, v.y, v.z)
-    }
-
-    fn ray_direction(self) -> Option<[f32; 3]> {
-        let direction = [self.x, self.y, self.z];
-        if !direction.into_iter().all(f64::is_finite) {
-            return None;
-        }
-        let scale = direction.into_iter().map(f64::abs).fold(0.0, f64::max);
-        (scale > 0.0).then(|| direction.map(|value| (value / scale) as f32))
-    }
-}
 
 #[cfg(test)]
 mod vector_tests {

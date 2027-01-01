@@ -2,7 +2,7 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 
 use super::{Mesh3D, MeshData, materials::default_mesh_material};
@@ -75,8 +75,7 @@ impl CaptureMaterial {
             geometry.parts = parts;
             geometry.part_centers = centers;
             geometry.volume_sections.take();
-            geometry.pick_tree = OnceLock::new();
-            geometry.raster_tree = OnceLock::new();
+            geometry.queries = Default::default();
             let mut data =
                 MeshData::with_materials(Arc::new(geometry), self.replacement.clone(), None);
             data.model_blend.clone_from(&source.model_blend);

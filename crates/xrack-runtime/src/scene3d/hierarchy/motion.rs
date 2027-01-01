@@ -70,10 +70,12 @@ impl SceneNode {
                     return None;
                 }
                 let target = match node.properties.get(name)? {
-                    Value::Point3D(point) => MotionValue::Point(*point),
-                    Value::Vector3D(vector) => MotionValue::Vector(*vector),
-                    Value::Quaternion3D(rotation) => MotionValue::Orientation(*rotation),
-                    Value::Float(value) => MotionValue::Float(*value),
+                    crate::PropertyRef::Point3D(point) => MotionValue::Point(*point),
+                    crate::PropertyRef::Vector3D(vector) => MotionValue::Vector(*vector),
+                    crate::PropertyRef::Quaternion3D(rotation) => {
+                        MotionValue::Orientation(*rotation)
+                    }
+                    crate::PropertyRef::Float(value) => MotionValue::Float(value),
                     _ => return None,
                 };
                 Some(MotionProperty {
@@ -86,7 +88,7 @@ impl SceneNode {
             .collect();
         if !properties.is_empty() {
             let scale = match node.properties.get("scale") {
-                Some(Value::Vector3D(scale)) => *scale,
+                Some(crate::PropertyRef::Vector3D(scale)) => *scale,
                 _ => Vector3D::new(1.0, 1.0, 1.0),
             };
             let camera_lens = camera_lens

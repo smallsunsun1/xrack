@@ -77,6 +77,32 @@ impl IndexedMesh {
         })
     }
 
+    /// Reuse validated, packed values outside the caller's changed ranges.
+    /// The frame encoder independently verifies the resident predecessor.
+    #[doc(hidden)]
+    pub fn patched(
+        &self,
+        vertex_count: usize,
+        vertex_edits: &[std::ops::Range<usize>],
+        indices: &[u32],
+        index_edits: &[std::ops::Range<usize>],
+        vertex: impl FnMut(usize) -> ([f32; 2], [f32; 2], Color),
+    ) -> Option<Self> {
+        let (geometry, bounds) = self.geometry.patch_indexed(
+            self.bounds,
+            vertex_count,
+            vertex_edits,
+            indices,
+            index_edits,
+            vertex,
+        )?;
+        Some(Self {
+            geometry,
+            bounds,
+            family: self.family,
+        })
+    }
+
     fn reach(&self, transform: Transform2D) -> Bounds {
         let Bounds {
             minx,
@@ -158,5 +184,39 @@ impl Canvas<WGPURenderer> {
             frozen: Some(mesh.geometry.with_shader(shader.map(|pair| pair.0))),
         }));
         self.append_cmd(command);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patched_bounds_match_full_repacking_after_expansion_and_contraction() {
+        let mut points = [[4., 3.], [6., 4.], [5., 8.], [8., 7.]];
+        let indices = [0, 1, 2, 2, 1, 3];
+        let vertex = |pos| (pos, [0.; 2], Color::rgba(1, 2, 3, 255));
+        let mut mesh = IndexedMesh::new(points.into_iter().map(vertex), &indices).unwrap();
+        for (index, next) in [
+            (0, [0., 0.]),
+            (2, [9., 12.]),
+            (2, [4., 5.]),
+            (3, [7., 1.]),
+            (1, [6., 6.]),
+            (0, [3., 5.]),
+        ] {
+            points[index] = next;
+            mesh = mesh
+                .patched(
+                    points.len(),
+                    std::slice::from_ref(&(index..index + 1)),
+                    &indices,
+                    &[],
+                    |i| vertex(points[i]),
+                )
+                .unwrap();
+            let fresh = IndexedMesh::new(points.into_iter().map(vertex), &indices).unwrap();
+            assert_eq!(mesh.bounds, fresh.bounds);
+        }
     }
 }

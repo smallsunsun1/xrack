@@ -11,7 +11,7 @@ impl<'a> Generator<'a> {
         let arg = |i| self.expr_in(self.operand(op, i)?, context);
 
         let record = arg(0)?;
-        let field = ident(xrack_resources::field::BuiltinField::from_operation(op)?.member());
+        let field = ident(op.builtin_field()?.member);
         Ok(
             if op.kind() == OperationKind::Hit3DField
                 && matches!(

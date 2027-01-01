@@ -513,9 +513,10 @@ impl<'a> Generator<'a> {
                 .transpose()?
                 .unwrap_or_else(|| quote!(::core::option::Option::<::std::string::String>::None));
             let value = self.row_state_value_mapped(page, property, base, &projection, optional)?;
+            let key = crate::render::property_key(property);
             properties.extend(quote! {
                 if let ::core::option::Option::Some(value) = #value {
-                    __xr_page.properties.insert(#property, ::xrack_runtime::Value::from(value));
+                    __xr_page.write_input(#key,value);
                 }
             });
         }
@@ -530,7 +531,7 @@ impl<'a> Generator<'a> {
                 "max-width",
                 "max-height",
             ] {
-                let optional = |value| quote!(::core::option::Option::Some(::xrack_runtime::Value::from(#value)));
+                let optional = |value| quote!(::core::option::Option::Some(::xrack_runtime::PropertyValue::from(#value)));
                 let base = page
                     .children_of(OperationKind::Bind)
                     .find(|binding| binding.attr("name") == Ok(property))
@@ -540,13 +541,14 @@ impl<'a> Generator<'a> {
                     })
                     .transpose()?
                     .unwrap_or_else(|| {
-                        quote!(::core::option::Option::<::xrack_runtime::Value>::None)
+                        quote!(::core::option::Option::<::xrack_runtime::PropertyValue>::None)
                     });
                 let value =
                     self.row_state_value_mapped(page, property, base, &projection, optional)?;
+                let key = crate::render::property_key(property);
                 properties.extend(quote! {
                     if let ::core::option::Option::Some(value) = #value {
-                        __xr_page.properties.insert(#property, value);
+                        __xr_page.write_input(#key,value);
                     }
                 });
             }
@@ -566,7 +568,7 @@ impl<'a> Generator<'a> {
                 self.row_state_value_mapped(page, "closable", base, &projection, optional)?;
             properties.extend(quote! {
                 if let ::core::option::Option::Some(flag) = #closable {
-                    __xr_page.properties.insert("closable", ::xrack_runtime::Value::from(flag));
+                    __xr_page.write_input(::xrack_runtime::PropertyId::CLOSABLE, flag);
                 }
             });
         }
@@ -579,8 +581,8 @@ impl<'a> Generator<'a> {
                 ::xrack_runtime::ItemKind::#variant,
                 ::core::option::Option::None,
             );
-            __xr_page.properties.insert("visible", ::xrack_runtime::Value::from(#visible));
-            __xr_page.properties.insert("enabled", ::xrack_runtime::Value::from(#enabled));
+            __xr_page.write_input(::xrack_runtime::PropertyId::VISIBLE, #visible);
+            __xr_page.write_input(::xrack_runtime::PropertyId::ENABLED, #enabled);
             #properties
             __xr_page
         })

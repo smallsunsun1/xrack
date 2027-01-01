@@ -110,9 +110,11 @@ pub(super) fn element<'a>(
     {
         let mut nested = scope.clone();
         for (name, (argument, declaration)) in &placement.slot_parameters {
-            let ty = scope.parameters.get(argument).ok_or_else(|| Diagnostic {
-                span: *declaration,
-                message: format!("slot argument {argument} is out of scope"),
+            let ty = scope.parameters.get(argument).ok_or_else(|| {
+                Diagnostic::new(
+                    *declaration,
+                    format!("slot argument {argument} is out of scope"),
+                )
             })?;
             nested.parameters.insert(name.clone(), ty.clone());
             nested.parameter_sites.insert(name.clone(), *declaration);
@@ -542,12 +544,9 @@ pub(super) fn element<'a>(
             )?,
             Member::Handler(h) if clipboard_parser && h.name == "clipboard-paste" => {}
             Member::Handler(h) if instance => {
-                let info = scope
-                    .callback_info(owner, &h.name)
-                    .ok_or_else(|| Diagnostic {
-                        span: h.span,
-                        message: format!("unknown callback `{kind}.{}`", h.name),
-                    })?;
+                let info = scope.callback_info(owner, &h.name).ok_or_else(|| {
+                    Diagnostic::new(h.span, format!("unknown callback `{kind}.{}`", h.name))
+                })?;
                 if !info.signature.signal && !handlers.insert(&h.name) {
                     return fail(h.span, "duplicate instance callback handler");
                 }

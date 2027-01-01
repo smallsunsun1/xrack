@@ -64,33 +64,32 @@ mod tests {
     #[test]
     fn completion_skips_partial_graphemes_and_single_line_control_characters() {
         let mut node = xrack_runtime::Node::new("ComboBox", None);
-        node.properties.insert(
+        node.write_input(
             "model",
-            vec!["e\u{301}lan".into(), "edit\n".into(), "editor".into()].into(),
+            vec![
+                "e\u{301}lan".to_owned(),
+                "edit\n".to_owned(),
+                "editor".to_owned(),
+            ],
         );
         assert_eq!(completion_value(&node, "e").as_deref(), Some("editor"));
-        node.properties
-            .insert("model", vec!["editor".into(), "e".into()].into());
+        node.write_input("model", vec!["editor".to_owned(), "e".to_owned()]);
         assert_eq!(completion_value(&node, "e"), None);
     }
 
     #[test]
     fn popup_reduces_padding_in_tight_space_before_overlapping_the_anchor() {
         let mut combo = Node::new("ComboBox", None);
-        combo
-            .properties
-            .insert("model", vec!["one".to_owned(); 10].into());
+        combo.write_input("model", vec!["one".to_owned(); 10]);
         let mut style = Node::new("ComboPopup", None);
         for (name, value) in [
             ("max-height", 120.0),
             ("row-height", 32.0),
             ("padding", 8.0),
         ] {
-            style
-                .properties
-                .insert(name, xrack_runtime::Length(value).into());
+            style.write_input(name, xrack_runtime::Length(value));
         }
-        combo.children.push(style);
+        combo.push_child(style);
         let popup = geometry(
             &combo,
             Rect::new(10.0, 10.0, 100.0, 35.0),
@@ -104,13 +103,9 @@ mod tests {
         assert_eq!(popup.visible, 1);
         assert_eq!(popup.rows.height, 32.0);
 
-        let style = &mut combo.children[0];
-        style
-            .properties
-            .insert("width", xrack_runtime::Percent(1.25).into());
-        style
-            .properties
-            .insert("max-height", xrack_runtime::Percent(0.5).into());
+        let style = &mut combo.children_mut()[0];
+        style.write_input("width", xrack_runtime::Percent(1.25));
+        style.write_input("max-height", xrack_runtime::Percent(0.5));
         let popup = geometry(
             &combo,
             Rect::new(10.0, 10.0, 100.0, 20.0),
@@ -127,9 +122,7 @@ mod tests {
     #[test]
     fn choice_popup_moves_sideways_when_it_can_fit_more_complete_rows() {
         let mut combo = Node::new("ComboBox", None);
-        combo
-            .properties
-            .insert("model", vec!["one".to_owned(); 10].into());
+        combo.write_input("model", vec!["one".to_owned(); 10]);
         let viewport = Rect::new(0.0, 0.0, 400.0, 210.0);
         let anchor = Rect::new(120.0, 60.0, 100.0, 40.0);
         let keyboard = Rect::new(140.0, 30.0, 160.0, 160.0);
@@ -283,13 +276,20 @@ impl ComboGeometry {
 
     fn indicator_size(indicator: &Node) -> Size {
         Size::new(
-            indicator.length("width").unwrap_or(16.0).max(0.0),
-            indicator.length("height").unwrap_or(16.0).max(0.0),
+            indicator
+                .length(xrack_runtime::PropertyId::WIDTH)
+                .unwrap_or(16.0)
+                .max(0.0),
+            indicator
+                .length(xrack_runtime::PropertyId::HEIGHT)
+                .unwrap_or(16.0)
+                .max(0.0),
         )
     }
 
     pub(crate) fn preferred_size(
         node: &Node,
+        props: &xrack_runtime::ComboBoxProperties,
         available: Size,
         text: &mut dyn crate::item::LayoutServices,
     ) -> Size {
@@ -297,7 +297,7 @@ impl ComboGeometry {
             .control_part(ItemKind::ComboIndicator)
             .map(Self::indicator_size);
         let trigger = Self::trigger_width(indicator);
-        let (entry_width, vertical_padding) = if xrack_runtime::combo_editable(node) {
+        let (entry_width, vertical_padding) = if props.editable {
             let padding = crate::linear::Padding::for_editor(node).size();
             (116.0 + padding.width, padding.height)
         } else {
@@ -470,7 +470,11 @@ impl PopupMetrics {
         Self {
             row_height,
             padding,
-            scroll_indicator: style.is_some_and(|style| style.boolean("scroll-indicator", false)),
+            scroll_indicator: style.is_some_and(|style| {
+                style
+                    .field(xrack_runtime::fields::combo_popup::SCROLL_INDICATOR)
+                    .unwrap_or(false)
+            }),
         }
     }
 
@@ -713,7 +717,7 @@ impl ChoicePopup {
         }
         let current = combo_index(node);
         let index = node
-            .text("edit-text")
+            .field(xrack_runtime::fields::combo_box::EDIT_TEXT)
             .filter(|draft| combo_editable(node) && !draft.is_empty())
             .filter(|draft| combo_text(node) != *draft)
             .and_then(|draft| {

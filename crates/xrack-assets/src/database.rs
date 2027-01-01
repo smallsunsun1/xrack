@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     marker::PhantomData,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     rc::Rc,
 };
 use xrack_runtime::SceneToken;
@@ -23,11 +23,7 @@ pub struct AssetDatabase(BTreeMap<String, AssetSource>);
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid resource manifest")
 }
-pub(crate) fn safe(path: &Path) -> bool {
-    path.to_str()
-        .is_some_and(|s| !s.is_empty() && !s.contains([':', '\\', '\0']))
-        && path.components().all(|c| matches!(c, Component::Normal(_)))
-}
+use crate::project::bundle::safe;
 
 // Path::join and directory scans return native separators. Convert only
 // paths supplied by a local importer. Never repair a serialized manifest
@@ -36,7 +32,9 @@ pub(crate) fn safe(path: &Path) -> bool {
 fn registered_path(path: PathBuf) -> PathBuf {
     if let Some(s) = path.to_str()
         && s.contains('\\')
-        && path.components().all(|c| matches!(c, Component::Normal(_)))
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
     {
         return PathBuf::from(s.replace('\\', "/"));
     }

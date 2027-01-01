@@ -1,4 +1,6 @@
 mod paint_nodes;
+mod parts;
+mod parts_backends;
 
 use paint_fixtures::{TestResult, dashboard_scene};
 use std::rc::Rc;
@@ -140,12 +142,11 @@ fn independently_updated_tiles_keep_disjoint_damage_regions() -> TestResult {
     let mut scene = dashboard_scene(20, 20, false);
     let mut wide = Node::new(ItemKind::Rectangle, None);
     for (name, value) in [("x", 7.0), ("y", 170.0), ("width", 35.0), ("height", 3.0)] {
-        wide.properties.insert(name, Length(value).into());
+        wide.write_input(name, Length(value));
     }
-    wide.properties
-        .insert("background", Color(0xf8e2aaff).into());
+    wide.write_input("background", Color(0xf8e2aaff));
     wide.mark_paint_only_background();
-    scene.children.push(wide);
+    scene.push_child(wide);
     let input = Interaction::default();
     let layout = Rc::new(harness.incremental.layout_with_input(
         &scene,
@@ -161,13 +162,12 @@ fn independently_updated_tiles_keep_disjoint_damage_regions() -> TestResult {
     for frame in 0..2 {
         for offset in 0..63 {
             let tint = Color(0x204860ff + (frame * 63 + offset) * 0x01010000);
-            scene.children[0].children[((offset * 31 + 1) % 400) as usize]
-                .properties
-                .insert("background", tint.into());
+            scene.children_mut()[0].children_mut()[((offset * 31 + 1) % 400) as usize]
+                .write_input("background", tint);
         }
-        scene.children[1].properties.insert(
+        scene.children_mut()[1].write_input(
             "background",
-            Color([0x2745a4ff, 0x73a828ff][frame as usize]).into(),
+            Color([0x2745a4ff, 0x73a828ff][frame as usize]),
         );
         let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
         let WindowDamage::PartialRegions(regions) = work else {
@@ -199,9 +199,12 @@ fn independently_updated_tiles_keep_disjoint_damage_regions() -> TestResult {
         assert_eq!(harness.sample.gpu_submissions, 1);
     }
     let recolor_cluster = |scene: &mut Node, frame: u32| {
-        for (index, tile) in scene.children[0].children[..128].iter_mut().enumerate() {
+        for (index, tile) in scene.children_mut()[0].children_mut()[..128]
+            .iter_mut()
+            .enumerate()
+        {
             let color = Color(0x22553dff + (index as u32 + frame * 4) * 0x01008000);
-            tile.properties.insert("background", color.into());
+            tile.write_input("background", color);
         }
     };
     for frame in 0..2 {
@@ -223,15 +226,11 @@ fn independently_updated_tiles_keep_disjoint_damage_regions() -> TestResult {
 
     let mut overlay = Node::new(ItemKind::Rectangle, None);
     for (name, value) in [("x", 76.0), ("y", 2.0), ("width", 90.0), ("height", 28.0)] {
-        overlay.properties.insert(name, Length(value).into());
+        overlay.write_input(name, Length(value));
     }
-    overlay
-        .properties
-        .insert("border-radius", Length(3.0).into());
-    overlay
-        .properties
-        .insert("background", Color(0x74365c99).into());
-    scene.children[0].children.push(overlay);
+    overlay.write_input("border-radius", Length(3.0));
+    overlay.write_input("background", Color(0x74365c99));
+    scene.children_mut()[0].push_child(overlay);
     let layout = Rc::new(harness.incremental.layout_with_input(
         &scene,
         Size::new(320.0, 200.0),
@@ -275,15 +274,15 @@ fn scattered_updates_remain_independent_past_the_compaction_threshold() -> TestR
         WindowDamage::Full
     );
     for (frame, updates) in [128, 256].into_iter().enumerate() {
-        for (index, tile) in scene.children[0]
-            .children
+        for (index, tile) in scene.children_mut()[0]
+            .children_mut()
             .iter_mut()
             .enumerate()
             .filter(|(index, _)| (index / 24 + index % 24) % 2 == 0)
             .take(updates)
         {
             let color = Color(0x1b284cff + (index + frame) as u32 * 0x00010300);
-            tile.properties.insert("background", color.into());
+            tile.write_input("background", color);
         }
         let (work, _) = harness.compare_prepared(&scene, &layout, &input, frame == 0)?;
         let WindowDamage::PartialRegions(regions) = work else {
@@ -313,9 +312,7 @@ fn scattered_updates_remain_independent_past_the_compaction_threshold() -> TestR
         .take(128);
     for index in clustered.chain(scattered) {
         let color = Color(0x21357bff + index as u32 * 0x00020100);
-        scene.children[0].children[index]
-            .properties
-            .insert("background", color.into());
+        scene.children_mut()[0].children_mut()[index].write_input("background", color);
     }
     let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert!(matches!(work, WindowDamage::PartialRegions(_)), "{work:?}");
@@ -362,9 +359,7 @@ fn large_mixed_damage_shares_the_canvas_pass_without_changing_pixels() -> TestRe
     {
         for offset in 0..256 {
             let index = (13 + offset * 341) % 4096;
-            scene.children[0].children[index]
-                .properties
-                .insert("background", tint.into());
+            scene.children_mut()[0].children_mut()[index].write_input("background", tint);
         }
         let (work, _) = harness.compare_prepared(&scene, &layout, &input, frame == 0)?;
         let WindowDamage::PartialRegions(regions) = work else {
@@ -404,25 +399,23 @@ fn flat_opaque_rectangles_replay_local_damage_in_paint_order() -> TestResult {
     let rectangle = |x, y, width, height, color: Color| {
         let mut node = Node::new("Rectangle", None);
         for (name, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
-            node.properties.insert(name, Length(value).into());
+            node.write_input(name, Length(value));
         }
-        node.properties.insert("background", color.into());
+        node.write_input("background", color);
         node
     };
     let mut scene = Node::new("Window", None);
-    scene
-        .properties
-        .insert("background", Color(0xffffffff).into());
+    scene.write_input("background", Color(0xffffffff));
     // The first child paints last and overlaps the tile that will change.
     let mut foreground = rectangle(21.0, 4.0, 10.0, 8.0, Color(0x45acdbff));
-    foreground.properties.insert("z", 10.0.into());
-    scene.children.push(foreground);
+    foreground.write_input("z", 10.0);
+    scene.push_child(foreground);
     for index in 0..240 {
         let x = 2.0 + 16.0 * f64::from(index % 20);
         let y = 2.0 + 16.0 * f64::from(index / 20);
         let mut tile = rectangle(x, y, 12.0, 12.0, Color(0x923bb1ff));
         tile.mark_paint_only_background();
-        scene.children.push(tile);
+        scene.push_child(tile);
     }
 
     let input = Interaction::default();
@@ -441,23 +434,17 @@ fn flat_opaque_rectangles_replay_local_damage_in_paint_order() -> TestResult {
     let layout = prepare(&mut cache, &mut harness.incremental, &scene);
     let (work, initial) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert_eq!(work, WindowDamage::Full);
-    Rc::make_mut(&mut scene).children[2]
-        .properties
-        .insert("background", Color(0xd4612dff).into());
+    Rc::make_mut(&mut scene).children_mut()[2].write_input("background", Color(0xd4612dff));
     let layout = prepare(&mut cache, &mut harness.incremental, &scene);
     let (work, recolored) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert_small(work, [320, 200]);
     assert_ne!(initial, recolored);
     assert_eq!(harness.sample.window_geometry_builds, 0);
 
-    let children = &mut Rc::make_mut(&mut scene).children;
-    children[2].properties.insert("x", Length(19.0).into());
-    children[2]
-        .properties
-        .insert("background", Color(0xd49b51ff).into());
-    children[61]
-        .properties
-        .insert("background", Color(0x719742ff).into());
+    let children = Rc::make_mut(&mut scene).children_mut();
+    children[2].write_input("x", Length(19.0));
+    children[2].write_input("background", Color(0xd49b51ff));
+    children[61].write_input("background", Color(0x719742ff));
     let layout = prepare(&mut cache, &mut harness.incremental, &scene);
     let (work, moved) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert!(matches!(work, WindowDamage::PartialRegions(_)), "{work:?}");
@@ -467,46 +454,35 @@ fn flat_opaque_rectangles_replay_local_damage_in_paint_order() -> TestResult {
 
     // Prepare without painting, then move another tile into a new grid cell.
     // The painter must include both changes when its last frame is older.
-    Rc::make_mut(&mut scene).children[50]
-        .properties
-        .insert("x", Length(147.0).into());
+    Rc::make_mut(&mut scene).children_mut()[50].write_input("x", Length(147.0));
     prepare(&mut cache, &mut harness.incremental, &scene);
-    Rc::make_mut(&mut scene).children[2]
-        .properties
-        .insert("x", Length(48.0).into());
+    Rc::make_mut(&mut scene).children_mut()[2].write_input("x", Length(48.0));
     let layout = prepare(&mut cache, &mut harness.incremental, &scene);
     let (work, moved_across_cells) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert!(matches!(work, WindowDamage::PartialRegions(_)), "{work:?}");
     assert_ne!(moved, moved_across_cells);
     assert_eq!(harness.sample.window_geometry_builds, 0);
 
-    Rc::make_mut(&mut scene).children[2]
-        .properties
-        .insert("background", Color(0x6a914cff).into());
+    Rc::make_mut(&mut scene).children_mut()[2].write_input("background", Color(0x6a914cff));
     let (work, recolored_after_move) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert_small(work, [320, 200]);
     assert_ne!(moved_across_cells, recolored_after_move);
     assert_eq!(harness.sample.window_geometry_builds, 0);
 
     // A subpixel edge takes the usual antialiased paint path.
-    Rc::make_mut(&mut scene).children[2]
-        .properties
-        .insert("x", Length(48.25).into());
+    Rc::make_mut(&mut scene).children_mut()[2].write_input("x", Length(48.25));
     let layout = prepare(&mut cache, &mut harness.incremental, &scene);
     let (_, fractional) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert_ne!(recolored_after_move, fractional);
     assert_eq!(harness.sample.window_geometry_builds, 1);
 
-    Rc::make_mut(&mut scene).children[2]
-        .properties
-        .insert("x", Length(48.0).into());
+    Rc::make_mut(&mut scene).children_mut()[2].write_input("x", Length(48.0));
     let layout = prepare(&mut cache, &mut harness.incremental, &scene);
     harness.compare_prepared(&scene, &layout, &input, true)?;
 
-    let tile = &mut Rc::make_mut(&mut scene).children[2];
-    tile.properties.insert("x", Length(49.0).into());
-    tile.properties
-        .insert("background", Color(0x6a914c80).into());
+    let tile = &mut Rc::make_mut(&mut scene).children_mut()[2];
+    tile.write_input("x", Length(49.0));
+    tile.write_input("background", Color(0x6a914c80));
     let layout = prepare(&mut cache, &mut harness.incremental, &scene);
     let (_, translucent) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert_ne!(recolored_after_move, translucent);
@@ -535,14 +511,12 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
     let placed = |kind, x, y, width, height| {
         let mut node = Node::new(kind, None);
         for (key, length) in [("x", x), ("y", y), ("width", width), ("height", height)] {
-            node.properties.insert(key, Length(length).into());
+            node.write_input(key, Length(length));
         }
         node
     };
     let mut scene = Node::new("Window", None);
-    scene
-        .properties
-        .insert("background", Color(0xf8f8fcff).into());
+    scene.write_input("background", Color(0xf8f8fcff));
     for index in 0..240 {
         let mut tile = placed(
             "Rectangle",
@@ -551,25 +525,21 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
             12.0,
             12.0,
         );
-        tile.properties
-            .insert("background", Color(0x458abaff).into());
+        tile.write_input("background", Color(0x458abaff));
         tile.mark_paint_only_background();
-        scene.children.push(tile);
+        scene.push_child(tile);
     }
     let mut card = placed("Rectangle", 16.0, 1.0, 46.0, 27.0);
-    card.properties
-        .insert("background", Color(0x68308f88).into());
-    card.properties.insert("border-radius", Length(6.0).into());
+    card.write_input("background", Color(0x68308f88));
+    card.write_input("border-radius", Length(6.0));
     let mut shade = placed("Rectangle", 24.0, 4.0, 43.0, 22.0);
-    shade
-        .properties
-        .insert("background", Color(0xdda16377).into());
+    shade.write_input("background", Color(0xdda16377));
     let mut label = placed("Label", 17.0, 1.0, 59.0, 18.0);
-    label.properties.insert("text", "Status".to_owned().into());
-    label.properties.insert("color", Color(0x312642ff).into());
+    label.write_input("text", "Status".to_owned());
+    label.write_input("color", Color(0x312642ff));
     let mut button = placed("Button", 200.0, 125.0, 68.0, 30.0);
-    button.properties.insert("text", "Apply".to_owned().into());
-    scene.children.extend([card, shade, label, button]);
+    button.write_input("text", "Apply".to_owned());
+    scene.extend_children([card, shade, label, button]);
 
     let mut scene = Rc::new(scene);
     let mut input = Interaction::default();
@@ -590,9 +560,7 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
     assert_eq!(work, WindowDamage::Full);
     // Exercise both a tile underneath the overlays and a distant tile.
     for index in [1, 189] {
-        Rc::make_mut(&mut scene).children[index]
-            .properties
-            .insert("background", Color(0x4bb564ff).into());
+        Rc::make_mut(&mut scene).children_mut()[index].write_input("background", Color(0x4bb564ff));
         layout = prepare(&mut cache, &mut harness.incremental, &scene, &input);
         let (work, updated) = harness.compare_prepared(&scene, &layout, &input, true)?;
         assert_small(work, [320, 200]);
@@ -604,9 +572,7 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
     // A moving tile and an unrelated hover both contribute to the same plan.
     input.pointer_move(&scene, &layout, Point { x: 231.0, y: 137.0 });
     assert!(input.is_hovered(&[243]));
-    Rc::make_mut(&mut scene).children[1]
-        .properties
-        .insert("x", Length(19.0).into());
+    Rc::make_mut(&mut scene).children_mut()[1].write_input("x", Length(19.0));
     let layout = prepare(&mut cache, &mut harness.incremental, &scene, &input);
     let (work, moved) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert!(matches!(work, WindowDamage::PartialRegions(_)), "{work:?}");
@@ -615,9 +581,7 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
 
     input.pointer_move(&scene, &layout, Point { x: 319.0, y: 199.0 });
     assert!(!input.is_hovered(&[243]));
-    Rc::make_mut(&mut scene).children[1]
-        .properties
-        .insert("x", Length(18.0).into());
+    Rc::make_mut(&mut scene).children_mut()[1].write_input("x", Length(18.0));
     let layout = prepare(&mut cache, &mut harness.incremental, &scene, &input);
     let (work, restored) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert!(matches!(work, WindowDamage::PartialRegions(_)), "{work:?}");
@@ -633,9 +597,7 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
         let state = step % tints.len();
         // Only one of these disjoint regions has translucent paint.
         for index in changed_tiles {
-            Rc::make_mut(&mut scene).children[index]
-                .properties
-                .insert("background", tints[state].into());
+            Rc::make_mut(&mut scene).children_mut()[index].write_input("background", tints[state]);
         }
         let (work, pixels) = harness.compare_prepared(&scene, &layout, &input, step % 2 == 0)?;
         let WindowDamage::PartialRegions(regions) = work else {
@@ -661,13 +623,9 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
         }
     }
     // New foreground content invalidates pixels recorded for an earlier scene.
-    Rc::make_mut(&mut scene).children[242]
-        .properties
-        .insert("text", "Updated".to_owned().into());
+    Rc::make_mut(&mut scene).children_mut()[242].write_input("text", "Updated".to_owned());
     for index in changed_tiles {
-        Rc::make_mut(&mut scene).children[index]
-            .properties
-            .insert("background", tints[0].into());
+        Rc::make_mut(&mut scene).children_mut()[index].write_input("background", tints[0]);
     }
     let layout = prepare(&mut cache, &mut harness.incremental, &scene, &input);
     let (_, updated) = harness.compare_prepared(&scene, &layout, &input, true)?;
@@ -676,21 +634,17 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
 
     // Keep the full rectangle batch when a separate opacity would be
     // rounded to a byte by the color atlas.
-    Rc::make_mut(&mut scene).children.truncate(240);
+    Rc::make_mut(&mut scene).truncate_children(240);
     let mut shade = placed("Rectangle", 20.0, 4.0, 6.0, 6.0);
-    shade
-        .properties
-        .insert("background", Color(0xcca052ff).into());
-    shade.properties.insert("opacity", 0.433.into());
-    Rc::make_mut(&mut scene).children.push(shade);
+    shade.write_input("background", Color(0xcca052ff));
+    shade.write_input("opacity", 0.433);
+    Rc::make_mut(&mut scene).push_child(shade);
     harness.incremental.set_window_damage_forced(false);
     harness.incremental.set_window_damage_forced(true);
     let input = Interaction::default();
     let layout = prepare(&mut cache, &mut harness.incremental, &scene, &input);
     harness.compare_prepared(&scene, &layout, &input, true)?;
-    Rc::make_mut(&mut scene).children[1]
-        .properties
-        .insert("background", Color(0x3d5267ff).into());
+    Rc::make_mut(&mut scene).children_mut()[1].write_input("background", Color(0x3d5267ff));
     let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert_eq!(work, WindowDamage::Full);
     Ok(())
@@ -717,39 +671,37 @@ fn nested_opaque_panels_repaint_only_intersecting_tiles_and_surfaces() -> TestRe
     let rectangle = |x, y, width, height, tint: Color| {
         let mut node = Node::new("Rectangle", None);
         for (name, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
-            node.properties.insert(name, Length(value).into());
+            node.write_input(name, Length(value));
         }
-        node.properties.insert("background", tint.into());
+        node.write_input("background", tint);
         node
     };
     let mut outer = rectangle(0.0, 0.0, 318.0, 197.0, Color(0xe6edf6ff));
-    outer.properties.insert("clip", true.into());
+    outer.write_input("clip", true);
     let mut inner = rectangle(4.0, 4.0, 304.0, 180.0, Color(0xf2f5faff));
-    inner.properties.insert("clip", true.into());
+    inner.write_input("clip", true);
     for index in 0..240 {
         let x = 2.0 + 16.0 * f64::from(index % 20);
         let y = 2.0 + 16.0 * f64::from(index / 20);
         let mut tile = rectangle(x, y, 12.0, 12.0, Color(0x5092bbff));
         tile.mark_paint_only_background();
-        inner.children.push(tile);
+        inner.push_child(tile);
     }
-    outer.children.push(inner);
+    outer.push_child(inner);
 
     // This panel partially covers the first tile. Its text is away from the
     // update, so only the panel fill should repaint over the tile.
     let mut cover = rectangle(12.0, 4.0, 128.0, 36.0, Color(0x39465fff));
-    cover.properties.insert("clip", true.into());
+    cover.write_input("clip", true);
     let mut label = Node::new("Label", None);
     for (name, value) in [("x", 28.0), ("y", 5.0), ("width", 96.0), ("height", 20.0)] {
-        label.properties.insert(name, Length(value).into());
+        label.write_input(name, Length(value));
     }
-    label.properties.insert("text", "Summary".to_owned().into());
-    cover.children.push(label);
+    label.write_input("text", "Summary".to_owned());
+    cover.push_child(label);
     let mut scene = Node::new("Window", None);
-    scene
-        .properties
-        .insert("background", Color(0xf9fafcff).into());
-    scene.children.extend([outer, cover]);
+    scene.write_input("background", Color(0xf9fafcff));
+    scene.extend_children([outer, cover]);
 
     let input = Interaction::default();
     let viewport = Size::new(320.0, 200.0);
@@ -780,9 +732,8 @@ fn nested_opaque_panels_repaint_only_intersecting_tiles_and_surfaces() -> TestRe
             (19, false, 0),
             (165, true, 12 * 12 * 4),
         ] {
-            Rc::make_mut(&mut scene).children[0].children[0].children[index]
-                .properties
-                .insert("background", Color(0xab6e24ff).into());
+            Rc::make_mut(&mut scene).children_mut()[0].children_mut()[0].children_mut()[index]
+                .write_input("background", Color(0xab6e24ff));
             layout = prepare(&mut cache, &mut harness.incremental, &scene);
             let (work, pixels) = harness.compare_prepared(&scene, &layout, &input, true)?;
             if visible {
@@ -801,9 +752,8 @@ fn nested_opaque_panels_repaint_only_intersecting_tiles_and_surfaces() -> TestRe
             (19, 307.0, false, 0),
             (19, 298.0, true, 1),
         ] {
-            Rc::make_mut(&mut scene).children[0].children[0].children[index]
-                .properties
-                .insert("x", Length(x).into());
+            Rc::make_mut(&mut scene).children_mut()[0].children_mut()[0].children_mut()[index]
+                .write_input("x", Length(x));
             layout = prepare(&mut cache, &mut harness.incremental, &scene);
             let (work, pixels) = harness.compare_prepared(&scene, &layout, &input, true)?;
             if visible {
@@ -852,37 +802,30 @@ fn background_updates_reuse_geometry_and_remain_dirty_across_a_rebuild() -> Test
     };
     harness.incremental.set_window_damage_forced(true);
     let mut scene = Node::new("Window", None);
-    scene
-        .properties
-        .insert("background", Color(0x18202bff).into());
+    scene.write_input("background", Color(0x18202bff));
     let mut badge = Node::new("Rectangle", None);
     for (name, value) in [("x", 8.0), ("y", 8.0), ("width", 56.0), ("height", 14.0)] {
-        badge.properties.insert(name, Length(value).into());
+        badge.write_input(name, Length(value));
     }
     let first = Color(0x57cf82a0);
-    badge.properties.insert("background", first.into());
+    badge.write_input("background", first);
     badge.mark_paint_only_background();
-    scene.children.push(badge);
+    scene.push_child(badge);
 
     let mut card = Node::new("Rectangle", None);
     for (name, value) in [("x", 120.0), ("y", 65.0), ("width", 96.0), ("height", 40.0)] {
-        card.properties.insert(name, Length(value).into());
+        card.write_input(name, Length(value));
     }
-    card.properties
-        .insert("background", Color(0xe8edf3ff).into());
+    card.write_input("background", Color(0xe8edf3ff));
     let mut label = Node::new("Text", None);
-    label.properties.insert("text", "Static".to_owned().into());
-    card.children.push(label);
-    scene.children.push(card);
+    label.write_input("text", "Static".to_owned());
+    card.push_child(label);
+    scene.push_child(card);
     for index in 1..8 {
         let mut badge = scene.children[0].clone();
-        badge
-            .properties
-            .insert("x", Length(8.0 + 72.0 * f64::from(index % 4)).into());
-        badge
-            .properties
-            .insert("y", Length(8.0 + 24.0 * f64::from(index / 4)).into());
-        scene.children.push(badge);
+        badge.write_input("x", Length(8.0 + 72.0 * f64::from(index % 4)));
+        badge.write_input("y", Length(8.0 + 24.0 * f64::from(index / 4)));
+        scene.push_child(badge);
     }
 
     let input = Interaction::default();
@@ -896,9 +839,7 @@ fn background_updates_reuse_geometry_and_remain_dirty_across_a_rebuild() -> Test
         harness.compare_prepared(&scene, &layout, &input, true)?.0,
         WindowDamage::Full
     );
-    scene.children[0]
-        .properties
-        .insert("background", Color(0xf2ab567a).into());
+    scene.children_mut()[0].write_input("background", Color(0xf2ab567a));
     assert_small(
         harness.compare_prepared(&scene, &layout, &input, true)?.0,
         [640, 400],
@@ -912,9 +853,7 @@ fn background_updates_reuse_geometry_and_remain_dirty_across_a_rebuild() -> Test
     // Separate paint-only updates can fill the history without filling the
     // current frame's damage. Keep using the prepared geometry in that case.
     for index in 2..scene.children.len() {
-        scene.children[index]
-            .properties
-            .insert("background", Color(0x5d94aba0).into());
+        scene.children_mut()[index].write_input("background", Color(0x5d94aba0));
         assert_small(
             harness.compare_prepared(&scene, &layout, &input, true)?.0,
             [640, 400],
@@ -924,12 +863,8 @@ fn background_updates_reuse_geometry_and_remain_dirty_across_a_rebuild() -> Test
 
     // The rebuilt geometry has the same badge color as the original index.
     // The current backing still contains the second color and needs repainting.
-    scene.children[0]
-        .properties
-        .insert("background", first.into());
-    scene.children[1]
-        .properties
-        .insert("x", Length(128.0).into());
+    scene.children_mut()[0].write_input("background", first);
+    scene.children_mut()[1].write_input("x", Length(128.0));
     let (work, _) = harness.compare(&scene, &input, true)?;
     assert!(matches!(
         work,
@@ -1198,9 +1133,7 @@ fn window_damage_keeps_direct_frames_off_the_backing() -> TestResult {
     // Full-damage frames discard the pixel baseline, even when re-use is forced.
     let mut previous = Vec::new();
     for color in [0x667799ff, 0x334455ff].into_iter().cycle().take(12) {
-        scene
-            .properties
-            .insert("background", xrack_runtime::Color(color).into());
+        scene.write_input("background", xrack_runtime::Color(color));
         let (work, pixels) = harness.compare(&scene, &input, false)?;
         assert_eq!(work, WindowDamage::Full);
         assert_ne!(pixels, previous);
@@ -1233,9 +1166,7 @@ fn window_damage_keeps_direct_frames_off_the_backing() -> TestResult {
     ] {
         harness.width = width;
         harness.format = format;
-        scene
-            .properties
-            .insert("width", Length(f64::from(width)).into());
+        scene.write_input("width", Length(f64::from(width)));
         assert_eq!(
             harness.compare(&scene, &input, false)?.0,
             WindowDamage::Full
@@ -1284,25 +1215,22 @@ fn an_idle_scroll_view_repaints_after_programmatic_scroll_and_a_late_child_edit(
     );
     let mut view = Node::new("ScrollView", None);
     view.set_viewport_handle(&viewport);
-    view.properties.insert("width", Length(96.0).into());
-    view.properties.insert("height", Length(64.0).into());
+    view.write_input("width", Length(96.0));
+    view.write_input("height", Length(64.0));
     for name in ["horizontal-scroll-bar-policy", "vertical-scroll-bar-policy"] {
-        view.properties
-            .insert(name, ScrollBarPolicy::AlwaysOff.into());
+        view.write_input(name, ScrollBarPolicy::AlwaysOff);
     }
     for index in 0..128_u32 {
         let mut row = Node::new("Rectangle", None);
-        row.properties
-            .insert("y", Length(f64::from(index) * 16.0).into());
-        row.properties.insert("width", Length(96.0).into());
-        row.properties.insert("height", Length(16.0).into());
-        row.properties
-            .insert("background", Color(0x214078ff + (index << 16)).into());
+        row.write_input("y", Length(f64::from(index) * 16.0));
+        row.write_input("width", Length(96.0));
+        row.write_input("height", Length(16.0));
+        row.write_input("background", Color(0x214078ff + (index << 16)));
         row.mark_paint_only_background();
-        view.children.push(row);
+        view.push_child(row);
     }
     let mut scene = Node::new("Window", None);
-    scene.children.push(view);
+    scene.push_child(view);
     let mut badge = Node::new("Rectangle", None);
     for (name, length) in [
         ("x", 180.0),
@@ -1310,19 +1238,15 @@ fn an_idle_scroll_view_repaints_after_programmatic_scroll_and_a_late_child_edit(
         ("width", 30.0),
         ("height", 18.0),
     ] {
-        badge.properties.insert(name, Length(length).into());
+        badge.write_input(name, Length(length));
     }
-    badge
-        .properties
-        .insert("background", Color(0x8892d6ff).into());
-    scene.children.push(badge);
+    badge.write_input("background", Color(0x8892d6ff));
+    scene.push_child(badge);
     let input = Interaction::default();
     let (work, first) = harness.compare(&scene, &input, true)?;
     assert_eq!(work, WindowDamage::Full);
 
-    scene.children[1]
-        .properties
-        .insert("x", Length(190.0).into());
+    scene.children_mut()[1].write_input("x", Length(190.0));
     let (work, moved) = harness.compare(&scene, &input, false)?;
     assert!(
         matches!(work, WindowDamage::Partial { x, .. } if x >= 96),
@@ -1341,9 +1265,7 @@ fn an_idle_scroll_view_repaints_after_programmatic_scroll_and_a_late_child_edit(
     assert_small(work, [320, 200]);
     assert_ne!(moved, scrolled);
 
-    scene.children[0].children[127]
-        .properties
-        .insert("background", Color(0x4332f8ff).into());
+    scene.children_mut()[0].children_mut()[127].write_input("background", Color(0x4332f8ff));
     let (work, edited) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert_small(work, [320, 200]);
     assert_ne!(scrolled, edited);
@@ -1529,9 +1451,7 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
             // Changing the background itself affects the entire Pane, so
             // its new paint must not be limited to the last hover region.
             let mut recolored = scene.as_ref().clone();
-            recolored.children[0]
-                .properties
-                .insert("background", xrack_runtime::Color(0x624a34ff).into());
+            recolored.children_mut()[0].write_input("background", xrack_runtime::Color(0x624a34ff));
             let (work, recolored) = harness.compare_prepared(&recolored, &relaid, &input, false)?;
             assert_eq!(work, WindowDamage::Full);
             assert_ne!(recolored, idle);
@@ -1539,15 +1459,13 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
             // A translucent group across both buttons joins the regions
             // and is replayed once even when both hover states change.
             let mut overlap_scene = scene.as_ref().clone();
-            overlap_scene.children[0].children.truncate(2);
+            overlap_scene.children_mut()[0].truncate_children(2);
             let mut ribbon = Node::new("Rectangle", None);
             for (name, value) in [("x", 8.0), ("y", 41.0), ("width", 384.0), ("height", 38.0)] {
-                ribbon.properties.insert(name, Length(value).into());
+                ribbon.write_input(name, Length(value));
             }
-            ribbon
-                .properties
-                .insert("background", xrack_runtime::Color(0x52a0e288).into());
-            overlap_scene.children[0].children.insert(0, ribbon);
+            ribbon.write_input("background", xrack_runtime::Color(0x52a0e288));
+            overlap_scene.children_mut()[0].insert_child(0, ribbon);
             harness.incremental.set_window_damage_forced(false);
             harness.incremental.set_window_damage_forced(true);
             let mut input = Interaction::default();
@@ -1576,8 +1494,8 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
             // exactly. It must not pull the lower half of the window into a
             // scroll repaint.
             let mut touching = scene.as_ref().clone();
-            let children = &mut touching.children[0].children;
-            children.retain(|node| node.kind == ItemKind::ScrollView);
+            let container = &mut touching.children_mut()[0];
+            container.retain_children(|node| node.kind == ItemKind::ScrollView);
             let mut adjacent = Node::new("Pane", None);
             for (name, value) in [
                 ("x", 0.0),
@@ -1587,12 +1505,10 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
                 ("border-radius", 4.0),
                 ("border-width", 1.0),
             ] {
-                adjacent.properties.insert(name, Length(value).into());
+                adjacent.write_input(name, Length(value));
             }
-            adjacent
-                .properties
-                .insert("background", xrack_runtime::Color(0xa34168ff).into());
-            children.push(adjacent);
+            adjacent.write_input("background", xrack_runtime::Color(0xa34168ff));
+            container.push_child(adjacent);
             harness.incremental.set_window_damage_forced(false);
             harness.incremental.set_window_damage_forced(true);
             let mut input = Interaction::default();
@@ -1799,20 +1715,16 @@ fn custom_items_replay_local_damage_and_expire_with_the_registration() -> TestRe
     };
     harness.incremental.set_window_damage_forced(true);
     let mut scene = Node::new(ItemKind::Window, None);
-    scene
-        .properties
-        .insert("background", Color(0x112233ff).into());
+    scene.write_input("background", Color(0x112233ff));
     let handles = [GeometryHandle::default(), GeometryHandle::default()];
     for (x, handle) in [20., 200.].into_iter().zip(&handles) {
         let mut badge = Node::new(ItemKind::CustomItem, None);
         badge.set_geometry_handle(handle);
-        badge
-            .properties
-            .insert("implementation", "damage-badge".to_owned().into());
+        badge.write_input("implementation", "damage-badge".to_owned());
         for (key, n) in [("x", x), ("y", 20.), ("width", 40.), ("height", 32.)] {
-            badge.properties.insert(key, Length(n).into());
+            badge.write_input(key, Length(n));
         }
-        scene.children.push(badge);
+        scene.push_child(badge);
     }
     let input = Interaction::default();
     let prepared = Rc::new(harness.incremental.layout_with_input(
@@ -1827,9 +1739,7 @@ fn custom_items_replay_local_damage_and_expire_with_the_registration() -> TestRe
     let (work, _) = harness.compare_prepared(&scene, &prepared, &input, true)?;
     assert_eq!(work, WindowDamage::Unchanged);
     let before = harness.incremental.paint_node_stats();
-    scene.children[0]
-        .properties
-        .insert("data", "hot".to_owned().into());
+    scene.children_mut()[0].write_input("data", "hot".to_owned());
     let (work, hot) = harness.compare_prepared(&scene, &prepared, &input, true)?;
     assert_small(work, [320, 200]);
     assert_eq!(harness.sample.window_geometry_builds, 0);
@@ -1837,7 +1747,7 @@ fn custom_items_replay_local_damage_and_expire_with_the_registration() -> TestRe
     let after = harness.incremental.paint_node_stats();
     assert_eq!(after.updates - before.updates, 1);
     assert_eq!(after.reuses, before.reuses, "the distant badge was culled");
-    scene.children[0].properties.insert("x", Length(28.).into());
+    scene.children_mut()[0].write_input("x", Length(28.));
     let (work, moved) = harness.compare(&scene, &input, true)?;
     assert_small(work, [320, 200]);
     assert_eq!(pixel(&moved, 20), [0x11, 0x22, 0x33, 255]);

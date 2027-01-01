@@ -1,12 +1,10 @@
 //! Overrides applied to local glTF node poses after clip blending.
 
-use std::sync::Arc;
-
 use nalgebra::Matrix3;
 
-use crate::{Quaternion3D, RecordValue, Value, VecModel, Vector3D};
+use crate::{Quaternion3D, Vector3D};
 
-use super::{MAX_ANIMATION_NODES, MeshNodeTransform, SceneMeshInputs, interpolate_rotation};
+use super::{MeshNodeTransform, interpolate_rotation};
 
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
@@ -39,31 +37,6 @@ impl MeshAnimationNodeOverride {
             scale,
             weight: weight.min(1.0) as f32,
         })
-    }
-
-    pub(crate) fn from_record(row: &RecordValue) -> Option<Self> {
-        let Value::String(selector) = row.field("node")? else {
-            return None;
-        };
-        let vector = |field| match row.field(field) {
-            Some(Value::Vector3D(vector)) => Some(*vector),
-            _ => None,
-        };
-        let rotation = match row.field("rotation") {
-            Some(Value::Quaternion3D(rotation)) => Some(*rotation),
-            _ => None,
-        };
-        let weight = match row.field("weight") {
-            Some(Value::Float(weight)) => *weight,
-            _ => 1.0,
-        };
-        Self::new(
-            selector,
-            vector("translation"),
-            rotation,
-            vector("scale"),
-            weight,
-        )
     }
 
     pub(super) fn apply(&self, transform: &mut MeshNodeTransform) {
@@ -130,17 +103,6 @@ fn decompose(columns: [[f32; 4]; 4]) -> Option<MeshNodeTransform> {
         rotation: [rotation.i, rotation.j, rotation.k, rotation.w],
         scale,
     })
-}
-
-#[doc(hidden)]
-pub fn prepare_animation_node_overrides<T: 'static>(
-    inputs: &SceneMeshInputs,
-    model: &VecModel<T>,
-    prepare: impl FnMut(&T) -> Option<MeshAnimationNodeOverride>,
-) -> Arc<[MeshAnimationNodeOverride]> {
-    inputs.remember(model);
-    let (_, overrides) = model.inspect_rows(0, MAX_ANIMATION_NODES, prepare);
-    overrides.into_iter().flatten().collect()
 }
 
 #[cfg(test)]

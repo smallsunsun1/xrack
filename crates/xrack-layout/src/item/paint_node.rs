@@ -1,7 +1,7 @@
 //! Built-ins describe local content here. Placement, clipping, and GPU objects
 //! stay on the renderer side of the item boundary.
 use super::visual::{Content, Drawing, ItemPaintNode};
-use super::{Item, ItemPaint, ItemRef, item};
+use super::{ItemPaint, ItemRef, TypedItem, item};
 use std::{any::Any, collections::BTreeMap, rc::Rc};
 use xrack_runtime::{Color, CustomItemRect, ItemKind, Node, PaintNode};
 
@@ -105,7 +105,7 @@ impl ItemPaintCache {
             None
         };
         let local = source.local_rect();
-        let next = handler.update_paint_node(PaintUpdate {
+        let next = handler.paint(PaintUpdate {
             cache: self,
             direct: direct.as_deref_mut(),
             node: source.node,
@@ -117,6 +117,13 @@ impl ItemPaintCache {
             direction: source.layout.layout_direction,
             bounds: CustomItemRect::new(0., 0., local.width, local.height),
         });
+        // A failed part recording replays the previous complete drawing,
+        // but the descriptor cannot count as clean on the next visit.
+        if let Content::Drawing { commands, .. } = &next.content
+            && commands.needs_recording()
+        {
+            return Rc::new(next);
+        }
         // Paths are private per mount. Resource-backed nodes with identical
         // state can share a descriptor even between different virtual rows.
         let entry = if let Some(slot) = direct {
@@ -214,6 +221,10 @@ impl Slot {
             update(&mut fresh);
             slot.paint = Rc::new(fresh);
         }
+        if slot.paint.needs_recording() {
+            slot.inputs = None;
+            return false;
+        }
         if let Some(previous) = slot
             .inputs
             .as_mut()
@@ -228,14 +239,18 @@ impl Slot {
 }
 
 pub(super) struct ColorPreview;
-impl Item for ColorPreview {
+impl TypedItem for ColorPreview {
+    type Properties = xrack_runtime::CommonProperties;
     fn paint_role(&self, _: &Node) -> ItemPaint {
         ItemPaint::LocalDrawing
     }
 
-    fn update_paint_node(&self, cx: PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         let bounds = cx.bounds;
-        let tint = cx.node.color("color").unwrap_or_default();
+        let tint = cx
+            .node
+            .color(xrack_runtime::PropertyId::COLOR)
+            .unwrap_or_default();
         let plan = cx.plain();
         cx.retain(plan, tint, |paint| {
             if let Some(xrack_runtime::CustomItemDrawing::Fill { bounds: old, .. }) =

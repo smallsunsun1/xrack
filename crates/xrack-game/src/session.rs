@@ -60,23 +60,48 @@ impl FixedTime {
     }
 }
 
+/// Complete simulation bookkeeping before returning a deferred presentation
+/// error. A failure in a simulation callback takes precedence because the
+/// caller must then retire the incomplete world.
+#[doc(hidden)]
+#[inline]
+pub fn after_simulation<T>(
+    result: Result<(), GameError>,
+    commit: impl FnOnce() -> Result<T, GameError>,
+) -> Result<T, GameError> {
+    match result {
+        Ok(()) => commit(),
+        Err(error @ GameError::Presentation(_)) => {
+            commit()?;
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub trait GameSession {
     fn clock(&self) -> FixedTime;
-    fn is_paused(&self) -> bool;
+    fn simulation_state(&self) -> crate::SimulationState;
+    fn is_paused(&self) -> bool {
+        self.simulation_state() != crate::SimulationState::Running
+    }
     fn set_paused(&mut self, paused: bool);
     /// One explicit debugger or replay step, even on a paused session.
     fn fixed_step(&mut self) -> Result<(), GameError>;
 
     fn step_checked(&mut self) -> Result<FixedTime, GameError> {
+        self.simulation_state().ensure_committed()?;
         let expected = self.clock().next_tick()?;
-        self.fixed_step()?;
-        if self.clock() != expected {
-            return Err(GameError::Host(format!(
-                "Expected clock {expected:?}, got {:?}",
-                self.clock()
-            )));
-        }
-        Ok(expected)
+        after_simulation(self.fixed_step(), || {
+            self.simulation_state().ensure_committed()?;
+            if self.clock() != expected {
+                return Err(GameError::Host(format!(
+                    "Expected clock {expected:?}, got {:?}",
+                    self.clock()
+                )));
+            }
+            Ok(expected)
+        })
     }
 
     /// Wall-clock hosts honor pause and breakpoints between committed ticks.
@@ -107,6 +132,7 @@ fn run_batch<S: GameSession + ?Sized>(
     count: u32,
     mut committed: impl FnMut(&mut S, FixedTime),
 ) -> Result<u32, GameError> {
+    session.simulation_state().ensure_committed()?;
     session
         .clock()
         .tick
@@ -114,9 +140,12 @@ fn run_batch<S: GameSession + ?Sized>(
         .ok_or_else(|| GameError::Host("Simulation tick overflow".into()))?;
     let mut completed = 0;
     while completed < count && !session.is_paused() {
-        let clock = session.step_checked()?;
-        completed += 1;
-        committed(session, clock);
+        after_simulation(session.step_checked().map(drop), || {
+            let clock = session.clock();
+            committed(session, clock);
+            completed += 1;
+            Ok(())
+        })?;
     }
     Ok(completed)
 }
@@ -124,8 +153,8 @@ impl GameSession for crate::RunningGame {
     fn clock(&self) -> FixedTime {
         self.app.time()
     }
-    fn is_paused(&self) -> bool {
-        self.app.paused()
+    fn simulation_state(&self) -> crate::SimulationState {
+        self.app.simulation_state()
     }
     fn set_paused(&mut self, paused: bool) {
         self.app.pause(paused);
@@ -139,8 +168,8 @@ impl<H: GameHost> GameSession for GameApp<H> {
     fn clock(&self) -> FixedTime {
         self.time()
     }
-    fn is_paused(&self) -> bool {
-        self.paused()
+    fn simulation_state(&self) -> crate::SimulationState {
+        GameApp::simulation_state(self)
     }
     fn set_paused(&mut self, paused: bool) {
         self.pause(paused);

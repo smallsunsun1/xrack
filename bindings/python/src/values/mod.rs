@@ -283,36 +283,6 @@ macro_rules! bridge_values {
                 HostValue::PhysicsHit3DList(model) => convert!(model.into_snapshot().into_iter().map(PhysicsHit3D).collect::<Vec<_>>()),
                 HostValue::Image(value) => convert!(Image(value.into())),
                 // The combo projection is renderer data and has no public ValueType.
-                HostValue::ComboModel(_) => Err(PyTypeError::new_err("invalid public XRack combo projection")),
-                HostValue::CanvasPaint(_) | HostValue::CanvasDashPattern(_) | HostValue::SceneLights(_)
-                | HostValue::ProjectedCanvasDash(_)
-                | HostValue::SpatialMaterial(_)
-                | HostValue::SpatialGeometry(_)
-                | HostValue::SpatialAnimationLayers(_)
-                | HostValue::SpatialAnimationOverrides(_)
-                | HostValue::SpatialSkinJoints(_)
-                | HostValue::SpatialImportedCameras(_)
-                | HostValue::SpatialImportedLights(_)
-                | HostValue::SpatialMaterialSlots(_)
-                | HostValue::SceneEnvironment(_)
-                | HostValue::SceneCubemap(_)
-                | HostValue::SceneSky(_)
-                | HostValue::SceneReflections(_)
-                | HostValue::PhysicsDebugLines(_)
-                | HostValue::SceneFogVolumes(_)
-                | HostValue::SceneSectionPlanes(_)
-                | HostValue::ScenePathPoints(_)
-                | HostValue::SceneEffects(_)
-                | HostValue::ScenePreloadMeshes(_)
-                | HostValue::ScenePreloadTextures(_)
-                | HostValue::SceneCaptures(_)
-                | HostValue::SceneRenderModels(_)
-                | HostValue::SceneParticleEmitters(_)
-                | HostValue::SceneParticleTrack(_)
-                | HostValue::SceneParticleInstanceModels(_)
-                | HostValue::SceneParticleAffectors(_) => {
-                    Err(PyTypeError::new_err("invalid public XRack scene projection"))
-                }
                 $(HostValue::$tag(value) => convert!($wrapper(value)),)+
                 $(HostValue::$name(value) => convert!($name::from(value)),)+
             }

@@ -247,14 +247,11 @@ pub(super) fn coerce(e: ir::Expr, expected: Type) -> Result<ir::Expr> {
         (Type::Color, Type::Brush) => "solid_brush",
         (Type::Percent, Type::Float) => "to_ratio",
         _ => {
-            return fail(
+            return Err(Diagnostic::type_mismatch(
                 e.span,
-                format!(
-                    "type mismatch: expected {}, found {}",
-                    expected.name(),
-                    e.ty.name()
-                ),
-            );
+                &expected.name(),
+                &e.ty.name(),
+            ));
         }
     };
     let span = e.span;
@@ -280,9 +277,11 @@ pub(super) fn gradient_stops(
                         .parse::<f64>()
                         .ok()
                         .filter(|v| (0.0..=100.0).contains(v))
-                        .ok_or_else(|| Diagnostic {
-                            span: stop.span,
-                            message: "gradient stop must be between 0% and 100%".into(),
+                        .ok_or_else(|| {
+                            Diagnostic::new(
+                                stop.span,
+                                "gradient stop must be between 0% and 100%".into(),
+                            )
                         })?;
                     Ok(offset / 100.0)
                 })
@@ -341,10 +340,8 @@ pub(super) fn dynamic_member_name(expr: &ast::Expr) -> Result<String> {
         value,
     } = &expr.kind
     {
-        return serde_json::from_str(value).map_err(|error| Diagnostic {
-            span: expr.span,
-            message: error.to_string(),
-        });
+        return serde_json::from_str(value)
+            .map_err(|error| Diagnostic::new(expr.span, error.to_string()));
     }
     fail(expr.span, "expected a literal component member name")
 }

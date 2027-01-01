@@ -775,3 +775,175 @@ fn retargeting_an_alias_invalidates_its_callers_but_preserves_peers() -> Result 
     identical(&result, &build(&mut aot::Session::single_use(), &changed)?)?;
     Ok(())
 }
+
+#[test]
+fn frontend_rechecks_search_roots_declared_sources_and_virtual_directories() -> Result {
+    use std::collections::BTreeMap;
+    use xrack_compiler::{
+        PreviewCompiler,
+        ir::{FrontendSession, SourceContext, modules::normalize_source_path},
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("app.xr");
+    let filename = path.to_str().unwrap();
+    let entry = r#"import { Tile } from "xrack/ui/tile.xr";
+        export component Main inherits Window { Tile {} }"#;
+    let tile = "export component Tile inherits Rectangle { width: 10px; }";
+    let sdk = root.join("installed");
+    fs::create_dir(&sdk)?;
+    let installed = sdk.join("tile.xr");
+    fs::write(&installed, tile)?;
+
+    let mut preview = PreviewCompiler::default();
+    let installed_ui =
+        preview.prepare_with_ui_modules(entry, filename, Default::default(), Some(&sdk))?;
+    assert!(installed_ui.inputs.contains(&installed));
+    let overlay = root.join("xrack/ui/tile.xr");
+    let edited = BTreeMap::from([(overlay.clone(), tile.replace("10px", "73px"))]);
+    let local_ui = preview.prepare_with_ui_modules(entry, filename, edited, Some(&sdk))?;
+    assert!(local_ui.inputs.contains(&overlay));
+    assert!(!local_ui.inputs.contains(&installed));
+    assert_ne!(local_ui.module.to_mlir(), installed_ui.module.to_mlir());
+    assert!(!overlay.parent().unwrap().exists());
+    let back = preview.prepare_with_ui_modules(entry, filename, Default::default(), Some(&sdk))?;
+    assert_eq!(back.module.to_mlir(), installed_ui.module.to_mlir());
+
+    fs::create_dir_all(overlay.parent().unwrap())?;
+    fs::write(&overlay, tile)?;
+    let mut frontend = FrontendSession::default();
+    let allowed = std::slice::from_ref(&overlay);
+    let doc = frontend
+        .resolve(entry, &path, SourceContext::Modular(Some(allowed)))
+        .unwrap();
+    frontend.analyze(&doc).unwrap();
+    let same = frontend
+        .resolve(entry, &path, SourceContext::Modular(Some(allowed)))
+        .unwrap();
+    frontend.analyze(&same).unwrap();
+    assert_eq!(frontend.reused_sources(), 2);
+    assert_eq!(frontend.reused_components().len(), 2);
+    let denied = frontend.resolve(entry, &path, SourceContext::Modular(Some(&[])));
+    assert!(denied.is_err());
+    assert!(frontend.reused_components().is_empty());
+    assert!(
+        frontend
+            .take_dependencies()
+            .inputs
+            .contains_key(&normalize_source_path(&overlay))
+    );
+    // A standalone URI may not consume an earlier local graph.
+    let standalone = SourceContext::Standalone {
+        import_error: "no imports",
+    };
+    assert!(frontend.resolve(entry, &path, standalone).is_err());
+    assert!(frontend.take_dependencies().inputs.is_empty());
+    let repaired = frontend
+        .resolve(entry, &path, SourceContext::Modular(Some(allowed)))
+        .unwrap();
+    assert_eq!(repaired, doc);
+    Ok(())
+}
+
+#[test]
+fn lowering_reuses_only_the_body_that_produced_the_previous_operation() {
+    use xrack_compiler::{
+        ir::FrontendSession,
+        mlir::{self, LoweringCache},
+        parse,
+    };
+    let source = r#"component Left inherits Rectangle { width: 20px; }
+        component Right inherits Rectangle { width: 30px; }
+        export component App inherits Window { Left {} Right {} }"#;
+    let first = parse(source).unwrap();
+    let changed = parse(&source.replace("20px", "51px")).unwrap();
+    let invalid = parse(&source.replace("20px", "true")).unwrap();
+    let mut front = FrontendSession::default();
+    let mut cache = LoweringCache::default();
+    let check = front.analyze(&first).unwrap();
+    let old = cache.lower(&check, "ui.xr").unwrap();
+    // An editor request checked the change without lowering it.
+    let skipped = front.analyze(&changed).unwrap();
+    assert!(!check.components()[0].same_analysis(&skipped.components()[0]));
+    assert!(check.components()[1].same_analysis(&skipped.components()[1]));
+    assert!(front.analyze(&invalid).is_err());
+    assert!(front.reused_components().is_empty());
+    let current = front.analyze(&changed).unwrap();
+    assert_eq!(front.reused_components().len(), 3);
+    let lowered = cache.lower(&current, "ui.xr").unwrap();
+    assert_eq!(
+        cache
+            .reused()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["Right"]
+    );
+    assert_ne!(old.to_mlir(), lowered.to_mlir());
+    assert_eq!(
+        lowered.to_mlir(),
+        mlir::lower_module(&changed, "ui.xr").unwrap().to_mlir()
+    );
+    // Changing the entry file or handing the backend a different session
+    // invalidates the raw operations, including their source locations.
+    let independent = FrontendSession::default().analyze(&changed).unwrap();
+    cache.lower(&independent, "ui.xr").unwrap();
+    assert!(cache.reused().is_empty());
+    let other = cache.lower(&independent, "other.xr").unwrap();
+    assert!(cache.reused().is_empty());
+    for generation in 1..=34 {
+        let result = cache.lower(&independent, "other.xr").unwrap();
+        assert_eq!(result.to_mlir(), other.to_mlir());
+        assert_eq!(cache.reused().len(), if generation == 32 { 0 } else { 3 });
+    }
+}
+
+#[test]
+fn preview_rechecks_text_before_reusing_optimized_ir_after_errors() -> Result {
+    use std::collections::BTreeMap;
+    use xrack_compiler::{PreviewCompiler, prepare_preview};
+
+    let dir = tempfile::tempdir()?;
+    let name = dir.path().join("app.xr");
+    let file = name.to_str().ok_or("Invalid fixture path")?;
+    let caption = dir.path().join("chapter.txt");
+    let source = r#"export component Caption inherits Window {
+        out property <string> title-text <- @text-file("chapter.txt");
+    }"#;
+    fs::write(&caption, "before")?;
+    let mut compiler = PreviewCompiler::default();
+    let first = compiler.prepare(source, file, BTreeMap::new())?;
+    assert!(!compiler.reused_optimization());
+    let mut watcher = std::thread::spawn({
+        let name = file.to_owned();
+        move || {
+            let next = compiler.prepare(source, &name, BTreeMap::new()).unwrap();
+            assert!(compiler.reused_optimization());
+            assert_eq!(compiler.frontend().reused_components().len(), 1);
+            (compiler, next.module.to_mlir())
+        }
+    })
+    .join()
+    .unwrap();
+    assert_eq!(first.module.to_mlir(), watcher.1);
+    let compiler = &mut watcher.0;
+    assert!(
+        compiler
+            .prepare("export component {", file, Default::default())
+            .is_err()
+    );
+    assert!(!compiler.reused_optimization());
+    assert!(compiler.frontend().reused_components().is_empty());
+    let buffer = BTreeMap::from([(caption.clone(), "new chapter".to_owned())]);
+    let overlay = compiler.prepare(source, file, buffer.clone())?;
+    assert!(!compiler.reused_optimization());
+    assert_ne!(overlay.module.to_mlir(), first.module.to_mlir());
+    assert_eq!(
+        overlay.module.to_mlir(),
+        prepare_preview(source, file, buffer)?.module.to_mlir()
+    );
+    fs::remove_file(caption)?;
+    assert!(compiler.prepare(source, file, Default::default()).is_err());
+    assert!(!compiler.reused_optimization());
+    Ok(())
+}

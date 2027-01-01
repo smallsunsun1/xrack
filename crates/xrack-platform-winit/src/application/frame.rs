@@ -173,11 +173,11 @@ impl<C: Component> Application<C> {
             })
             .map(|event| (self.frame.scene().clone(), event));
         if self.scroll_requests.is_empty() {
-            self.session.observers.sync_frame(&frame);
             if let Some(state) = self.state.as_mut() {
                 self.session
-                    .observers
-                    .sync_text(&frame, &self.input, &mut state.renderer.text);
+                    .observe_frame(&frame, &self.input, &mut state.renderer.text, None);
+            } else {
+                self.session.observers.sync_frame(&frame);
             }
         }
         if let Some(state) = &self.state {

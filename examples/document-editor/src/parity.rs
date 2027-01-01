@@ -444,8 +444,8 @@ fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
         language.set_locale(locale).unwrap();
         let compiled = RichPad::new();
         let interpreted = program.create("RichPad").unwrap();
-        xrack::Component::set_locale_context(&compiled, language.clone());
-        xrack::Component::set_locale_context(&interpreted, language);
+        xrack::ComponentExt::set_locale_context(&compiled, language.clone());
+        xrack::ComponentExt::set_locale_context(&interpreted, language);
         let mut aot = UiDriver::headless(compiled, size);
         let mut live = UiDriver::headless(interpreted, size);
         let check = |aot: &UiDriver<RichPad, _>,
@@ -612,8 +612,8 @@ fn formatted_note_link_tools_retain_the_selection_while_editing_the_address() {
         language.set_locale(locale).unwrap();
         let compiled = RichPad::new();
         let interpreted = program.create("RichPad").unwrap();
-        xrack::Component::set_locale_context(&compiled, language.clone());
-        xrack::Component::set_locale_context(&interpreted, language);
+        xrack::ComponentExt::set_locale_context(&compiled, language.clone());
+        xrack::ComponentExt::set_locale_context(&interpreted, language);
         let size = Size::new(960., 724.);
         let mut a = UiDriver::headless(compiled, size);
         let mut b = UiDriver::headless(interpreted, size);
@@ -675,8 +675,8 @@ fn rich_table_note_toolbar_operates_in_chinese_and_english_with_a_shared_history
         lang.set_locale(locale).unwrap();
         let compiled = RichPad::new();
         let interpreted = program.create("RichPad").unwrap();
-        xrack::Component::set_locale_context(&compiled, lang.clone());
-        xrack::Component::set_locale_context(&interpreted, lang);
+        xrack::ComponentExt::set_locale_context(&compiled, lang.clone());
+        xrack::ComponentExt::set_locale_context(&interpreted, lang);
         let size = Size::new(960., 724.);
         let mut a = UiDriver::headless(compiled, size);
         let mut b = UiDriver::headless(interpreted, size);
@@ -770,8 +770,8 @@ fn rich_note_paragraph_font_and_cell_panels_share_focus_and_undo_in_both_locales
         lang.set_locale(locale).unwrap();
         let compiled = RichPad::new();
         let interpreted = program.create("RichPad").unwrap();
-        xrack::Component::set_locale_context(&compiled, lang.clone());
-        xrack::Component::set_locale_context(&interpreted, lang);
+        xrack::ComponentExt::set_locale_context(&compiled, lang.clone());
+        xrack::ComponentExt::set_locale_context(&interpreted, lang);
         let size = Size::new(960., 724.);
         let mut a = UiDriver::headless(compiled, size);
         let mut b = UiDriver::headless(interpreted, size);

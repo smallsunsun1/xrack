@@ -169,7 +169,7 @@ impl Interaction {
             return ScrollBarUpdate::Unchanged;
         };
         let mode = match node.properties.get("snap-mode") {
-            Some(Value::ScrollSnapMode(mode)) => *mode,
+            Some(xrack_runtime::PropertyRef::ScrollSnapMode(mode)) => *mode,
             _ => ScrollSnapMode::None,
         };
         if released && mode == ScrollSnapMode::None {

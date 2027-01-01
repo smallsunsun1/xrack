@@ -5,7 +5,7 @@ use crate::{
 };
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 use xrack_runtime::ItemKind;
-use xrack_runtime::{DragAction, DragEvent, Length, Node, Value, is_window_overlay};
+use xrack_runtime::{DragAction, DragEvent, Length, Node, is_window_overlay};
 
 /// Native file drags carry a batch and a window-local position.
 #[derive(Debug)]
@@ -260,7 +260,7 @@ impl FileDropScope {
 fn accepts_file_copy(node: &Node) -> bool {
     node.kind == ItemKind::DropArea
         && node.boolean("accept-files", false)
-        && !matches!(node.properties.get("drop-action"), Some(Value::DragAction(action)) if *action != DragAction::Copy)
+        && !matches!(node.properties.get("drop-action"), Some(xrack_runtime::PropertyRef::DragAction(action)) if *action != DragAction::Copy)
 }
 
 /// A read-only projection of the prepared file-drop hit regions.

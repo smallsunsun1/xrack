@@ -162,8 +162,8 @@ mod tests {
         let doc = StyledText::from_html(html).unwrap();
         let mut field = Node::new("TextArea", None);
         field.set_editable_styled_text(doc.clone());
-        field.set_property("wrap", wrap.into());
-        field.set_property("padding", xrack_runtime::Length(0.).into());
+        field.write_input("wrap", wrap);
+        field.write_input("padding", xrack_runtime::Length(0.));
         let editor = Cells.measure_editor(
             &field,
             EditorMeasure {
@@ -177,8 +177,8 @@ mod tests {
             },
         );
         let mut label = Node::new("StyledText", None);
-        label.set_property("text", doc.clone().into());
-        label.set_property("wrap", wrap.into());
+        label.write_input("text", doc.clone());
+        label.write_input("wrap", wrap);
         let label = Cells
             .layout_styled_text(&label, Size::new(width, 1000.))
             .unwrap();
@@ -258,11 +258,8 @@ mod tests {
         use xrack_runtime::TextHorizontalAlignment;
         for kind in ["Text", "Label"] {
             let mut node = Node::new(kind, None);
-            node.set_property(
-                "horizontal-alignment",
-                TextHorizontalAlignment::Justify.into(),
-            );
-            node.set_property("wrap", TextWrap::CharWrap.into());
+            node.write_input("horizontal-alignment", TextHorizontalAlignment::Justify);
+            node.write_input("wrap", TextWrap::CharWrap);
             let style = LabelStyle::for_node(&node, None);
             let hard = "aa bb  \r\naa bb\t";
             let mut fixed =
@@ -388,8 +385,8 @@ mod tests {
             StyledText::from_html("a<br><span style='font-size:30px'>ab</span><br>c<br>d").unwrap();
         let mut node = Node::new("TextArea", None);
         node.set_editable_styled_text(styled.clone());
-        node.set_property("wrap", TextWrap::NoWrap.into());
-        node.set_property("padding", xrack_runtime::Length(0.).into());
+        node.write_input("wrap", TextWrap::NoWrap);
+        node.write_input("padding", xrack_runtime::Length(0.));
         let value = styled.text();
         let mut plan = Cells.measure_editor(
             &node,
@@ -446,8 +443,8 @@ mod tests {
             StyledText::from_html("<span style='font-size:24px'>Big</span><br>next<br>end")
                 .unwrap();
         let mut node = Node::new("StyledText", None);
-        node.set_property("text", styled.into());
-        node.set_property("vertical-alignment", TextVerticalAlignment::Bottom.into());
+        node.write_input("text", styled);
+        node.write_input("vertical-alignment", TextVerticalAlignment::Bottom);
         let whole = Cells
             .layout_styled_text(&node, Size::new(240., 100.))
             .unwrap();
@@ -460,7 +457,7 @@ mod tests {
             .unwrap();
         assert_eq!(clipped.metrics.lines, 2);
         assert!(clipped.metrics.truncated);
-        node.set_property("overflow", TextOverflow::Elide.into());
+        node.write_input("overflow", TextOverflow::Elide);
         let elided = Cells
             .layout_styled_text(&node, Size::new(240., 40.))
             .unwrap();
@@ -485,8 +482,8 @@ mod tests {
             .unwrap();
         let mut field = Node::new("TextEdit", None);
         field.set_editable_styled_text(doc.clone());
-        field.set_property("padding", xrack_runtime::Length(0.).into());
-        field.set_property("wrap", TextWrap::WordWrap.into());
+        field.write_input("padding", xrack_runtime::Length(0.));
+        field.write_input("wrap", TextWrap::WordWrap);
         let measure = |direction| {
             Cells.measure_editor(
                 &field,
@@ -535,8 +532,8 @@ mod tests {
         .unwrap();
         let mut field = Node::new("TextArea", None);
         field.set_editable_styled_text(doc.clone());
-        field.set_property("wrap", TextWrap::CharWrap.into());
-        field.set_property("padding", xrack_runtime::Length(0.).into());
+        field.write_input("wrap", TextWrap::CharWrap);
+        field.write_input("padding", xrack_runtime::Length(0.));
         let editor = Cells.measure_editor(
             &field,
             EditorMeasure {
@@ -550,8 +547,8 @@ mod tests {
             },
         );
         let mut label = Node::new("StyledText", None);
-        label.set_property("text", doc.clone().into());
-        label.set_property("wrap", TextWrap::CharWrap.into());
+        label.write_input("text", doc.clone());
+        label.write_input("wrap", TextWrap::CharWrap);
         let label = Cells
             .layout_styled_text(&label, Size::new(width, 1000.))
             .unwrap();
@@ -703,8 +700,8 @@ mod tests {
         .unwrap();
         let mut node = Node::new("TextArea", None);
         node.set_editable_styled_text(value.clone());
-        node.set_property("padding", xrack_runtime::Length(0.).into());
-        node.set_property("wrap", TextWrap::WordWrap.into());
+        node.write_input("padding", xrack_runtime::Length(0.));
+        node.write_input("wrap", TextWrap::WordWrap);
         let measure = |width: f32| {
             Cells.measure_editor(
                 &node,
@@ -746,7 +743,7 @@ mod tests {
         assert!(narrow.lines.len() > 1);
         assert!(narrow.lines.iter().any(|r| r.start <= 2 && 5 <= r.end));
         let mut label = Node::new("StyledText", None);
-        label.set_property("text", value.clone().into());
+        label.write_input("text", value.clone());
         let whole = Cells
             .layout_styled_text(&label, Size::new(200., 125.))
             .unwrap();
@@ -1112,8 +1109,8 @@ mod tests {
         let value = doc.text();
         let mut node = Node::new("TextArea", None);
         node.set_editable_styled_text(doc.clone());
-        node.set_property("padding", Length(0.).into());
-        node.set_property("wrap", TextWrap::WordWrap.into());
+        node.write_input("padding", Length(0.));
+        node.write_input("wrap", TextWrap::WordWrap);
         let measure = |width: f32| {
             Cells.measure_editor(
                 &node,
@@ -1178,8 +1175,8 @@ mod tests {
         plan.move_caret(value, &mut edit, TextAreaMotion::Up, false, |_| 0.);
         assert_eq!(edit.caret(value), plan.lines[2].start);
         let mut label = Node::new("StyledText", None);
-        label.set_property("text", doc.clone().into());
-        label.set_property("wrap", TextWrap::WordWrap.into());
+        label.write_input("text", doc.clone());
+        label.write_input("wrap", TextWrap::WordWrap);
         let whole = Cells
             .layout_styled_text(&label, Size::new(280., 200.))
             .unwrap();
@@ -1210,7 +1207,7 @@ mod tests {
             |_| 0.,
         );
         assert_eq!(hit.offset, plan.lines[4].start);
-        label.set_property("max-lines", 1_i64.into());
+        label.write_input("max-lines", 1_i64);
         let clipped = Cells
             .layout_styled_text(&label, Size::new(280., 200.))
             .unwrap();
@@ -1232,7 +1229,7 @@ mod tests {
         let measure = |doc: &StyledText| {
             let mut node = Node::new("TextArea", None);
             node.set_editable_styled_text(doc.clone());
-            node.set_property("padding", Length(0.).into());
+            node.write_input("padding", Length(0.));
             Cells.measure_editor(
                 &node,
                 EditorMeasure {
@@ -1272,7 +1269,7 @@ mod tests {
             assert_eq!(hit.offset, cell.bytes.start);
         }
         let mut node = Node::new("StyledText", None);
-        node.set_property("text", rtl.clone().into());
+        node.write_input("text", rtl.clone());
         let label = Cells
             .layout_styled_text(&node, Size::new(200., 80.))
             .unwrap();
@@ -1306,8 +1303,8 @@ mod tests {
         let value=StyledText::from_html("<p style='margin-top:22px;margin-bottom:20px'>AA BB</p><p style='margin-top:10px;margin-bottom:30px'>C</p>").unwrap();
         let mut node = Node::new("TextArea", None);
         node.set_editable_styled_text(value.clone());
-        node.set_property("padding", xrack_runtime::Length(0.).into());
-        node.set_property("wrap", TextWrap::WordWrap.into());
+        node.write_input("padding", xrack_runtime::Length(0.));
+        node.write_input("wrap", TextWrap::WordWrap);
         let plan = Cells.measure_editor(
             &node,
             EditorMeasure {
@@ -1339,8 +1336,8 @@ mod tests {
         );
         near(point.y, 48.);
         let mut label = Node::new("StyledText", None);
-        label.set_property("text", value.clone().into());
-        label.set_property("wrap", TextWrap::WordWrap.into());
+        label.write_input("text", value.clone());
+        label.write_input("wrap", TextWrap::WordWrap);
         let whole = Cells
             .layout_styled_text(&label, Size::new(22., 125.))
             .unwrap();
@@ -1362,8 +1359,8 @@ mod tests {
         .unwrap();
         let mut node = Node::new("TextArea", None);
         node.set_editable_styled_text(value.clone());
-        node.set_property("padding", Length(0.).into());
-        node.set_property("wrap", TextWrap::WordWrap.into());
+        node.write_input("padding", Length(0.));
+        node.write_input("wrap", TextWrap::WordWrap);
         let plan = Cells.measure_editor(
             &node,
             EditorMeasure {
@@ -1411,8 +1408,8 @@ mod tests {
         assert_eq!(at.offset, 0);
         near(plan.caret_point(value.text(), at, |_| 0.).x, gutter);
         let mut label = Node::new("StyledText", None);
-        label.set_property("text", value.clone().into());
-        label.set_property("wrap", TextWrap::WordWrap.into());
+        label.write_input("text", value.clone());
+        label.write_input("wrap", TextWrap::WordWrap);
         let measured = Cells
             .layout_styled_text(&label, Size::new(52., 220.))
             .unwrap();

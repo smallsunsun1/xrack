@@ -465,7 +465,7 @@ fn display(
         if let Some(locale) = &args.locale {
             let context = xrack::LocaleContext::default();
             context.set_locale(locale)?;
-            xrack::Component::set_locale_context(&ui, context);
+            xrack::ComponentExt::set_locale_context(&ui, context);
         }
         let mut view = xrack::offscreen_view(ui, pixels, 2.0)?;
         return view.snapshot()?.save_png(path);

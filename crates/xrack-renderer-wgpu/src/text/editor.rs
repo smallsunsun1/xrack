@@ -231,7 +231,7 @@ fn word_cache_matches_editor_shaping_with_real_fonts() -> Result<(), String> {
 
     let system = TextSystem::system()?;
     let mut node = Node::new("TextArea", None);
-    node.set_property("font-size", Length(15.625).into());
+    node.write_input("font-size", Length(15.625));
     let mut cache = EditorShapeCache::word_shaped();
     for sample in [
         "Map for the <b>North station</b> · <a href='#gate'>gate 14</a>. Départ de l'hôtel, 7:35. ",

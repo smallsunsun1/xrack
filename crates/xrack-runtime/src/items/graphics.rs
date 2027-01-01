@@ -2,7 +2,7 @@ use super::{
     ItemView, Node, NodeChanges, SceneFeature,
     rules::{Comparison, HeightPolicy, ItemRules, Key},
 };
-use crate::{ItemKind, MediaFrame, PropertyId as Id, Value, scene::canvas::CanvasReplay};
+use crate::{ItemKind, MediaFrame, PropertyId as Id, scene::canvas::CanvasReplay};
 use xrack_syntax::item_schema::PropertyEffect;
 
 pub struct Rectangle;
@@ -56,7 +56,10 @@ impl Text {
     pub(super) fn fixed(c: &Comparison<'_>) -> bool {
         let plain = |n: &Node| {
             n.children.is_empty()
-                && matches!(n.properties.get(Id::TEXT), None | Some(Value::String(_)))
+                && matches!(
+                    n.properties.get(Id::TEXT),
+                    None | Some(crate::PropertyRef::String(_))
+                )
         };
         c.parent.is_none_or(ItemKind::supports_fixed_children)
             && plain(c.before)
@@ -175,7 +178,7 @@ impl ItemRules for CustomRender {
 
 impl ItemRules for Camera2D {
     fn measure(&self, c: &Comparison<'_>, key: Key, _: PropertyEffect) -> Option<bool> {
-        (c.ignore_transform
+        (c.scope.ignores_transform()
             && matches!(
                 key.id(),
                 Some(Id::CENTER | Id::ZOOM | Id::ROTATION | Id::LIMIT_MIN | Id::LIMIT_MAX)
@@ -192,7 +195,7 @@ impl ItemRules for Area2D {
 
 fn model_bounds(node: &Node, property: Id) -> u32 {
     // A live geometry target can subscribe after this snapshot was cached.
-    if matches!(node.properties.get(property), Some(Value::SceneObjects(model))
+    if matches!(node.properties.get(property), Some(crate::PropertyRef::SceneObjects(model))
         if !model.model_bounds_targets().is_empty())
         || (node.kind == ItemKind::Model3D && node.geometry_targets().next().is_some())
     {

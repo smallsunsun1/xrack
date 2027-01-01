@@ -12,11 +12,11 @@ bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update
 bazel build //site:pages //crates/xrack-renderer-wgpu:xrack_renderer_wgpu
 ```
 
-Open `tests/ui/parity/contrib_rating_bar.xr`. The generated control has three square markers, a two-way `current-index` and a `changed(index)` handler. Clicking the middle marker selects 1. A second click leaves the callback count at one. Change the marker drawing in `rating_bar_marker` in the [retained page indicator](../../crates/xrack-layout/src/item/page_indicator.rs) to give the picker its own appearance. Keep the hit bounds consistent with its geometry. Use the rebuilt compiler and renderer when previewing a new kind.
+Open `tests/ui/parity/contrib_rating_bar.xr`. The generated control has three square markers, a two-way `current-index` and a `changed(index)` handler. Clicking the middle marker selects 1. A second click leaves the callback count at one. The generated test also checks three square markers on the first draw and on replay in both backends. Change the marker drawing in `rating_bar_marker` in the [retained page indicator](../../crates/xrack-layout/src/item/page_indicator.rs) to give the picker its own appearance. Keep the hit bounds consistent with its geometry. Use the rebuilt compiler and renderer when previewing a new kind.
 
 ## How it works
 
-The generator allocates the next stable dialect ID and creates a declaration based on [PAGE_INDICATOR](../../crates/xrack-syntax/src/item_schema/controls.rs). Check for ID conflicts when rebasing. The header `RATING_BAR => IndexedSelection` selects shared layout, input, accessibility and backend behavior. The `Focusable` capability exposes focus operations to the language and verifier. The contract needs an integer `count`, boolean `interactive`, two-way integer `current-index` and `changed(index: int)`.
+The generator allocates the next stable dialect ID and creates a declaration based on [PAGE_INDICATOR](../../crates/xrack-syntax/src/item_schema/controls.rs). Check for ID conflicts when rebasing. The header `RATING_BAR => IndexedSelection` selects shared layout, input, accessibility and backend behavior. The `Focusable` capability exposes focus operations to the language and verifier. The build tool assigns the [same typed property block](../../crates/xrack-runtime/schema/mod.rs) to every `IndexedSelection` declaration. It checks that the picker inputs still agree on type, access, preparation and defaults. The contract needs an integer `count`, boolean `interactive`, two-way integer `current-index` and `changed(index: int)`.
 
 [Selection](../../crates/xrack-runtime/src/controls/behavior/selection.rs) reads availability before count and current index. It rejects an invalidated input and publishes the write before the event. The [test](../../tests/ui/parity/parity_navigation.rs) exercises stale input. If your control needs different semantics, implement a dedicated behavior and bind it in both backends. Keep schema effects conservative until invalidation tests establish a narrower effect.
 
@@ -44,9 +44,9 @@ Delegates keep their declared interface. The compiled item uses its base control
 
 ## Choose the visual layers
 
-Every built-in [Item](../../crates/xrack-layout/src/item/mod.rs) supplies two
+Each built-in [TypedItem](../../crates/xrack-layout/src/item/typed.rs) defines two drawing
 methods. `paint_role` identifies the family for layout, input, damage and batch
-eligibility. `update_paint_node` chooses the actual layers. A generated delegate
+eligibility. `paint` chooses the actual layers. A generated delegate
 uses its base control's implementation. Include an explicit role even for a
 structural item so future additions cannot silently omit their drawing.
 
@@ -81,6 +81,13 @@ value affecting the drawing in the key, including resolved theme colors and
 interaction state. XRack checks kind and local size automatically. A virtual
 row may reuse a path and a cache entry can be evicted. The closure must
 handle an empty node.
+
+Use `paint.fill` for a single color or `paint.rect` for a panel with a
+gradient, rounded corners or a border. `paint.replace_drawings` replaces
+an ordered list and keeps the prepared geometry of matching shapes. A tint
+change can reuse the path. A marker moving between color groups can change
+several paths. An external control can use the same drawing operations and
+[retain independent runs](../custom-items.md#reuse-parts-of-a-control).
 
 Run `bazel test //crates/xrack-layout:layout_test --test_arg=all_language_items`
 to check coverage, and `bazel test //tests:window_damage_test --test_arg=paint_nodes`

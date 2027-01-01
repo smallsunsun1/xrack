@@ -96,8 +96,12 @@ impl Interaction {
                 continue;
             }
             let handles_axis = match node.properties.get("orientation") {
-                Some(Value::Orientation(Orientation::Horizontal)) => event.delta_x.0 != 0.0,
-                Some(Value::Orientation(Orientation::Vertical)) => event.delta_y.0 != 0.0,
+                Some(xrack_runtime::PropertyRef::Orientation(Orientation::Horizontal)) => {
+                    event.delta_x.0 != 0.0
+                }
+                Some(xrack_runtime::PropertyRef::Orientation(Orientation::Vertical)) => {
+                    event.delta_y.0 != 0.0
+                }
                 _ => true,
             };
             if !handles_axis {

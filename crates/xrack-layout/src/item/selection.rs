@@ -1,4 +1,4 @@
-use super::{Item, ItemPaint, MeasureContext};
+use super::{ItemPaint, MeasureContext, TypedItem};
 use crate::{
     ButtonContent, Rect, ScrollLayout, Size, TextMeasurer,
     linear::{Axis, measure_replacement_content},
@@ -112,7 +112,10 @@ pub(crate) fn tab_bar(
     let extent = axis.extent(size);
     let cross_extent = axis.other().extent(size);
     let enlarged = text.text_scale() > 1.0;
-    let spacing = node.length("spacing").unwrap_or(0.0).max(0.0);
+    let spacing = node
+        .length(xrack_runtime::PropertyId::SPACING)
+        .unwrap_or(0.0)
+        .max(0.0);
     let widget = node.kind == ItemKind::TabWidget;
     let mut sizes: Vec<_> = node
         .children
@@ -154,7 +157,11 @@ pub(crate) fn tab_bar(
                 match axis {
                     Axis::Horizontal => {
                         let label = tab
-                            .text(if widget { "title" } else { "text" })
+                            .text(if widget {
+                                xrack_runtime::PropertyId::TITLE
+                            } else {
+                                xrack_runtime::PropertyId::TEXT
+                            })
                             .unwrap_or("");
                         let font_size = tab_font_size(tab, text, cross_extent);
                         let natural = (text.measure(label, font_size, f32::INFINITY).width + 24.0)
@@ -264,7 +271,9 @@ pub(crate) fn tab_reveal_offset(
 
 pub(crate) fn radio_title_height(node: &Node, size: f32) -> f32 {
     if node.kind == ItemKind::RadioGroup
-        && node.text("title").is_some_and(|title| !title.is_empty())
+        && node
+            .field(xrack_runtime::fields::radio_group::TITLE)
+            .is_some_and(|title| !title.is_empty())
     {
         size * 1.4 + 6.0
     } else {
@@ -327,8 +336,9 @@ pub(super) struct Tabs {
     pub(super) standalone: bool,
 }
 
-impl Item for Tabs {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Tabs {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(Content::Tabs {
             standalone: self.standalone,

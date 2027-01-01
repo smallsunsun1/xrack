@@ -1,6 +1,7 @@
 use std::{cell::RefCell, fs, io, path::Path, rc::Rc};
 use xrack::{
-    Component, FileDialogMode, NativeDialogOptions, NativeDialogQueue, NativeDialogResult,
+    Component, ComponentExt, FileDialogMode, NativeDialogOptions, NativeDialogQueue,
+    NativeDialogResult,
 };
 use xrack_inspection_workbench::{
     CompleteJob, FileJob, InspectionWorkbench, Project, Status, connect,

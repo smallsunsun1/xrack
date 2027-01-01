@@ -1,7 +1,7 @@
 use xrack_interpreter::{LiveComponent, LiveUi, Program, ReloadableInstance, load_mlir};
 use xrack_runtime::{
-    ColorScheme, Component, Image, ImageFormat, InputPurpose, LayoutDirection, ReturnKey,
-    SystemAppearance, SystemAppearanceContext,
+    ColorScheme, Component, ComponentExt, Image, ImageFormat, InputPurpose, LayoutDirection,
+    ReturnKey, SystemAppearance, SystemAppearanceContext,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

@@ -248,6 +248,7 @@ impl Trial {
         scene: &str,
         mode: ReplayMode,
     ) -> io::Result<()> {
+        crate::app::check_committed_world(world)?;
         if !valid_scene(scene) {
             return Err(invalid("Invalid scene name for action recording"));
         }
@@ -341,6 +342,7 @@ impl Trial {
         scene: &str,
         tape: Arc<ActionTape>,
     ) -> io::Result<()> {
+        crate::app::check_committed_world(world)?;
         tape.validate()?;
         if tick != 0 || scene != tape.scene || self.is_recording() || self.is_replaying() {
             return Err(invalid(
@@ -386,6 +388,7 @@ impl Trial {
         layer: &ObjectLayer,
         tick: u64,
     ) -> io::Result<()> {
+        crate::app::check_committed_world(world)?;
         let (Some(play), Some(tape)) = (&self.playback, &self.saved) else {
             return Err(invalid("Choose an active replay to branch"));
         };

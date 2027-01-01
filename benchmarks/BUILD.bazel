@@ -76,6 +76,7 @@ rust_test(
     name = "compiler_benchmark",
     srcs = [
         "compiler/bench.rs",
+        "compiler/frontend.rs",
         "compiler/queries.rs",
         "compiler/spatial.rs",
         "compiler/transform.rs",
@@ -380,6 +381,7 @@ rust_test(
     srcs = [
         "paint_nodes/bench.rs",
         "paint_nodes/paint_nodes.rs",
+        "paint_nodes/retained.rs",
     ],
     compile_data = ["//tests:rendering/damage/window_damage.xr"],
     crate_root = "paint_nodes/bench.rs",
@@ -405,6 +407,7 @@ rust_test(
         "//tests:paint_fixtures",
         "//tests:window_damage_ui",
         "@crates//:pollster",
+        "@crates//:serde_json",
         "@crates//:wgpu",
     ],
 )
@@ -469,6 +472,7 @@ rust_test(
     size = "small",
     srcs = [
         "ui/frame_benchmark_support.rs",
+        "ui/records_frame.rs",
         "ui/ui_frame_benchmark.rs",
     ],
     args = ["--test-threads=1"],
@@ -487,6 +491,7 @@ rust_test(
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
+        "//examples/table:records_ui",
         "//tests:table_workload",
         "//tests:table_workload_ui",
         "@crates//:pollster",

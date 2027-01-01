@@ -1,4 +1,5 @@
 use super::window_geometry::{WindowGeometry, WindowGeometryBinding};
+pub use crate::data::{WindowCommandMethod, WindowMetric};
 use crate::{Length, Property};
 use std::cell::{Cell, RefCell};
 use xrack_syntax::builtins::WindowGeometryProperty;
@@ -47,32 +48,7 @@ pub enum WindowCommand {
     ToggleFullScreen,
 }
 
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WindowCommandMethod {
-    ScrollToTop,
-    Minimize,
-    Maximize,
-    Restore,
-    ToggleMaximized,
-    SetFullScreen,
-    ToggleFullScreen,
-}
-
 impl WindowCommandMethod {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "scroll-to-top" => Self::ScrollToTop,
-            "minimize" => Self::Minimize,
-            "maximize" => Self::Maximize,
-            "restore" => Self::Restore,
-            "toggle-maximized" => Self::ToggleMaximized,
-            "set-full-screen" => Self::SetFullScreen,
-            "toggle-full-screen" => Self::ToggleFullScreen,
-            _ => return None,
-        })
-    }
-
     pub fn action(self, enabled: Option<bool>) -> Option<WindowCommand> {
         Some(match (self, enabled) {
             (Self::Minimize, None) => WindowCommand::Minimize,
@@ -81,29 +57,6 @@ impl WindowCommandMethod {
             (Self::ToggleMaximized, None) => WindowCommand::ToggleMaximized,
             (Self::SetFullScreen, Some(enabled)) => WindowCommand::SetFullScreen(enabled),
             (Self::ToggleFullScreen, None) => WindowCommand::ToggleFullScreen,
-            _ => return None,
-        })
-    }
-}
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub enum WindowMetric {
-    Active,
-    Minimized,
-    MinimizedKnown,
-    Maximized,
-    FullScreen,
-}
-
-impl WindowMetric {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "window-active" => Self::Active,
-            "minimized" => Self::Minimized,
-            "minimized-known" => Self::MinimizedKnown,
-            "maximized" => Self::Maximized,
-            "full-screen" => Self::FullScreen,
             _ => return None,
         })
     }

@@ -87,7 +87,13 @@ impl FrameGraph {
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 if i < region.prepared {
-                    let pass = self.pass(format!("world {n}/{}", p.name), p.pipe, bindings, true);
+                    let pass = self.pass_with_kind(
+                        PassKind::Resident,
+                        format!("world {n}/{}", p.name),
+                        p.pipe,
+                        bindings,
+                        true,
+                    );
                     self.recorded(pass);
                     // Preserve the compiler's actual data and control graph.
                     // Command-buffer order lives on the recording, not as
@@ -307,7 +313,11 @@ impl FrameGraph {
             }
         }
         for task in &child.tasks {
-            let index = self.pass(
+            let index = self.pass_with_kind(
+                match task.kind {
+                    PassKind::Screen(_) => PassKind::Screen(PassId::at(self.tasks.len())),
+                    other => other,
+                },
                 format!("{scope}/{}", task.name),
                 task.pipe,
                 task.uses

@@ -120,7 +120,15 @@ impl Instance {
         )?;
         for name in ["text", "shortcut", "icon"] {
             if let Some(value) = owner.binding_value(element, name)? {
-                node.properties.insert(name, value);
+                // Presentation copies the action's fields onto controls whose
+                // own public declarations may not expose a shortcut or icon.
+                let source = xrack_runtime::ItemKind::Action;
+                let id = xrack_runtime::PropertyId::parse(name)
+                    .ok_or_else(|| Error::Evaluation(format!("unknown action input {name}")))?;
+                let input = xrack_runtime::InputField::resolve(source, id)
+                    .convert(source, value)
+                    .map_err(|err| Error::Evaluation(err.to_string()))?;
+                node.write_input(id, input);
             }
         }
         Ok(enabled)

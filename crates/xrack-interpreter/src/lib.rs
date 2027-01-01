@@ -59,12 +59,13 @@ use xrack_runtime::{
     RecordRowValidator, RecordValue, TouchPoints, TranslationCatalog, Value,
 };
 
+use load::FieldReader;
 pub use load::load_mlir;
 pub use reload::ReloadableInstance;
 #[doc(hidden)]
 pub use reload::{LiveComponent, LiveUi};
 use xrack_mlir::{BinaryOperator, RowSceneCache, UnaryOperator, VisualCacheGroup, VisualCacheKey};
-use xrack_resources::{EmbeddedTranslations, field::BuiltinField};
+use xrack_resources::EmbeddedTranslations;
 #[doc(hidden)]
 pub use xrack_runtime as __live_runtime;
 pub use xrack_runtime::Value as HostValue;
@@ -863,7 +864,7 @@ enum Expression {
     },
     RecordArray(Rc<str>, Vec<Expr>),
     RecordField(Expr, String),
-    BuiltinField(Expr, BuiltinField),
+    BuiltinField(Expr, FieldReader),
     MakeWalkResult3D([Expr; 2]),
     MakeDate([Expr; 3]),
     DateIsValid(Expr),
@@ -1114,7 +1115,7 @@ struct Element {
     fixed_instance_placement: bool,
     instance_fill: bool,
     update_plan: xrack_runtime::UpdatePlan,
-    literal_properties: Option<Box<xrack_runtime::NodeProperties>>,
+    literal_properties: Option<Box<xrack_runtime::PreparedInputs>>,
     static_hidden: bool,
     bindings: Vec<Binding>,
     read_only_bindings: BTreeSet<&'static str>,
@@ -1189,7 +1190,7 @@ enum Visual {
 
 struct Binding {
     plan: xrack_syntax::item_schema::BindingPlan,
-    id: xrack_syntax::property::PropertyId,
+    input: xrack_runtime::InputField,
     expression: Expr,
     prepared_literal: bool,
     vector_path: Option<LoadedVectorPath>,
@@ -1291,6 +1292,22 @@ impl Instance {
             };
             Self(state, registry)
         })
+    }
+
+    /// Resolve either a root member or a public Global.member in this tree.
+    /// A caller that retains a live binding must resolve the name again after reload.
+    pub fn host_member<'a>(&self, key: &'a str) -> Result<(Instance, &'a str)> {
+        let (owner, name) = self
+            .host_interface()
+            .member_path(key)
+            .map_err(Error::Invalid)?;
+        Ok((
+            match owner {
+                Some(global) => self.global(global)?,
+                None => self.clone(),
+            },
+            name,
+        ))
     }
 
     /// Get an exported global in this component tree.
@@ -1429,7 +1446,7 @@ impl Instance {
 
     /// Read a public property. Record and touch lists retain their model handles.
     pub fn get(&self, name: &str) -> Result<Value> {
-        self.read_public_value(name).map(evaluate::host_value)
+        self.read_public_value(name).map(Value::into_list_snapshot)
     }
 
     /// Read a public property by value, as generated Rust getters do.
@@ -1440,7 +1457,7 @@ impl Instance {
         let value = self.read_public_value(name)?;
         Ok(match value {
             Value::StringModel(_) | Value::IntModel(_) | Value::DateModel(_) => {
-                evaluate::host_value(value)
+                value.into_list_snapshot()
             }
             value => evaluate::callback_value(value),
         })
@@ -1671,7 +1688,9 @@ impl Instance {
             .cloned()
             .map(evaluate::callback_value)
             .collect();
-        Ok(self.call(&member, arguments)?.map(evaluate::host_value))
+        Ok(self
+            .call(&member, arguments)?
+            .map(Value::into_list_snapshot))
     }
 
     pub fn try_render(&self) -> Result<Rc<Node>> {

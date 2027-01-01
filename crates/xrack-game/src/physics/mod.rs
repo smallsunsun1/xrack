@@ -355,6 +355,14 @@ impl PhysicsBridge {
     }
 }
 impl GameHost for PhysicsBridge {
+    fn validate_tick(&self, w: &World, next: FixedTime) -> Result<(), GameError> {
+        if next.delta != self.step {
+            return Err(GameError::InvalidStep);
+        }
+        // The solver checks again after systems can have changed the links.
+        spaces::membership(w)?;
+        Ok(())
+    }
     fn shutdown(&mut self) {
         self.worlds.clear();
         self.plane = Default::default();

@@ -68,16 +68,14 @@ impl<T: Clone> PickerSession<T> {
             self.initial.replace(Some(session.clone()));
             session
         };
-        dialog.properties.insert(SESSION, revision.into());
-        dialog
-            .properties
-            .insert(DRAFT_REVISION, self.draft_revision.get().into());
+        dialog.write_input(SESSION, revision);
+        dialog.write_input(DRAFT_REVISION, self.draft_revision.get());
         Ok(Some(self.draft.get(|| None).unwrap_or(initial)))
     }
 
     pub(crate) fn stamp(&self, child: &mut Node) {
         if let Some((revision, _)) = self.initial.borrow().as_ref() {
-            child.properties.insert(SESSION, (*revision).into());
+            child.write_input(SESSION, *revision);
         }
     }
 
@@ -158,37 +156,31 @@ impl<T: Clone> PickerSession<T> {
 pub(crate) fn append_picker_dialog(dialog: &mut Node, picker: Node, can_accept: bool) {
     let mut footer = Node::new("DialogButtonBox", None);
     let date_or_time = matches!(picker.kind, ItemKind::Calendar | ItemKind::TimePicker);
-    footer.properties.insert("__picker-actions", true.into());
+    footer.write_input("__picker-actions", true);
     for (role, property) in [
         (DialogRole::Reject, "cancel-text"),
         (DialogRole::Accept, "accept-text"),
     ] {
         let mut button = Node::new("DialogButton", None);
-        button.properties.insert("role", role.into());
-        button
-            .properties
-            .insert(Prop::MIN_WIDTH, Length(44.0).into());
-        button
-            .properties
-            .insert(Prop::MIN_HEIGHT, Length(44.0).into());
+        button.write_input("role", role);
+        button.write_input(Prop::MIN_WIDTH, Length(44.0));
+        button.write_input(Prop::MIN_HEIGHT, Length(44.0));
         if role == DialogRole::Accept && !can_accept {
-            button.properties.insert(Prop::ENABLED, false.into());
+            button.write_input(Prop::ENABLED, false);
         }
         if let Some(text) = dialog.text(property) {
-            button.properties.insert(Prop::TEXT, text.to_owned().into());
+            button.write_input(Prop::TEXT, text.to_owned());
         }
-        footer.children.push(button);
+        footer.push_child(button);
     }
     let picker = if date_or_time {
         picker
     } else {
         let mut viewport = Node::new("ScrollView", None);
-        viewport.properties.insert("__picker-viewport", true.into());
-        viewport
-            .properties
-            .insert("reserve-scroll-bar-space", true.into());
-        viewport.children.push(picker);
+        viewport.write_input(crate::PropertyId::PICKER_VIEWPORT, true);
+        viewport.write_input("reserve-scroll-bar-space", true);
+        viewport.push_child(picker);
         viewport
     };
-    dialog.children.extend([picker, footer]);
+    dialog.extend_children([picker, footer]);
 }

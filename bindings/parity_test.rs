@@ -410,3 +410,261 @@ fn portable_scalar_contract_generates_exact_mobile_getters()
     }
     Ok(())
 }
+
+#[test]
+fn host_contract_roundtrips_record_lists_enums_and_distinct_callable_kinds()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_compiler::{
+        ast::{EnumShape, Type},
+        ir::host::{CallableKind, HostSchema},
+        mlir::HostInterface,
+    };
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("host_probe.xr"),
+        "host_probe.xr",
+        Default::default(),
+    )?;
+    let contract = HostInterface::from_module(&preview.module)?;
+    let schema = contract.schema();
+    let component = &schema.components["HostProbe"];
+    assert!(component.properties["rows"].writable);
+    assert!(!component.properties["count"].writable);
+    assert_eq!(
+        component.properties["rows"].ty,
+        Type::RecordList("SearchRow".into())
+    );
+    assert_eq!(schema.records["State"].variants[1].shape, EnumShape::Tuple);
+    assert_eq!(schema.records["State"].variants[2].shape, EnumShape::Named);
+    let kinds = component
+        .callables()
+        .map(|(name, c)| (name, c.kind))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(kinds["echo"], CallableKind::Callback);
+    assert_eq!(kinds["aim"], CallableKind::Method);
+    assert_eq!(kinds["selected"], CallableKind::Signal);
+    let wire = schema.to_json()?;
+    assert!(!wire.contains("\"resets\""));
+    contract.check(&wire)?;
+    let parsed = HostSchema::parse(&wire)?;
+    assert_eq!(parsed.components, schema.components);
+    assert_eq!(parsed.records, schema.records);
+    let captured = contract.state_schema("HostProbe", ["rows"])?;
+    assert!(captured["records"]["SearchRow"].is_object());
+    assert!(captured["records"]["Place"].is_object());
+    assert!(captured["records"].get("State").is_none());
+    assert!(contract.state_schema("HostProbe", ["count"]).is_err());
+    let live = HostInterface::from_json(&contract.live_component_json("HostProbe")?)?;
+    live.check_live_tree(&contract, "HostProbe")?;
+    let mut broken = schema.clone();
+    broken.records.get_mut("State").unwrap().fields[0].ty = Type::String;
+    assert!(HostSchema::parse(&broken.to_json()?).is_err());
+    let mut broken = schema.clone();
+    broken.records.remove("Place");
+    assert!(HostSchema::parse(&broken.to_json()?).is_err());
+    let mut duplicate = schema.clone();
+    let fields = &mut duplicate.records.get_mut("Place").unwrap().fields;
+    fields.push(fields[0].clone());
+    assert!(HostSchema::parse(&duplicate.to_json()?).is_err());
+    let mut cycle = schema.clone();
+    cycle.records.get_mut("Place").unwrap().fields[0].ty = Type::RecordList("State".into());
+    assert!(
+        HostSchema::parse(&cycle.to_json()?)
+            .unwrap_err()
+            .contains("cyclic host record")
+    );
+    assert!(
+        xrack_compiler::generate_mobile_bindings(&cycle, &xrack_compiler::MobileBindings::Swift)
+            .unwrap_err()
+            .contains("cyclic host record")
+    );
+    assert!(
+        xrack_compiler::codegen::generate_web_bindings(&cycle)
+            .unwrap_err()
+            .contains("cyclic host record")
+    );
+    let mut retyped = schema.clone();
+    retyped.records.get_mut("Place").unwrap().fields[0].ty = Type::Int;
+    let next = HostInterface::from_json(&retyped.to_json()?)?;
+    assert!(!contract.compatible_property(&next, "HostProbe", "rows"));
+    assert!(!contract.compatible_property(&next, "HostProbe", "state"));
+    assert!(contract.compatible_property(&next, "HostProbe", "auto-search"));
+    assert!(contract.check_live_tree(&next, "HostProbe").is_err());
+    Ok(())
+}
+
+#[test]
+fn exported_globals_follow_their_component_across_valid_and_rejected_reloads()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc};
+    use xrack_interpreter::ReloadableInstance;
+    use xrack_runtime::{ColorScheme, Date, Time};
+    let src = include_str!("host_probe.xr");
+    let compile = |source: &str| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(load_mlir(
+            &xrack_compiler::compile(source, "host-probe.xr")?.mlir,
+        )?)
+    };
+    let program = compile(src)?;
+    let live = ReloadableInstance::new(program.create("HostProbe")?);
+    let mut aot = HostProbe::new().global_Schedule();
+    let date = Date::new(2028, 2, 29).unwrap();
+    let alarm = Time::new(23, 58, 59).unwrap();
+    aot.set_day(date);
+    aot.set_holidays(vec![date]);
+    aot.set_alarm(alarm);
+    aot.set_scheme(ColorScheme::Dark);
+    for (name, value) in [
+        ("Schedule.day", Value::Date(date)),
+        ("Schedule.alarm", Value::Time(alarm)),
+        ("Schedule.holidays", Value::DateList(vec![date])),
+        ("Schedule.scheme", Value::ColorScheme(ColorScheme::Dark)),
+    ] {
+        let (owner, member) = live.current().host_member(name)?;
+        owner.set(member, value.clone())?;
+        assert_eq!(owner.get_snapshot(member)?, value);
+    }
+    assert_eq!(
+        live.current().global("Schedule")?.get("count")?,
+        Value::Int(aot.get_count())
+    );
+    assert_eq!(aot.invoke_next_day(date), date);
+    assert!(live.current().host_member("HostProbe.day").is_err());
+    assert!(live.current().host_member("Schedule.private.name").is_err());
+    assert!(
+        live.current()
+            .global("Schedule")?
+            .set("count", Value::Int(2))
+            .is_err()
+    );
+    let n = Rc::new(Cell::new(0));
+    let _aot = aot.changed().connect({
+        let n = n.clone();
+        move |d| {
+            assert_eq!(*d, date);
+            n.set(n.get() + 1);
+        }
+    });
+    let sub = live.connect("Schedule.changed", {
+        let n = n.clone();
+        move |args| {
+            assert_eq!(args, &[Value::Date(date)]);
+            n.set(n.get() + 1);
+        }
+    })?;
+    aot.invoke_confirm();
+    let handler = String::from("Schedule.next-day");
+    let next = Date::new(2028, 3, 1).unwrap();
+    live.on(&handler, Rc::new(move |_| Ok(Some(Value::Date(next)))))?;
+    drop(handler);
+    let call = || -> Result<(), Box<dyn std::error::Error>> {
+        let schedule = live.current().global("Schedule")?;
+        assert_eq!(
+            schedule.invoke("next-day", &[Value::Date(date)])?,
+            Some(Value::Date(next))
+        );
+        schedule.invoke("confirm", &[])?;
+        Ok(())
+    };
+    call()?;
+    live.reload(&compile(&src.replace("XRack C++20", "Updated"))?)?;
+    call()?;
+    assert!(
+        live.reload(&compile(
+            &src.replace("export global Schedule", "global Schedule")
+        )?)
+        .is_err()
+    );
+    call()?;
+    sub.disconnect();
+    call()?;
+    assert_eq!(n.get(), 4);
+    Ok(())
+}
+
+#[test]
+fn every_target_checks_direction_call_kind_and_nested_payloads()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_compiler::{
+        ast::Type,
+        ir::host::{Capability, HostSchema, HostTarget, PORTABLE_SCALARS},
+    };
+    let prepared = xrack_compiler::prepare_preview(
+        include_str!("host_probe.xr"),
+        "host.xr",
+        Default::default(),
+    )?;
+    let schema = xrack_compiler::host_interface(&prepared.module)?;
+    let contract: serde_json::Value = serde_json::from_str(include_str!("host/capabilities.json"))?;
+    assert_eq!(contract["version"], HostSchema::VERSION);
+    assert_eq!(
+        contract["targets"].as_object().unwrap().len(),
+        HostTarget::ALL.len()
+    );
+    for target in HostTarget::ALL {
+        assert_eq!(target.name().parse::<HostTarget>()?, *target);
+        schema.validate_for(*target)?;
+        assert!(target.supports(Capability::Global));
+        assert!(target.supports(Capability::Signal));
+        assert_eq!(
+            target.supports(Capability::AsyncVoid),
+            matches!(target, HostTarget::Python | HostTarget::Cpp)
+        );
+    }
+    for scalar in PORTABLE_SCALARS {
+        assert_eq!(serde_json::to_value(&scalar.ty)?, scalar.name);
+        assert_eq!(Type::parse(scalar.name), Some(scalar.ty.clone()));
+        if let Some(model) = &scalar.list {
+            assert_eq!(serde_json::to_value(model)?, format!("[{}]", scalar.name));
+            assert_eq!(model.list_item().as_ref(), Some(&scalar.ty));
+        }
+        for invalid in [5, 6] {
+            assert_ne!(scalar.c_kind, invalid);
+        }
+    }
+    for (path, select) in [
+        ("Schedule.alarm", 0),
+        ("State.Failed.message", 1),
+        ("HostProbe.echo result", 2),
+        ("HostProbe.selected argument 1", 3),
+        ("SearchRow.score", 4),
+    ] {
+        let mut altered = schema.clone();
+        let app = altered.components.get_mut("HostProbe").unwrap();
+        let ty = match select {
+            0 => {
+                &mut altered
+                    .components
+                    .get_mut("Schedule")
+                    .unwrap()
+                    .properties
+                    .get_mut("alarm")
+                    .unwrap()
+                    .ty
+            }
+            1 => &mut altered.records.get_mut("State").unwrap().variants[2].fields[0].ty,
+            2 => app
+                .callbacks
+                .get_mut("echo")
+                .unwrap()
+                .result
+                .as_mut()
+                .unwrap(),
+            3 => &mut app.signals.get_mut("selected").unwrap().parameters[0].ty,
+            _ => &mut altered.records.get_mut("SearchRow").unwrap().fields[2].ty,
+        };
+        *ty = Type::Image;
+        for target in HostTarget::ALL {
+            let result = altered.validate_for(*target);
+            if target.supports(Capability::ExtendedValues) {
+                result?;
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    error.contains(path) && error.contains(target.name()),
+                    "{error}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

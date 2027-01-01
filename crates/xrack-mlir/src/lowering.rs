@@ -5,8 +5,8 @@ use std::{
     ptr,
 };
 use xrack_ir::{
-    self as ir,
-    semantic::{AnalysisCache, LoweredElementKind, LoweredMember, for_each_component_cached},
+    self as ir, CheckedDocument, FrontendSession,
+    semantic::{CheckedComponent, LoweredElementKind, LoweredMember},
 };
 use xrack_syntax::ast::{Component, Diagnostic, Document, Span, Type};
 
@@ -50,10 +50,7 @@ impl Builder<'_> {
             ffi::xrackMlirGetType(self.context, string_ref(&mnemonic), string_ref(record))
         };
         if native.ptr.is_null() {
-            return Err(Diagnostic {
-                span,
-                message: format!("unknown XR type {mnemonic}"),
-            });
+            return Err(Diagnostic::new(span, format!("unknown XR type {mnemonic}")));
         }
         Ok(native)
     }
@@ -134,10 +131,10 @@ impl Builder<'_> {
         results: &[ffi::MlirType],
         attrs: &[ffi::MlirNamedAttribute],
     ) -> BuildResult<ffi::MlirOperation> {
-        let &(block, _) = self.blocks.last().ok_or_else(|| Diagnostic {
-            span,
-            message: "missing active lowering block".into(),
-        })?;
+        let &(block, _) = self
+            .blocks
+            .last()
+            .ok_or_else(|| Diagnostic::new(span, "missing active lowering block".into()))?;
         // The generated builder inserts the operation into the current block.
         // All handles belong to the same module context and slices are borrowed for this call.
         let native = unsafe {
@@ -154,10 +151,10 @@ impl Builder<'_> {
             )
         };
         if native.ptr.is_null() {
-            return Err(Diagnostic {
+            return Err(Diagnostic::new(
                 span,
-                message: format!("unknown XR operation xr.{op}"),
-            });
+                format!("unknown XR operation xr.{op}"),
+            ));
         }
         Ok(native)
     }
@@ -179,13 +176,15 @@ impl Builder<'_> {
     }
 
     fn close(&mut self) -> BuildResult<()> {
-        let &(_, span) = self.blocks.last().ok_or_else(|| Diagnostic {
-            span: Span {
-                line: 1,
-                column: 1,
-                source: 0,
-            },
-            message: "missing block to close".into(),
+        let &(_, span) = self.blocks.last().ok_or_else(|| {
+            Diagnostic::new(
+                Span {
+                    line: 1,
+                    column: 1,
+                    source: 0,
+                },
+                "missing block to close".into(),
+            )
         })?;
         self.emit("end", span, &[], &[], &[])?;
         self.blocks.pop();
@@ -198,14 +197,12 @@ impl Builder<'_> {
 
     fn expr(&self, expr: &ir::Expr) -> BuildResult<ffi::MlirValue> {
         if expr.op == "local_read" {
-            return self
-                .locals
-                .get(&expr.value)
-                .copied()
-                .ok_or_else(|| Diagnostic {
-                    span: expr.span,
-                    message: format!("unresolved local binding {}", expr.value),
-                });
+            return self.locals.get(&expr.value).copied().ok_or_else(|| {
+                Diagnostic::new(
+                    expr.span,
+                    format!("unresolved local binding {}", expr.value),
+                )
+            });
         }
         if expr.op == "model_lambda" {
             let input = self.expr(&expr.args[0])?;
@@ -231,18 +228,19 @@ impl Builder<'_> {
         let ty = self.result_type(&expr.ty, expr.span)?;
         let mut attrs = if expr.op == "translate" {
             let (id, names): (&str, Vec<&str>) =
-                serde_json::from_str(&expr.value).map_err(|error| Diagnostic {
-                    span: expr.span,
-                    message: format!("invalid translation expression: {error}"),
+                serde_json::from_str(&expr.value).map_err(|error| {
+                    Diagnostic::new(
+                        expr.span,
+                        format!("invalid translation expression: {error}"),
+                    )
                 })?;
             let mut attrs = self.strings(&[("value", id)]);
             attrs.push(self.string_array("arg_names", names));
             attrs
         } else if expr.op == "enum_construct" {
             let (tag, fields): (i64, Vec<&str>) =
-                serde_json::from_str(&expr.value).map_err(|error| Diagnostic {
-                    span: expr.span,
-                    message: format!("invalid enum constructor: {error}"),
+                serde_json::from_str(&expr.value).map_err(|error| {
+                    Diagnostic::new(expr.span, format!("invalid enum constructor: {error}"))
                 })?;
             let mut attrs = self.strings(&[("value", "")]);
             attrs.extend([
@@ -278,10 +276,7 @@ impl Builder<'_> {
 
     fn enum_match(&self, expr: &ir::Expr) -> BuildResult<ffi::MlirValue> {
         let Some((subject, branches)) = expr.args.split_first() else {
-            return Err(Diagnostic {
-                span: expr.span,
-                message: "missing enum scrutinee".into(),
-            });
+            return Err(Diagnostic::new(expr.span, "missing enum scrutinee".into()));
         };
         let operand = self.expr(subject)?;
         let result = self.result_type(&expr.ty, expr.span)?;
@@ -291,10 +286,10 @@ impl Builder<'_> {
         cases.enter_region(operation, 0, expr.span);
         for (ordinal, branch) in branches.iter().enumerate() {
             let [value] = branch.args.as_slice() else {
-                return Err(Diagnostic {
-                    span: branch.span,
-                    message: "missing enum branch value".into(),
-                });
+                return Err(Diagnostic::new(
+                    branch.span,
+                    "missing enum branch value".into(),
+                ));
             };
             let mut attrs = cases.strings(&[("name", &branch.value)]);
             attrs.push(cases.integer("ordinal", ordinal as i64));
@@ -324,11 +319,8 @@ impl Builder<'_> {
     }
 
     fn callback(&mut self, op: &str, callback: &ir::Callback) -> BuildResult<()> {
-        let parameters =
-            serde_json::to_string(&callback.parameters).map_err(|error| Diagnostic {
-                span: callback.span,
-                message: error.to_string(),
-            })?;
+        let parameters = serde_json::to_string(&callback.parameters)
+            .map_err(|error| Diagnostic::new(callback.span, error.to_string()))?;
         let mut attrs = self.strings(&[("name", &callback.name), ("parameters", &parameters)]);
         if let Some(observation) = &callback.observation {
             attrs.extend(self.strings(&[("xr.observe", observation)]));
@@ -384,14 +376,9 @@ impl Builder<'_> {
                     value,
                     span,
                 } => {
-                    let target =
-                        self.locals
-                            .get(target_local)
-                            .copied()
-                            .ok_or_else(|| Diagnostic {
-                                span: *span,
-                                message: format!("unresolved local variable {target_local}"),
-                            })?;
+                    let target = self.locals.get(target_local).copied().ok_or_else(|| {
+                        Diagnostic::new(*span, format!("unresolved local variable {target_local}"))
+                    })?;
                     self.emit("store_local", *span, &[target, self.expr(value)?], &[], &[])?;
                 }
                 ir::Statement::Let {
@@ -691,7 +678,7 @@ impl Builder<'_> {
     fn component(
         &mut self,
         component: &Component,
-        members: Vec<LoweredMember>,
+        members: &[LoweredMember],
         filename: &str,
     ) -> BuildResult<()> {
         self.filename = component.filename.as_deref().unwrap_or(filename).into();
@@ -748,7 +735,7 @@ impl Builder<'_> {
                     self.consume("property", &p.name, &p.init, &attributes, p.span)?;
                 }
                 LoweredMember::Callback(cb) | LoweredMember::InstanceHandler(cb) => {
-                    self.callback("callback", &cb)?
+                    self.callback("callback", cb)?
                 }
                 LoweredMember::ClipboardPaste(paste) => {
                     let attrs = self.strings(&[
@@ -769,39 +756,38 @@ impl Builder<'_> {
                     span,
                 } => {
                     let mut attrs =
-                        self.strings(&[("id", id.as_deref().unwrap_or_default()), ("key", &key)]);
+                        self.strings(&[("id", id.as_deref().unwrap_or_default()), ("key", key)]);
                     if let Some(target) = layout_target {
-                        attrs.extend(self.strings(&[("layout_target", &target)]));
+                        attrs.extend(self.strings(&[("layout_target", target)]));
                     }
                     let op = match kind {
                         LoweredElementKind::Component(symbol) => {
                             let target = unsafe {
-                                ffi::mlirFlatSymbolRefAttrGet(self.context, string_ref(&symbol))
+                                ffi::mlirFlatSymbolRefAttrGet(self.context, string_ref(symbol))
                             };
                             attrs.push(self.attr("component", target));
-                            if nonvisual {
+                            if *nonvisual {
                                 attrs.extend(self.strings(&[("xr.object", "true")]));
                             }
                             "instance"
                         }
                         LoweredElementKind::Builtin(kind) => {
-                            let kind_id = kind.builtin_id().ok_or_else(|| Diagnostic {
-                                span,
-                                message: format!("unknown built-in item {kind}"),
+                            let kind_id = kind.builtin_id().ok_or_else(|| {
+                                Diagnostic::new(*span, format!("unknown built-in item {kind}"))
                             })?;
                             let kind_attr =
                                 unsafe { ffi::xrackMlirItemKindAttrGet(self.context, kind_id) };
                             attrs.push(self.attr("kind", kind_attr));
-                            if toggle_targets.contains(&key) {
+                            if toggle_targets.contains(key) {
                                 attrs.extend(self.strings(&[("toggle_storage", "true")]));
                             }
                             if let Some(delegate) = delegate {
-                                attrs.extend(self.strings(&[("delegate", &delegate)]));
+                                attrs.extend(self.strings(&[("delegate", delegate)]));
                             }
                             "element"
                         }
                     };
-                    self.open(op, span, &attrs)?;
+                    self.open(op, *span, &attrs)?;
                 }
                 LoweredMember::Binding(b) => self.consume(
                     "bind",
@@ -817,10 +803,10 @@ impl Builder<'_> {
                 LoweredMember::RadioGroupRef { group, span } => {
                     self.emit(
                         "radio_group_ref",
-                        span,
+                        *span,
                         &[],
                         &[],
-                        &self.strings(&[("group", &group)]),
+                        &self.strings(&[("group", group)]),
                     )?;
                 }
                 LoweredMember::CheckGroupRef {
@@ -830,25 +816,25 @@ impl Builder<'_> {
                 } => {
                     self.emit(
                         "check_group_ref",
-                        span,
+                        *span,
                         &[],
                         &[],
-                        &self.strings(&[("group", &group), ("property", property)]),
+                        &self.strings(&[("group", group), ("property", property)]),
                     )?;
                 }
                 LoweredMember::ActionRef { owner, span } => {
                     self.emit(
                         "action_ref",
-                        span,
+                        *span,
                         &[],
                         &[],
-                        &self.strings(&[("owner", &owner)]),
+                        &self.strings(&[("owner", owner)]),
                     )?;
                 }
                 LoweredMember::ActionGroupRef { membership, span } => {
                     self.emit(
                         "action_group_ref",
-                        span,
+                        *span,
                         &[],
                         &[],
                         &self
@@ -858,19 +844,19 @@ impl Builder<'_> {
                 LoweredMember::ScrollTarget { target, span } => {
                     self.emit(
                         "scroll_target",
-                        span,
+                        *span,
                         &[],
                         &[],
-                        &self.strings(&[("target", &target)]),
+                        &self.strings(&[("target", target)]),
                     )?;
                 }
                 LoweredMember::SplitFill { target, span } => {
                     self.emit(
                         "split_fill",
-                        span,
+                        *span,
                         &[],
                         &[],
-                        &self.strings(&[("target", &target)]),
+                        &self.strings(&[("target", target)]),
                     )?;
                 }
                 LoweredMember::InstanceLayout(b) => self.consume(
@@ -894,7 +880,7 @@ impl Builder<'_> {
                     self.consume("row_link", &b.name, &b.value, &[], b.span)?
                 }
                 LoweredMember::Animation(animation) => {
-                    self.animation("animate", &animation, Vec::new(), Vec::new())?;
+                    self.animation("animate", animation, Vec::new(), Vec::new())?;
                 }
                 LoweredMember::StateSelection(selection) => {
                     let inputs = selection
@@ -909,12 +895,13 @@ impl Builder<'_> {
                     let result = self.result_type(&Type::Int, selection.span)?;
                     let selector =
                         self.emit("state_select", selection.span, &inputs, &[result], &attrs)?;
-                    self.state_selectors.insert(selection.owner, unsafe {
-                        ffi::mlirOperationGetResult(selector, 0)
-                    });
+                    self.state_selectors
+                        .insert(selection.owner.clone(), unsafe {
+                            ffi::mlirOperationGetResult(selector, 0)
+                        });
                 }
                 LoweredMember::StateBinding(state) => {
-                    let binding = state.binding;
+                    let binding = &state.binding;
                     let value = self.expr(&binding.value)?;
                     let mut attrs = self.strings(&[("name", &binding.name)]);
                     attrs.push(self.integer("case_index", state.case));
@@ -939,35 +926,35 @@ impl Builder<'_> {
                 LoweredMember::AccessibleLabel { target, span } => {
                     self.emit(
                         "accessible_label",
-                        span,
+                        *span,
                         &[],
                         &[],
-                        &self.strings(&[("target", &target)]),
+                        &self.strings(&[("target", target)]),
                     )?;
                 }
                 LoweredMember::InitialFocus { target, span } => {
                     self.emit(
                         "focus_target",
-                        span,
+                        *span,
                         &[],
                         &[],
-                        &self.strings(&[("target", &target)]),
+                        &self.strings(&[("target", target)]),
                     )?;
                 }
                 LoweredMember::Condition(value) => {
-                    self.consume("show_if", "visible", &value, &[], value.span)?
+                    self.consume("show_if", "visible", value, &[], value.span)?
                 }
                 LoweredMember::Repeat { model, item, index } => self.consume(
                     "repeat",
                     "model",
-                    &model,
+                    model,
                     &[
-                        ("item", &item),
+                        ("item", item),
                         ("index", index.as_deref().unwrap_or_default()),
                     ],
                     model.span,
                 )?,
-                LoweredMember::Handler(h) => self.callback("handler", &h)?,
+                LoweredMember::Handler(h) => self.callback("handler", h)?,
                 LoweredMember::EndElement => self.close()?,
             }
         }
@@ -975,61 +962,82 @@ impl Builder<'_> {
     }
 }
 
-/// The semantic snapshot and its raw operations advance together.
-/// A failed generation leaves no mismatched pair. Context rotation bounds
-/// MLIR string and attribute interning across long editing sessions.
-#[derive(Default)]
-pub struct LoweringCache {
+/// Raw operations and the exact source bodies used to create them. Backend
+/// reuse never relies on the most recent frontend request being lowered.
+struct LoweredSnapshot {
     filename: String,
-    analysis: AnalysisCache,
-    previous: Option<Module>,
+    raw: Module,
+    components: BTreeMap<String, CheckedComponent>,
     generations: usize,
 }
 
+#[derive(Default)]
+pub struct LoweringCache {
+    previous: Option<LoweredSnapshot>,
+    reused: BTreeSet<String>,
+}
+
 impl LoweringCache {
-    pub fn reused(&self) -> &BTreeSet<String> {
-        self.analysis.reused()
+    /// Discard last request's counters but keep its valid operation snapshot.
+    pub fn reset_reuse(&mut self) {
+        self.reused.clear();
     }
 
-    pub fn lower(&mut self, doc: &Document, filename: &str) -> Result<Module, Vec<Diagnostic>> {
-        let mut next = if self.filename == filename && self.generations < 32 {
-            std::mem::take(self)
-        } else {
-            Self {
-                filename: filename.into(),
-                ..Default::default()
-            }
-        };
-        let raw = build_module(
-            doc,
-            filename,
-            Some(&mut next.analysis),
-            next.previous.as_ref(),
-        )?;
-        next.previous = Some(raw.copy_raw());
-        next.generations += 1;
-        *self = next;
+    pub fn reused(&self) -> &BTreeSet<String> {
+        &self.reused
+    }
+
+    pub fn lower(
+        &mut self,
+        checked: &CheckedDocument<'_>,
+        filename: &str,
+    ) -> Result<Module, Vec<Diagnostic>> {
+        // Bound the lifetime of strings and attributes interned in MLIR.
+        let previous = self
+            .previous
+            .as_ref()
+            .filter(|p| p.filename == filename && p.generations < 32);
+        self.reused.clear();
+        let (raw, reused) = build_module(checked, filename, previous)?;
+        self.previous = Some(LoweredSnapshot {
+            filename: filename.into(),
+            raw: raw.copy_raw(),
+            components: checked
+                .components()
+                .iter()
+                .map(|c| (c.syntax().name.clone(), c.clone()))
+                .collect(),
+            generations: previous.map_or(1, |p| p.generations + 1),
+        });
+        self.reused = reused;
         Ok(raw)
     }
 }
 
 /// Build an in-memory XR module before native verification or optimization.
 pub fn lower_module(doc: &Document, filename: &str) -> Result<Module, Vec<Diagnostic>> {
-    build_module(doc, filename, None, None)
+    let checked = FrontendSession::single_use().analyze(doc)?;
+    lower_checked(&checked, filename)
+}
+
+/// Use an analysis that has already passed all frontend checks.
+pub fn lower_checked(
+    checked: &CheckedDocument<'_>,
+    filename: &str,
+) -> Result<Module, Vec<Diagnostic>> {
+    build_module(checked, filename, None).map(|(module, _)| module)
 }
 
 fn build_module(
-    doc: &Document,
+    checked: &CheckedDocument<'_>,
     filename: &str,
-    analysis: Option<&mut AnalysisCache>,
-    previous: Option<&Module>,
-) -> Result<Module, Vec<Diagnostic>> {
-    let doc = xrack_ir::declare_handles(doc);
-    let doc = doc.as_ref();
-    let mut module = previous.map_or_else(Module::empty, Module::empty_sibling);
+    previous: Option<&LoweredSnapshot>,
+) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
+    let doc = checked.syntax();
+    let mut module = previous.map_or_else(Module::empty, |p| p.raw.empty_sibling());
     let snapshots = previous
         .into_iter()
-        .flat_map(Module::operations)
+        .flat_map(|p| p.raw.operations())
         .filter(|op| op.kind() == crate::OperationKind::Component)
         .filter_map(|op| op.attribute("sym_name").map(|name| (name, op)))
         .collect::<BTreeMap<_, _>>();
@@ -1044,10 +1052,10 @@ fn build_module(
     };
     for font in &doc.fonts {
         let path: String = serde_json::from_str(&font.path).map_err(|error| {
-            vec![Diagnostic {
-                span: font.span,
-                message: format!("invalid font import path: {error}"),
-            }]
+            vec![Diagnostic::new(
+                font.span,
+                format!("invalid font import path: {error}"),
+            )]
         })?;
         builder.filename = font.filename.as_deref().unwrap_or(filename).into();
         let attrs = builder.strings(&[("path", &path)]);
@@ -1058,10 +1066,10 @@ fn build_module(
     builder.filename = filename.into();
     for catalog in &doc.translations {
         let path: String = serde_json::from_str(&catalog.path).map_err(|error| {
-            vec![Diagnostic {
-                span: catalog.span,
-                message: format!("invalid translation catalog path: {error}"),
-            }]
+            vec![Diagnostic::new(
+                catalog.span,
+                format!("invalid translation catalog path: {error}"),
+            )]
         })?;
         let attrs = builder.strings(&[("path", &path)]);
         builder
@@ -1077,12 +1085,8 @@ fn build_module(
                 ty: field.ty.clone(),
             })
             .collect::<Vec<_>>();
-        let fields = serde_json::to_string(&fields).map_err(|error| {
-            vec![Diagnostic {
-                span: record.span,
-                message: error.to_string(),
-            }]
-        })?;
+        let fields = serde_json::to_string(&fields)
+            .map_err(|error| vec![Diagnostic::new(record.span, error.to_string())])?;
         let mut attrs = builder.strings(&[("sym_name", &record.name), ("fields", &fields)]);
         if let Some(original) = &record.declaration_name {
             attrs.extend(builder.strings(&[("xr.declaration_name", original)]));
@@ -1108,31 +1112,31 @@ fn build_module(
                         .collect(),
                 })
                 .collect();
-            let variants = serde_json::to_string(&variants).map_err(|error| {
-                vec![Diagnostic {
-                    span: record.span,
-                    message: error.to_string(),
-                }]
-            })?;
+            let variants = serde_json::to_string(&variants)
+                .map_err(|error| vec![Diagnostic::new(record.span, error.to_string())])?;
             attrs.extend(builder.strings(&[("variant_payloads", &variants)]));
         }
         builder
             .emit("record_decl", record.span, &[], &[], &attrs)
             .map_err(|error| vec![error])?;
     }
-    let mut built = Ok(());
-    for_each_component_cached(doc, analysis, |component, members, reused| {
-        if built.is_err() {
-            return;
-        }
-        if reused && let Some(op) = snapshots.get(component.name.as_str()) {
-            module.append_component(*op);
+    let mut reused = BTreeSet::new();
+    for component in checked.components() {
+        let syntax = component.syntax();
+        if let Some(operation) = snapshots.get(syntax.name.as_str())
+            && previous
+                .and_then(|p| p.components.get(&syntax.name))
+                .is_some_and(|old| old.same_analysis(component))
+        {
+            module.append_component(*operation);
+            reused.insert(syntax.name.clone());
         } else {
-            built = builder.component(component, members, filename);
+            builder
+                .component(syntax, component.members(), filename)
+                .map_err(|e| vec![e])?;
         }
-    })?;
-    built.map_err(|error| vec![error])?;
-    Ok(module)
+    }
+    Ok((module, reused))
 }
 
 /// Print the unoptimized native module for inspection.

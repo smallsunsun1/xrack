@@ -74,9 +74,11 @@ impl<'a> Scope<'a> {
                     let component = dynamic_member_name(component)?;
                     candidates()
                         .find(|&candidate| candidate == component)
-                        .ok_or_else(|| Diagnostic {
-                            span,
-                            message: format!("Loader3D does not declare a `{component}` candidate"),
+                        .ok_or_else(|| {
+                            Diagnostic::new(
+                                span,
+                                format!("Loader3D does not declare a `{component}` candidate"),
+                            )
                         })?
                 }
                 _ => return fail(span, "Loader3D item takes at most one component type name"),

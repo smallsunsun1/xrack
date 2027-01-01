@@ -15,6 +15,13 @@ use std::{
     time::Duration,
 };
 use xrack_ecs::Entity;
+
+/// Optional host integration after both armies have submitted their inputs.
+/// A native battle has no script VM or project dependency.
+pub(crate) trait TurnHook {
+    fn before_step(&mut self, battle: &mut Battle) -> io::Result<()>;
+}
+
 pub(crate) const LIMIT: usize = 48;
 const MAGIC: &[u8; 4] = b"ID03";
 fn invalid(s: &str) -> io::Error {
@@ -415,7 +422,7 @@ impl Duel {
         &mut self,
         local: Frame,
         remote: Frame,
-        runner: Option<&mut crate::authored::Runner>,
+        runner: Option<&mut dyn TurnHook>,
     ) -> io::Result<()> {
         if local.tick != self.game.tick
             || remote.tick != local.tick
@@ -441,7 +448,7 @@ impl Duel {
         // Both seats have submitted their turn. Advance the shared world
         // once, after restoring the western coordinate system.
         if let Some(runtime) = runner {
-            runtime.advance(&mut self.game)?;
+            runtime.before_step(&mut self.game)?;
         }
         self.game.step();
         self.other.observe(&self.game);
@@ -544,7 +551,7 @@ impl Socket {
         &mut self,
         duel: &mut Duel,
         events: Vec<Event>,
-        runner: Option<&mut crate::authored::Runner>,
+        runner: Option<&mut dyn TurnHook>,
     ) -> io::Result<()> {
         let local = duel.frame(events);
         let remote = self.exchange(&local)?;
@@ -598,7 +605,7 @@ impl Worker {
     pub fn advance(
         &mut self,
         duel: &mut Duel,
-        runner: Option<&mut crate::authored::Runner>,
+        runner: Option<&mut dyn TurnHook>,
     ) -> io::Result<bool> {
         let mut changed = false;
         if self.pending {
@@ -675,6 +682,36 @@ mod tests {
         assert_eq!(duel.game.red.gold, 185);
         assert_eq!(duel.game.blue.gold, 160);
         assert_eq!(duel.game.unit(keep).unwrap().queue.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn only_matching_turns_invoke_the_host_before_the_step() -> io::Result<()> {
+        #[derive(Default)]
+        struct Observer(Vec<u32>);
+        impl TurnHook for Observer {
+            fn before_step(&mut self, battle: &mut Battle) -> io::Result<()> {
+                self.0.push(battle.tick);
+                Ok(())
+            }
+        }
+        let mut duel = Duel::new(Battle::skirmish(23, Arena::Ford, Bot::Passive), Side::East);
+        let mut host = Observer::default();
+        let mut stale = duel.frame(vec![]);
+        stale.tick += 1;
+        let tick = duel.game.tick;
+        assert!(
+            duel.resolve(duel.frame(vec![]), stale, Some(&mut host))
+                .is_err()
+        );
+        assert!(host.0.is_empty());
+        assert_eq!(duel.game.tick, tick);
+        duel.resolve(duel.frame(vec![]), duel.frame(vec![]), Some(&mut host))?;
+        assert_eq!(host.0, [tick]);
+        assert_eq!(duel.game.tick, tick + 1);
+        duel.resolve(duel.frame(vec![]), duel.frame(vec![]), None)?;
+        assert_eq!(host.0, [tick]);
+        assert_eq!(duel.game.tick, tick + 2);
         Ok(())
     }
 

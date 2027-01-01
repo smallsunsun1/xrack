@@ -347,3 +347,42 @@ The CLI accepts `--emit rust --rust-external-assets -o view.rs`. Link
 `xrack_assets` and `xrack_runtime` and distribute `view.xra` with the
 executable. For a full example see the [native fixture](../tests/scene3d/targets.bzl)
 and [tests](../tests/scene3d/native_assets_test.rs).
+
+## Headless project loading
+
+A dedicated server can use `xrack-game` with the project reader from
+`xrack-assets`. With Cargo, use `default-features = false` and
+`features = ["project"]` on `xrack-assets`. The reader depends only on
+Serde and serde_json. The matching Bazel libraries are
+`//crates/xrack-game:xrack_game_runtime` and
+`//crates/xrack-assets:project_reader`.
+
+```rust
+use std::{fs::File, io, path::Path};
+use xrack_assets::project::{ProjectArchive, Source};
+use xrack_game::{Game, map::WorldMap, project::Manifest};
+
+fn read_level(game: &Game, archive: &Path, id: Option<&str>) -> io::Result<WorldMap> {
+    let archive = ProjectArchive::open(Source::file(File::open(archive)?)?)?;
+    let catalog = Manifest::read_from(|name, limit| archive.file(name, limit))?;
+    game.load_from(&catalog, id, |name, limit| archive.file(name, limit))
+}
+```
+
+Reuse the open archive and catalog for later requests. A file is checked
+against the requested size limit before its first read. Decoded file bytes
+remain available for the lifetime of the archive. A server can use
+`BundleReader::open(release, installed_base)` and its `read(name, limit)`
+method for a release directory. A missing payload can come from the
+installed base only when the target index lists it and its contents match.
+Use a trusted release source. The reader checks transfer integrity.
+
+For a local project directory call `game.load(root, id)`. Use this path for
+streamed scenery and foliage sidecars. In an application with the `game`
+feature, `GameFiles::map` and `GameFiles::cooked_map` return a map without
+opening a window. The native loader checks the game, schema, requested
+level and required extensions before fetching the scene. A linked Studio
+workspace needs its script and asset host.
+
+The [Ironwood simulator](../examples/ironwood/simulate_core.rs) exercises
+each source with the same input protocol and battle rules.

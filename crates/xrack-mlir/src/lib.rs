@@ -1,7 +1,9 @@
 //! Builds the XR dialect and exposes MLIR's verified and optimized operations.
 pub use xrack_syntax::operation::OperationKind;
+mod field;
+pub mod literal;
 mod lowering;
-pub use lowering::{LoweringCache, lower, lower_module};
+pub use lowering::{LoweringCache, lower, lower_checked, lower_module};
 mod module;
 mod plan_attributes;
 pub use plan_attributes::UpdateEffect;

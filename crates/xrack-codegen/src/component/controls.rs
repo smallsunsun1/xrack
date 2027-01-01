@@ -615,7 +615,8 @@ impl<'a> Generator<'a> {
             let mut labels = TokenStream::new();
             for name in ["text", "shortcut", "icon"] {
                 if let Some(value) = binding(name)? {
-                    labels.extend(quote!(node.properties.insert(#name, ::xrack_runtime::Value::from(#value));));
+                    let key = crate::render::property_key(name);
+                    labels.extend(quote!(node.write_input(#key, #value);));
                 }
             }
             methods.extend(quote! {

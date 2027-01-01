@@ -95,7 +95,8 @@ impl<'a> Generator<'a> {
         let instance = element.kind() == OperationKind::Instance;
         for (&key, cases) in overrides {
             let selected = self.state_selector(cases[0])?;
-            let wrap = |value: TokenStream| quote!(Some(::xrack_runtime::Value::from(#value)));
+            let wrap =
+                |value: TokenStream| quote!(Some(::xrack_runtime::PropertyValue::from(#value)));
             let mut choices = TokenStream::new();
             for &case in cases {
                 let case = StateCaseRef::from_operation(case)?;
@@ -119,24 +120,22 @@ impl<'a> Generator<'a> {
                 .transpose()?
                 .unwrap_or_else(|| quote!(None));
             let value = if let Some(flag) = self.action_state_flag(element, key)? {
-                quote!(self.#flag().map(::xrack_runtime::Value::from))
+                quote!(self.#flag().map(::xrack_runtime::PropertyValue::from))
             } else {
                 quote!(match #selected { #choices _ => #base })
             };
-            let value = if key == "enabled" && action {
-                quote!(#node.action_state_override(#key).or_else(|| #value))
+            let value = if action
+                && xrack_syntax::property::PropertyId::parse(key)
+                    == Some(xrack_syntax::property::PropertyId::ENABLED)
+            {
+                quote!(#node.action_enabled_override().map(::xrack_runtime::PropertyValue::Bool).or_else(|| #value))
             } else {
                 value
             };
             let storage_key = super::render::property_key(key);
-            let set = if instance {
-                quote!(#node.set_instance_layout_property(#storage_key, value);)
-            } else {
-                quote!(#node.set_property(#storage_key, value);)
-            };
             out.extend(quote! {
                 if let Some(value) = #value {
-                    #set
+                    #node.write_input(#storage_key,value);
                 }
             });
         }

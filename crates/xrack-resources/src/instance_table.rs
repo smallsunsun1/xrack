@@ -1,12 +1,36 @@
 //! Decode the XML and QtIR resource formats used by Qt Quick 3D FileInstancing.
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 use xrack_runtime::{
     Color,
-    scene3d::{InstanceTable3D, MAX_MESH_INSTANCES, linear_color},
+    scene3d::{InstanceTableData, MAX_MESH_INSTANCES, linear_color},
 };
 
-pub(super) fn decode(bytes: &[u8], binary: bool) -> Result<InstanceTable3D, String> {
+/// Cache the destination's representation per source, so multiple URLs for
+/// a single live table share row keys. Offline builds reuse the decoded rows.
+pub(super) fn load<T: From<InstanceTableData> + Clone>(
+    path: &Path,
+    files: &mut BTreeMap<PathBuf, T>,
+) -> Result<T, String> {
+    if let Some(table) = files.get(path) {
+        return Ok(table.clone());
+    }
+    let binary = match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("bin") => true,
+        Some(ext) if ext.eq_ignore_ascii_case("xml") => false,
+        _ => return Err("expected an XML or QtIR .bin table".into()),
+    };
+    let bytes = crate::assets::read_asset(path, "3D instance table")?;
+    let table = T::from(decode(&bytes, binary)?);
+    files.insert(path.to_owned(), table.clone());
+    Ok(table)
+}
+
+fn decode(bytes: &[u8], binary: bool) -> Result<InstanceTableData, String> {
     if binary {
         decode_binary(bytes)
     } else {
@@ -14,7 +38,7 @@ pub(super) fn decode(bytes: &[u8], binary: bool) -> Result<InstanceTable3D, Stri
     }
 }
 
-fn decode_binary(bytes: &[u8]) -> Result<InstanceTable3D, String> {
+fn decode_binary(bytes: &[u8]) -> Result<InstanceTableData, String> {
     const HEADER: usize = 20;
     let header: &[u8; HEADER] = bytes.first_chunk().ok_or("truncated QtIR header")?;
     if &header[..4] != b"QtIR" {
@@ -35,12 +59,12 @@ fn decode_binary(bytes: &[u8]) -> Result<InstanceTable3D, String> {
     if bytes.len() != offset + stride * count {
         return Err("QtIR length does not match its instance count".into());
     }
-    InstanceTable3D::from_packed(&bytes[offset..]).ok_or_else(|| {
+    InstanceTableData::from_packed(&bytes[offset..]).ok_or_else(|| {
         "QtIR rows require finite data, linear RGBA and nonsingular transforms".into()
     })
 }
 
-fn decode_xml(bytes: &[u8]) -> Result<InstanceTable3D, String> {
+fn decode_xml(bytes: &[u8]) -> Result<InstanceTableData, String> {
     let xml = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let document = roxmltree::Document::parse(xml).map_err(|error| error.to_string())?;
     let root = document.root_element();
@@ -58,7 +82,7 @@ fn decode_xml(bytes: &[u8]) -> Result<InstanceTable3D, String> {
             decode_row(node).map_err(|error| format!("Instance {}: {error}", entries.len()))?;
         entries.push(row);
     }
-    InstanceTable3D::from_rows(entries.into_iter())
+    InstanceTableData::from_rows(entries.into_iter())
         .ok_or_else(|| "instance table requires finite data and nonsingular transforms".into())
 }
 
@@ -134,7 +158,7 @@ fn color(source: &str) -> Result<[f32; 4], String> {
 mod tests {
     use super::*;
 
-    fn binary(table: &InstanceTable3D) -> Vec<u8> {
+    fn binary(table: &InstanceTableData) -> Vec<u8> {
         let mut bytes = b"QtIR\x01\0\0\0".to_vec();
         bytes.extend(
             [80, 20, table.len() as u32]
@@ -190,9 +214,42 @@ mod tests {
         assert_eq!(&packed[32..36], &[0.0, 1.0, 0.0, 1.0]);
         assert_eq!(decode(&binary(&table), true).expect("valid QtIR"), table);
         let empty = decode(b"<InstanceTable/>", false).expect("empty XML table");
-        assert!(empty.is_empty() && empty.is_loaded());
+        let loaded = xrack_runtime::InstanceTable3D::from(empty.clone());
+        assert!(loaded.is_empty() && loaded.is_loaded());
         assert_eq!(decode(&binary(&empty), true).expect("empty QtIR"), empty);
-        assert_ne!(empty, InstanceTable3D::default());
+        assert_ne!(loaded, xrack_runtime::InstanceTable3D::default());
+        let mounted = xrack_runtime::InstanceTable3D::from(table.clone());
+        assert_eq!(mounted.packed_words().collect::<Vec<_>>(), packed);
+        assert_eq!(
+            xrack_runtime::InstanceTable3D::from_packed(&binary(&table)[20..]),
+            Some(mounted)
+        );
+    }
+
+    #[test]
+    fn loading_a_table_preserves_live_identity_and_retries_invalid_sources() {
+        use xrack_runtime::{InstanceTable3D, ListModel};
+
+        let path = std::env::temp_dir().join(format!("xrack-table-{}.xml", std::process::id()));
+        std::fs::write(&path, "<Other/>").unwrap();
+        let mut live = BTreeMap::<_, InstanceTable3D>::new();
+        assert!(load(&path, &mut live).is_err());
+        assert!(live.is_empty());
+        std::fs::write(
+            &path,
+            "<InstanceTable><Instance position='2 4 6'/></InstanceTable>",
+        )
+        .unwrap();
+        let first = load(&path, &mut live).unwrap();
+        let offline: InstanceTableData = load(&path, &mut BTreeMap::new()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let second = load(&path, &mut live).unwrap();
+        assert_eq!(first.row_key(0), second.row_key(0));
+        assert_eq!(
+            first.packed_words().collect::<Vec<_>>(),
+            offline.packed_words().collect::<Vec<_>>()
+        );
+        assert_ne!(InstanceTable3D::from(offline).row_key(0), first.row_key(0));
     }
 
     #[test]

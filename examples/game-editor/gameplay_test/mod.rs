@@ -30,4 +30,4 @@ use xrack_game_editor::{
     self as studio,
     play::{Appearance, Session},
 };
-use xrack_runtime::Value;
+use xrack_runtime::{ComponentExt, Value};

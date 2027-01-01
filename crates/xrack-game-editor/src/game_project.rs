@@ -93,13 +93,7 @@ impl GameProject {
     pub fn level(&self, root: &Path, requested: Option<&str>) -> io::Result<PathBuf> {
         let root = root.canonicalize()?;
         let manifest = Manifest::read(&root)?;
-        if manifest.game != self.game
-            || !manifest.requires.is_empty()
-            || manifest.scene_schema.is_some_and(|v| v != 1)
-            || manifest.workspace.is_some_and(|v| v != 1)
-        {
-            return Err(invalid("Unexpected game, manifest version or extension"));
-        }
+        manifest.check_game(self.game)?;
         let (_, path) = manifest.level(&root, requested)?;
         MapFile::new(&path).load(self.validate)?;
         Ok(path)
@@ -123,12 +117,12 @@ impl ProjectDocument {
 
     /// Select a trusted host's level and load its current authoring assets.
     pub fn game_level(root: &Path, requested: Option<&str>, game: &str) -> io::Result<Self> {
-        let doc = Self::load(root, requested)?;
-        if doc.game != game || doc.schema != 1 || !doc.requires.is_empty() {
-            return Err(invalid("Game or scene schema mismatch"));
-        }
-        Ok(doc)
+        let dir = root.canonicalize()?;
+        let catalog = Manifest::read(&dir)?;
+        catalog.check_game(game)?;
+        Self::load_level(&dir, &catalog, requested)
     }
+
     pub fn assets(&self) -> io::Result<std::rc::Rc<crate::assets::Assets>> {
         self.workspace
             .as_deref()
@@ -139,8 +133,12 @@ impl ProjectDocument {
 
     pub fn load(root: &Path, requested: Option<&str>) -> io::Result<Self> {
         let dir = root.canonicalize()?;
-        let m = Manifest::read(&dir)?;
-        let (level, path) = m.level(&dir, requested)?;
+        let manifest = Manifest::read(&dir)?;
+        Self::load_level(&dir, &manifest, requested)
+    }
+
+    fn load_level(dir: &Path, m: &Manifest, requested: Option<&str>) -> io::Result<Self> {
+        let (level, path) = m.level(dir, requested)?;
         let bytes = read_file(&path, wire::MAX_SCENE)?;
         let workspace = match m.workspace {
             Some(1) => {
@@ -165,11 +163,11 @@ impl ProjectDocument {
         };
         Ok(Self {
             workspace,
-            game: m.game,
+            game: m.game.clone(),
             level,
             path,
             schema: m.scene_schema.unwrap_or(1),
-            requires: m.requires,
+            requires: m.requires.clone(),
             bytes,
         })
     }
@@ -229,8 +227,7 @@ pub fn cook_game(
     use xrack_assets::{AssetDatabase, cook::CookIndex};
     let root = root.canonicalize()?;
     let raw = read_file(&root.join(FILE), MAX_MANIFEST)?;
-    let manifest: Manifest = serde_json::from_slice(&raw)?;
-    manifest.validate()?;
+    let manifest = Manifest::decode(&raw)?;
     let mut frozen = BTreeMap::<PathBuf, Vec<u8>>::from([(FILE.into(), raw.clone())]);
     let mut db = AssetDatabase::default();
     let mut workspace = None;
@@ -244,7 +241,8 @@ pub fn cook_game(
     for level in &manifest.levels {
         let scene_error =
             |error: io::Error| io::Error::new(error.kind(), format!("{level}.tmj: {error}"));
-        let doc = ProjectDocument::load(&root, Some(level)).map_err(scene_error)?;
+        let doc =
+            ProjectDocument::load_level(&root, &manifest, Some(level)).map_err(scene_error)?;
         validate(&doc).map_err(scene_error)?;
         if doc.schema != 1 {
             return Err(invalid("Only WorldMap scenes can be cooked"));

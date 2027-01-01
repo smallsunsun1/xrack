@@ -26,19 +26,17 @@ fn builtin_nodes_track_local_content_across_moves_and_replacement() -> TestResul
     };
     harness.incremental.set_window_damage_forced(true);
     let mut scene = Node::new(ItemKind::Window, None);
-    scene
-        .properties
-        .insert("background", Color(0xffffffff).into());
+    scene.write_input("background", Color(0xffffffff));
     let mut preview = Node::new(ItemKind::ColorPreview, None);
     place(&mut preview, 10., 10., 48., 32.);
-    preview.properties.insert("color", Color(0xff0000ff).into());
-    scene.children.push(preview);
+    preview.write_input("color", Color(0xff0000ff));
+    scene.push_child(preview);
     let input = Interaction::default();
     let pixel = |image: &[u8], x: usize| image[(20 * 160 + x) * 4..(20 * 160 + x) * 4 + 4].to_vec();
     let (_, initial) = harness.compare(&scene, &input, true)?;
     assert_eq!(pixel(&initial, 12), [255, 0, 0, 255]);
     let before = harness.reference.paint_node_stats();
-    place(&mut scene.children[0], 20., 10., 48., 32.);
+    place(&mut scene.children_mut()[0], 20., 10., 48., 32.);
     let (work, moved) = harness.compare(&scene, &input, true)?;
     super::assert_small(work, [160, 120]);
     assert_eq!(pixel(&moved, 12), [255; 4]);
@@ -46,19 +44,17 @@ fn builtin_nodes_track_local_content_across_moves_and_replacement() -> TestResul
     let after = harness.reference.paint_node_stats();
     assert_eq!(after.updates, before.updates);
     assert!(after.reuses > before.reuses);
-    scene.children[0]
-        .properties
-        .insert("color", Color(0).into());
+    scene.children_mut()[0].write_input("color", Color(0));
     let (_, clear) = harness.compare(&scene, &input, true)?;
     assert_ne!(pixel(&clear, 24), pixel(&clear, 28));
-    place(&mut scene.children[0], 20., 10., 80., 32.);
+    place(&mut scene.children_mut()[0], 20., 10., 80., 32.);
     let (_, wide) = harness.compare(&scene, &input, true)?;
     assert_eq!(pixel(&wide, 24), pixel(&wide, 28));
     let mut line = Node::new(ItemKind::ToolSeparator, None);
     place(&mut line, 20., 10., 80., 32.);
-    line.properties.insert("stroke-width", Length(4.).into());
-    line.properties.insert("color", Color(0x112233ff).into());
-    scene.children[0] = line;
+    line.write_input("stroke-width", Length(4.));
+    line.write_input("color", Color(0x112233ff));
+    scene.children_mut()[0] = line;
     let (_, changed) = harness.compare(&scene, &input, true)?;
     assert_eq!(pixel(&changed, 24), [255; 4]);
     assert_eq!(pixel(&changed, 60), [0x11, 0x22, 0x33, 255]);
@@ -86,10 +82,8 @@ fn single_opaque_update_stays_inside_its_clips_and_respects_an_overlay() -> Test
         if covered {
             let mut overlay = Node::new(ItemKind::Rectangle, None);
             place(&mut overlay, 7., 8., 8., 8.);
-            overlay
-                .properties
-                .insert("background", Color(0x88ff0099).into());
-            scene.children.push(overlay);
+            overlay.write_input("background", Color(0x88ff0099));
+            scene.push_child(overlay);
         }
         let layout = Rc::new(harness.incremental.layout_with_input(
             &scene,
@@ -101,13 +95,11 @@ fn single_opaque_update_stays_inside_its_clips_and_respects_an_overlay() -> Test
         // Establish its baseline before the isolated color change.
         harness.compare_prepared(&scene, &layout, &input, true)?;
         let before = harness.incremental.paint_node_stats().solid_patches;
-        let mut badge = &mut scene.children[0];
+        let mut badge = &mut scene.children_mut()[0];
         for _ in 0..3 {
-            badge = &mut badge.children[0];
+            badge = &mut badge.children_mut()[0];
         }
-        badge
-            .properties
-            .insert("revision", (if covered { 2_i64 } else { 1_i64 }).into());
+        badge.write_input("revision", if covered { 2_i64 } else { 1_i64 });
         let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
         super::assert_small(work, [512, 288]);
         assert_eq!(
@@ -125,13 +117,9 @@ fn adjacent_fills_join_the_parent_batch_and_preserve_pixels() -> TestResult {
     let handles: Vec<_> = (0..144).map(|_| GeometryHandle::default()).collect();
     let mut scene = tiles(false, &handles);
     // The frontmost item overlaps another and cannot skip group opacity.
-    place(&mut scene.children[143], 10., 10., 28., 28.);
-    scene.children[143]
-        .properties
-        .insert("revision", 1_i64.into());
-    scene.children[143]
-        .properties
-        .insert("opacity", 0.5_f64.into());
+    place(&mut scene.children_mut()[143], 10., 10., 28., 28.);
+    scene.children_mut()[143].write_input("revision", 1_i64);
+    scene.children_mut()[143].write_input("opacity", 0.5_f64);
     let input = Interaction::default();
     let actual = renderer.snapshot(&scene, 512, 288, 1., &input)?;
     assert_eq!(renderer.paint_node_stats().collected_fills, 143);
@@ -248,13 +236,13 @@ fn long_atlas_runs_translate_without_reuploading_every_row() -> TestResult {
             assert!(ui.scroll("records", Point { x: 0., y: step }));
         }
         let mut scene = ui.scene().clone();
-        for row in &mut scene.children[0].children {
-            let label = &mut row.children[0].children[0];
+        for row in scene.children_mut()[0].children_mut() {
+            let label = &mut row.children_mut()[0].children_mut()[0];
             let caption = format!(
                 "Long caption for {} in a scrolling row",
                 label.text("text").unwrap_or_default()
             );
-            label.properties.insert("text", caption.into());
+            label.write_input("text", caption);
         }
         let mut reference = Renderer::with_device(gpu.clone())?;
         reference.set_render_thread(false)?;
@@ -408,9 +396,7 @@ fn detached_intermediate_passes_match_inline_across_resource_changes() -> TestRe
     reference.set_direct_rounded_fills_enabled(false);
     let target = frame_target(&renderer);
     let mut scene = Node::new(ItemKind::Window, None);
-    scene
-        .properties
-        .insert("background", Color(0x223344ff).into());
+    scene.write_input("background", Color(0x223344ff));
     for n in 0..80 {
         let mut rect = Node::new(ItemKind::Rectangle, None);
         place(
@@ -420,16 +406,13 @@ fn detached_intermediate_passes_match_inline_across_resource_changes() -> TestRe
             36.,
             24.,
         );
-        rect.properties
-            .insert("background", Color(0x2288ccff).into());
-        rect.properties.insert("opacity", 0.6f64.into());
-        rect.properties.insert("border-radius", Length(5.).into());
-        scene.children.push(rect);
+        rect.write_input("background", Color(0x2288ccff));
+        rect.write_input("opacity", 0.6f64);
+        rect.write_input("border-radius", Length(5.));
+        scene.push_child(rect);
     }
     for n in 0..5 {
-        scene.children[n]
-            .properties
-            .insert("background", Color(0x33dd88ff).into());
+        scene.children_mut()[n].write_input("background", Color(0x33dd88ff));
         if n == 3 {
             renderer.trim_render_caches();
             reference.trim_render_caches();
@@ -439,14 +422,10 @@ fn detached_intermediate_passes_match_inline_across_resource_changes() -> TestRe
     assert!(renderer.threaded_passes() > 0);
     let mut label = Node::new(ItemKind::Text, None);
     place(&mut label, 20., 12., 200., 34.);
-    label
-        .properties
-        .insert("text", "First layer".to_owned().into());
-    scene.children[0].children.push(label);
+    label.write_input("text", "First layer".to_owned());
+    scene.children_mut()[0].push_child(label);
     for caption in ["Next", "回放", "New masks"] {
-        scene.children[0].children[0]
-            .properties
-            .insert("text", caption.to_owned().into());
+        scene.children_mut()[0].children_mut()[0].write_input("text", caption.to_owned());
         compare_window_packet(&mut renderer, &mut reference, &scene, &target)?;
     }
     Ok(())
@@ -461,26 +440,20 @@ fn window_shader_and_atlas_inputs_are_owned_until_submission() -> TestResult {
     reference.set_render_thread(false)?;
     let target = frame_target(&renderer);
     let mut scene = Node::new(ItemKind::Window, None);
-    scene
-        .properties
-        .insert("background", Color(0x112233ff).into());
+    scene.write_input("background", Color(0x112233ff));
     let mut shader = Node::new(ItemKind::CustomRender, None);
     place(&mut shader, 10., 20., 120., 96.);
-    shader.properties.insert("fragment-shader","fn shade(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> { return vec4(uv.x, uv.y, frame.w * 0.25, 1.0); }".to_owned().into());
-    scene.children.push(shader);
+    shader.write_input("fragment-shader","fn shade(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> { return vec4(uv.x, uv.y, frame.w * 0.25, 1.0); }".to_owned());
+    scene.push_child(shader);
     let mut text = Node::new(ItemKind::Text, None);
     place(&mut text, 20., 32., 260., 32.);
-    scene.children.push(text);
+    scene.push_child(text);
     for (index, label) in ["worker glyphs", "不同字符", "worker glyphs"]
         .iter()
         .enumerate()
     {
-        scene.children[0]
-            .properties
-            .insert("revision", (index as i64).into());
-        scene.children[1]
-            .properties
-            .insert("text", (*label).to_owned().into());
+        scene.children_mut()[0].write_input("revision", index as i64);
+        scene.children_mut()[1].write_input("text", (*label).to_owned());
         compare_window_packet(&mut renderer, &mut reference, &scene, &target)?;
     }
     assert!(renderer.threaded_quads() > 0);
@@ -501,7 +474,7 @@ fn detached_damage_and_unchanged_frames_transfer_in_order() -> TestResult {
     let mut scene = tiles(false, &handles);
     compare_window_packet(&mut renderer, &mut reference, &scene, &target)?;
     for step in [1_i64, 2, 3] {
-        scene.children[0].properties.insert("revision", step.into());
+        scene.children_mut()[0].write_input("revision", step);
         let work = compare_window_packet(&mut renderer, &mut reference, &scene, &target)?;
         super::assert_small(work, [512, 288]);
         assert_eq!(
@@ -573,9 +546,8 @@ fn stable_palette_and_compact_text_follow_scroll_and_theme_changes() -> TestResu
         }
         let mut scene = ui.scene().clone();
         if i >= 6 {
-            scene.children[0].children[3].children[0]
-                .properties
-                .insert("background", Color(0xaa2211ff).into());
+            scene.children_mut()[0].children_mut()[3].children_mut()[0]
+                .write_input("background", Color(0xaa2211ff));
         }
         let draw = |r: &mut Renderer| {
             r.snapshot_prepared(&scene, ui.layout().clone(), 512, 288, 1., &input)
@@ -676,14 +648,11 @@ fn subtree_geometry_updates_one_matrix_and_keeps_fresh_materials() -> TestResult
         {
             let mut scene = moving_group(angle, zoom, shift, 40);
             if i >= 5 {
-                scene.children[0].children[2]
-                    .properties
-                    .insert("background", Color(0xe0ac34ff).into());
+                scene.children_mut()[0].children_mut()[2]
+                    .write_input("background", Color(0xe0ac34ff));
             }
             if i >= 6 {
-                scene.children[0].children[3]
-                    .properties
-                    .insert("width", Length(10.).into());
+                scene.children_mut()[0].children_mut()[3].write_input("width", Length(10.));
             }
             let before = renderer.subtree_geometry_stats();
             let actual = renderer.snapshot(&scene, 512, 288, 1., &input)?;
@@ -802,17 +771,16 @@ fn subtree_geometry_nested_roots_keep_order_through_window_handoff() -> TestResu
         let mut nested = moving_group(180., 1., 0., 8).children[0].clone();
         place(&mut nested, 10., 26., 184., 86.);
         if i == 3 {
-            nested.children.reverse();
+            nested.children_mut().reverse();
         }
         if i == 4 {
-            nested.children.pop();
+            nested.pop_child();
         }
-        scene.children[0].children.insert(3, nested);
+        scene.children_mut()[0].insert_child(3, nested);
         let mut over = Node::new("Rectangle", None);
         place(&mut over, 128., 102., 206., 44.);
-        over.properties
-            .insert("background", Color(0x2541ee55).into());
-        scene.children.push(over);
+        over.write_input("background", Color(0x2541ee55));
+        scene.push_child(over);
         let old = renderer.subtree_geometry_stats();
         compare_window_packet(&mut renderer, &mut reference, &scene, &target)?;
         if i == 2 {
@@ -901,7 +869,7 @@ fn subtree_replay_checks_layout_clip_epoch_and_cache_release() -> TestResult {
     for step in 0..10 {
         let mut scene = moving_group(90., 1., step as f32, 8);
         if step == 2 {
-            scene.children[0].properties.insert("clip", true.into());
+            scene.children_mut()[0].write_input("clip", true);
         }
         if step == 4 {
             cached.set_scene_observation(10, false);
@@ -910,10 +878,10 @@ fn subtree_replay_checks_layout_clip_epoch_and_cache_release() -> TestResult {
             cached.trim_render_caches();
         }
         if step == 8 {
-            scene.children[0].children.reverse();
+            scene.children_mut()[0].children_mut().reverse();
         }
         if step == 9 {
-            scene.children[0].children.pop();
+            scene.children_mut()[0].pop_child();
         }
         let old = cached.subtree_geometry_stats();
         let actual = cached.snapshot(&scene, 512, 288, 1., &input)?;
@@ -1063,36 +1031,35 @@ fn mixed_panel_compact_masks_and_resource_changes_match_uncached_pixels() -> Tes
         let input = Interaction::default();
         let mut scene = mixed_group()?;
         for step in 0..23 {
-            let group = &mut scene.children[0];
+            let group = &mut scene.children_mut()[0];
             let x = if step == 7 { 17.25 } else { 12. + step as f64 };
-            group.set_property("x", Length(x).into());
+            group.write_input("x", Length(x));
             if step == 5 {
-                group.children[3].set_property("text", "Changed".to_owned().into());
+                group.children_mut()[3].write_input("text", "Changed".to_owned());
             }
             if step == 8 {
-                group.children[6]
-                    .set_property("source", xrack_runtime::Value::Image(mixed_icon(true)?));
+                group.children_mut()[6].write_input("source", mixed_icon(true)?);
             }
             if step == 10 {
-                group.children[9].set_property("color", Color(0xfbed68ff).into());
+                group.children_mut()[9].write_input("color", Color(0xfbed68ff));
             }
             if step == 11 {
-                group.children[9].set_property("color", Color(0xffffffff).into());
+                group.children_mut()[9].write_input("color", Color(0xffffffff));
             }
             if step == 13 {
-                group.children[0].set_property("x", Length(34.).into());
+                group.children_mut()[0].write_input("x", Length(34.));
             }
             if step == 14 {
-                group.children[0].set_property("x", Length(8.).into());
+                group.children_mut()[0].write_input("x", Length(8.));
             }
             if step == 16 {
-                group.children[5].set_property("visible", false.into());
+                group.children_mut()[5].write_input("visible", false);
             }
             if step == 17 {
-                group.children[5].set_property("visible", true.into());
+                group.children_mut()[5].write_input("visible", true);
             }
             if step == 18 {
-                group.children.swap(0, 4);
+                group.children_mut().swap(0, 4);
             }
             if step == 20 {
                 renderer.set_text_scale(1.25);
@@ -1143,8 +1110,8 @@ fn glyph_edits_upload_only_the_changed_slot_and_clear_removed_ink() -> TestResul
         let input = Interaction::default();
         let mut scene = mixed_group()?;
         for step in 0..23 {
-            let group = &mut scene.children[0];
-            group.set_property("x", Length(12. + (step % 20) as f64).into());
+            let group = &mut scene.children_mut()[0];
+            group.write_input("x", Length(12. + (step % 20) as f64));
             let line = match step {
                 0..=3 => "Sensor 00",
                 4 => "Sensor 01",
@@ -1162,9 +1129,9 @@ fn glyph_edits_upload_only_the_changed_slot_and_clear_removed_ink() -> TestResul
                 _ if step % 2 == 0 => "Sensor 00",
                 _ => "Sensor 01",
             };
-            group.children[1].set_property("text", line.to_owned().into());
+            group.children_mut()[1].write_input("text", line.to_owned());
             if step == 8 {
-                group.children[3].set_property("text", "Sensor 02".to_owned().into());
+                group.children_mut()[3].write_input("text", "Sensor 02".to_owned());
             }
             let dpi = if step < 16 { 1 } else { 2 };
             let before = renderer.subtree_geometry_stats();
@@ -1221,11 +1188,11 @@ fn glyph_edits_match_uncached_during_translation_and_across_window_handoff() -> 
     let target = frame_target(&renderer);
     let mut scene = mixed_group()?;
     for step in 0..=145 {
-        let group = &mut scene.children[0];
-        group.set_property("x", Length(12. + (step % 24) as f64).into());
+        let group = &mut scene.children_mut()[0];
+        group.write_input("x", Length(12. + (step % 24) as f64));
         if step > 0 {
             let label = 2 * ((step - 1) % 24) + 1;
-            group.children[label].set_property("text", format!("Sensor {:02}", step % 100).into());
+            group.children_mut()[label].write_input("text", format!("Sensor {:02}", step % 100));
         }
         let old = renderer.subtree_geometry_stats();
         compare_window_packet(&mut renderer, &mut reference, &scene, &target)?;
@@ -1255,8 +1222,8 @@ fn multiple_edits_preserve_pixels_including_kerning_wrap_and_direction_changes()
         reference.set_render_thread(false)?;
         let mut scene = mixed_group()?;
         for step in 0..=164 {
-            let group = &mut scene.children[0];
-            group.set_property("x", Length(12. + (step % 24) as f64).into());
+            let group = &mut scene.children_mut()[0];
+            group.write_input("x", Length(12. + (step % 24) as f64));
             if step <= 145 {
                 edit_many(group, step);
             } else {
@@ -1278,7 +1245,7 @@ fn multiple_edits_preserve_pixels_including_kerning_wrap_and_direction_changes()
                     160 => "Alert 22",
                     _ => "Alert 21",
                 };
-                group.children[1].set_property("text", text.to_owned().into());
+                group.children_mut()[1].write_input("text", text.to_owned());
             }
             let before = renderer.display_batch_stats();
             let old = renderer.subtree_geometry_stats();
@@ -1320,8 +1287,8 @@ fn multilingual_panels_match_direct_paint_for_every_edit() -> TestResult {
         for bidi in [false, true] {
             let mut scene = mixed_group()?;
             for step in 0..=145 {
-                let group = &mut scene.children[0];
-                group.set_property("x", Length(12. + (step % 24) as f64).into());
+                let group = &mut scene.children_mut()[0];
+                group.write_input("x", Length(12. + (step % 24) as f64));
                 edit_translated(group, step, bidi);
                 let actual = renderer.snapshot(&scene, 512, 288, 1., &input)?;
                 let expected = reference.snapshot(&scene, 512, 288, 1., &input)?;
@@ -1355,8 +1322,8 @@ fn queued_rgba_snapshots_preserve_pixels_layout_and_fifo_across_slot_reuse() -> 
             let mut expected = std::collections::VecDeque::new();
             let mut scene = mixed_group()?;
             for step in 0..15 {
-                let group = &mut scene.children[0];
-                group.set_property("x", Length(12. + step as f64).into());
+                let group = &mut scene.children_mut()[0];
+                group.write_input("x", Length(12. + step as f64));
                 edit_translated(group, step, step >= 8);
                 let frame = reference.snapshot(&scene, 509, 287, 1., &input)?;
                 expected.push_back((step, frame));
@@ -1407,7 +1374,7 @@ fn window_tail_observes_the_final_drawable_in_submission_order() -> TestResult {
     let mirror = frame_target(&renderer);
     let mut scene = mixed_group()?;
     for step in 0..6 {
-        edit_translated(&mut scene.children[0], step, true);
+        edit_translated(&mut scene.children_mut()[0], step, true);
         let layout = Rc::new(renderer.layout_with_input(&scene, Size::new(512., 288.), &input));
         let expected =
             reference.snapshot_prepared(&scene, layout.as_ref().clone(), 512, 288, 1., &input)?;
@@ -1686,14 +1653,16 @@ fn compiled_render_graph_tracks_actual_edits_and_preserves_control_pixels() -> T
     assert_eq!(renderer.render_graph_stats().dirty, 11);
     // A host can edit a declaration the compiler considered static.
     let mut edited = scene.as_ref().clone();
-    edited.children[0].children[1].children[1].set_property("background", Color(0xf02140ff).into());
+    edited.children_mut()[0].children_mut()[1].children_mut()[1]
+        .write_input("background", Color(0xf02140ff));
     let expected = reference.snapshot(&edited, 512, 288, 1., &input)?;
     let got = renderer.snapshot(&edited, 512, 288, 1., &input)?;
     assert!(got.rgba == expected.rgba);
     // DerefMut deliberately drops the static sibling order on both
     // ancestors. These two plan changes must reach the render graph too.
     assert_eq!(renderer.render_dirty_ranges(), &[1..2, 6..7, 8..9]);
-    edited.children[0].children[1].children[1].set_property("background", Color(0x1983afff).into());
+    edited.children_mut()[0].children_mut()[1].children_mut()[1]
+        .write_input("background", Color(0x1983afff));
     let expected = reference.snapshot(&edited, 512, 288, 1., &input)?;
     let got = renderer.snapshot(&edited, 512, 288, 1., &input)?;
     assert!(got.rgba == expected.rgba);
@@ -1701,7 +1670,7 @@ fn compiled_render_graph_tracks_actual_edits_and_preserves_control_pixels() -> T
         renderer.render_dirty_ranges(),
         std::slice::from_ref(&(8..9))
     );
-    edited.children[0].children.swap(1, 2);
+    edited.children_mut()[0].children_mut().swap(1, 2);
     let expected = reference.snapshot(&edited, 512, 288, 1., &input)?;
     let got = renderer.snapshot(&edited, 512, 288, 1., &input)?;
     assert!(got.rgba == expected.rgba);
@@ -1723,9 +1692,9 @@ fn retained_overlap_respects_reordered_paint_plan_without_node_edits() -> TestRe
     for step in 0..12 {
         let reverse = (2..8).contains(&step);
         if reverse {
-            scene.children[0].set_static_paint_order(&[2, 1, 0]);
+            scene.children_mut()[0].set_static_paint_order(&[2, 1, 0]);
         } else {
-            scene.children[0].set_natural_paint_order();
+            scene.children_mut()[0].set_natural_paint_order();
         }
         let expected = fresh.snapshot(&scene, 512, 288, 1., &input)?;
         let before = cached.subtree_geometry_stats().replayed_roots;
@@ -1788,10 +1757,10 @@ fn scrolling_glyph_pages_preserve_order_and_reset_after_edits() -> TestResult {
             }
             let mut scene = ui.scene().clone();
             if step == 29 || step == 30 {
-                let rows = &mut scene.children[0].children;
-                rows[2].children[0].children[0]
-                    .set_property("text", "History 42".to_owned().into());
-                rows[7].children[0].children[0].set_property("color", Color(0xffaa55ff).into());
+                let rows = scene.children_mut()[0].children_mut();
+                rows[2].children_mut()[0].children_mut()[0]
+                    .write_input("text", "History 42".to_owned());
+                rows[7].children_mut()[0].children_mut()[0].write_input("color", Color(0xffaa55ff));
             }
             let scale = if step >= 38 { 2 } else { 1 };
             let before = cached.stream_uploads().scroll_glyphs;
@@ -1840,20 +1809,20 @@ fn full_view_clear_matches_paint_for_exposed_rows_and_partial_surfaces() -> Test
             (96., 127, 0., true),
         ] {
             let mut window = Node::new(ItemKind::Window, None);
-            window.set_property("background", Color(0x552244ff).into());
+            window.write_input("background", Color(0x552244ff));
             if behind {
                 let mut back = Node::new(ItemKind::Rectangle, None);
                 place(&mut back, 0., 0., 40., 48.);
-                back.set_property("background", Color(0x55dd33ff).into());
-                window.children.push(back);
+                back.write_input("background", Color(0x55dd33ff));
+                window.push_child(back);
             }
             // The empty area exposes any wrong clear color. Fully opaque
             // delegates alone would hide this error in a scrolling test.
             let mut view = Node::new(kind, None);
             place(&mut view, 0., 0., width, 48.);
-            view.set_property("background", Color(0x2266cc00 | alpha).into());
-            view.set_property("border-radius", Length(radius).into());
-            window.children.push(view);
+            view.write_input("background", Color(0x2266cc00 | alpha));
+            view.write_input("border-radius", Length(radius));
+            window.push_child(view);
             for dpi in [1, 2] {
                 let render =
                     |r: &mut Renderer| r.snapshot(&window, 96 * dpi, 48 * dpi, dpi as f32, &input);
@@ -1892,8 +1861,8 @@ fn retained_list_paint_follows_palette_and_clip_changes() -> TestResult {
             assert!(ui.scroll("records", Point { x: 0., y: dy }));
             let mut scene = ui.scene().clone();
             if (7..=9).contains(&i) {
-                scene.children[0].children[2].children[0]
-                    .set_property("background", Color(0x283344ff).into());
+                scene.children_mut()[0].children_mut()[2].children_mut()[0]
+                    .write_input("background", Color(0x283344ff));
             }
             if i == 15 {
                 renderer.trim_render_caches();

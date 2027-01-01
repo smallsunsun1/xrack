@@ -113,7 +113,7 @@ impl<'a> Generator<'a> {
                 let set = check_group_method(owner(read), "set");
                 Ok(quote!(self.#set(#value);))
             } else {
-                Ok(self.set_property(owner(read), read.attr("value")?, value))
+                Ok(self.assign_property(owner(read), read.attr("value")?, value))
             }
         } else if has_read_only_binding(element, property) {
             Ok(quote!(let _ = #value;))

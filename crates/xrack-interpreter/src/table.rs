@@ -8,9 +8,9 @@ use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ControlAction, ListMetrics, Property, RecordValue, RowHeightOverrides, SelectionTarget,
     StandardTableRowCache, TableCellEditor, TableColumnOrder, TableColumnWindow, TableField,
-    TableHeader, TableHeaderAction, TableRows, TableSelection, TableSelectionAction,
-    TableSelectionChange, TableSelectionCommand, TableSelectionMethod, TableSelectionOptions,
-    TableSelectionSnapshot, TableSort, VecModel,
+    TableHeader, TableHeaderAction, TableOrderAction, TableRows, TableSelection,
+    TableSelectionAction, TableSelectionChange, TableSelectionCommand, TableSelectionMethod,
+    TableSelectionOptions, TableSelectionSnapshot, TableSort, VecModel,
 };
 use xrack_syntax::property::PropertyId as Prop;
 
@@ -88,7 +88,7 @@ impl Element {
             column
                 .bindings
                 .iter()
-                .any(|binding| binding.id == Prop::COLUMN_RANK)
+                .any(|binding| binding.input.id() == Prop::COLUMN_RANK)
         })
     }
 
@@ -179,7 +179,7 @@ impl Instance {
     /// Set or clear a table sort using the same path as a DSL command.
     pub fn set_table_sort(&mut self, id: &str, sort: Option<TableSort>) -> Result<bool> {
         let view = self.host_element(id, |view| view.table.is_some())?;
-        self.sort_table(view, sort, None)
+        self.apply_order(view, TableOrderAction::Sort(sort), None)
     }
 
     pub(crate) fn project_table(
@@ -254,13 +254,11 @@ impl Instance {
     ) -> Result<()> {
         let rows = model.table_rows()?;
         if rows.positions().projected() {
-            node.properties.insert("movable-rows", false.into());
+            node.write_input("movable-rows", false);
         }
         if view.table_definition().model.is_some() {
-            node.properties.insert("__standard-table", true.into());
-            node.properties
-                .entry("follow-current")
-                .or_insert(true.into());
+            node.write_input("__standard-table", true);
+            node.write_default_input("follow-current", || true);
         }
         node.table_view_mut().header = Some(TableHeader {
             columns: view
@@ -270,7 +268,7 @@ impl Instance {
             sort: state.table_state().sort.get(|| None),
             column_widths: state.table_state().widths.get(Vec::new).into(),
         });
-        node.table_columns_mut().order = self.table_column_order(view)?;
+        node.set_table_column_order(&self.table_column_order(view)?);
         node.list_view_mut().row_heights = state.table_state().heights.snapshot_over(
             &rows,
             ListMetrics::row_height(node),
@@ -457,17 +455,24 @@ impl Instance {
         Ok(())
     }
 
-    fn sort_table(
+    fn apply_order(
         &self,
         view: &Element,
-        sort: Option<TableSort>,
+        action: TableOrderAction,
         input: Option<xrack_runtime::InputRoute<'_>>,
     ) -> Result<bool> {
-        let state = self.repeat_state(view);
-        let Some(cursor) = state.row_order.try_sort_rows(
-            &state.table_state().sort,
-            sort,
+        use xrack_runtime::TableOrderEvent::*;
+        let repeat = self.repeat_state(view);
+        let state = repeat.table_state();
+        xrack_runtime::TableOrder {
+            rows: &repeat.row_order,
+            sort: &state.sort,
+            columns: &state.columns,
+        }
+        .try_apply(
+            action,
             input,
+            || (!view.has_managed_columns()).then(|| view.table_columns().count()),
             |column| match view.table_columns().nth(column) {
                 Some(column) => self.table_flag(column, "sortable", true),
                 None => Ok(false),
@@ -478,75 +483,35 @@ impl Instance {
             },
             || self.view_model(view)?.table_rows(),
             || self.current_row(view),
-        )?
-        else {
-            return Ok(false);
-        };
-        if let Some(row) = cursor {
-            self.update_current_row(view, row)?;
-        }
-        if let Some(sort) = sort {
-            let event = if sort.descending {
-                "sort-descending"
-            } else {
-                "sort-ascending"
-            };
-            self.handler(view, event, &[Value::Int(sort.column as i64)])?;
-        }
-        Ok(true)
-    }
-
-    fn move_table_column(&self, view: &Element, from: usize, to: usize) -> Result<bool> {
-        if view.has_managed_columns() {
-            return Ok(false);
-        }
-        let state = self.repeat_state(view);
-        let order = state.table_state().columns.get(Default::default);
-        let Some((column, order)) = order.moved(view.table_columns().count(), from, to) else {
-            return Ok(false);
-        };
-        state.table_state().columns.set(order);
-        self.handler(
-            view,
-            "column-moved",
-            &[Value::Int(column as i64), Value::Int(to as i64)],
-        )?;
-        Ok(true)
-    }
-
-    fn move_table_row(
-        &self,
-        view: &Element,
-        from: i64,
-        to: i64,
-        input: Option<xrack_runtime::InputRoute<'_>>,
-    ) -> Result<bool> {
-        let state = self.repeat_state(view);
-        if view.table_definition().model.is_some()
-            && self.table_flag(view, "auto-sort", false)?
-            && state.table_state().sort.get(|| None).is_some()
-        {
-            return Ok(false);
-        }
-        let Some((moved, cursor)) = state.row_order.try_move_visible_row(
-            from,
-            to,
-            input,
-            || self.view_model(view)?.table_rows(),
-            || self.current_row(view),
-        )?
-        else {
-            return Ok(false);
-        };
-        if let Some(row) = cursor {
-            self.update_current_row(view, row)?;
-        }
-        self.handler(
-            view,
-            "row-moved",
-            &[Value::Int(moved as i64), Value::Int(from), Value::Int(to)],
-        )?;
-        Ok(true)
+            |event| {
+                match event {
+                    CurrentRow(row) => self.update_current_row(view, row)?,
+                    Sorted(sort) => {
+                        let name = if sort.descending {
+                            "sort-descending"
+                        } else {
+                            "sort-ascending"
+                        };
+                        self.handler(view, name, &[Value::Int(sort.column as i64)])?;
+                    }
+                    RowMoved { source, from, to } => {
+                        self.handler(
+                            view,
+                            "row-moved",
+                            &[Value::Int(source as i64), Value::Int(from), Value::Int(to)],
+                        )?;
+                    }
+                    ColumnMoved { source, to } => {
+                        self.handler(
+                            view,
+                            "column-moved",
+                            &[Value::Int(source as i64), Value::Int(to as i64)],
+                        )?;
+                    }
+                }
+                Ok(())
+            },
+        )
     }
 
     pub(crate) fn table_read(&self, key: &str, read: TableRead) -> Result<Value> {
@@ -606,23 +571,35 @@ impl Instance {
                 return Ok(());
             }
             (MoveRow, [Int(from), Int(to)]) => {
-                owner.move_table_row(view, *from, *to, None)?;
+                owner.apply_order(
+                    view,
+                    TableOrderAction::MoveRow {
+                        from: *from,
+                        to: *to,
+                    },
+                    None,
+                )?;
                 return Ok(());
             }
             (MoveColumn, [Int(from), Int(to)]) => {
-                if let (Some(from), Some(to)) = (index(*from), index(*to)) {
-                    owner.move_table_column(view, from, to)?;
-                }
+                owner.apply_order(
+                    view,
+                    TableOrderAction::MoveColumn {
+                        from: *from,
+                        to: *to,
+                    },
+                    None,
+                )?;
                 return Ok(());
             }
             (Sort, [Int(column), Value::Bool(descending)]) => {
                 if let Some(sort) = TableSort::from_index(*column, *descending) {
-                    owner.sort_table(view, Some(sort), None)?;
+                    owner.apply_order(view, TableOrderAction::Sort(Some(sort)), None)?;
                 }
                 return Ok(());
             }
             (ClearSort, []) => {
-                owner.sort_table(view, None, None)?;
+                owner.apply_order(view, TableOrderAction::Sort(None), None)?;
                 return Ok(());
             }
             (Select(method), args) => {
@@ -787,7 +764,14 @@ impl Instance {
             return Ok(false);
         }
         if let ControlAction::MoveRow { from, to, .. } = action {
-            return self.move_table_row(view, from as i64, to as i64, Some(input));
+            return self.apply_order(
+                view,
+                TableOrderAction::MoveRow {
+                    from: from as i64,
+                    to: to as i64,
+                },
+                Some(input),
+            );
         }
         let state = state.table_state();
         let order = self.table_column_order(view)?;
@@ -809,8 +793,17 @@ impl Instance {
             TableHeaderAction::ResizeColumn { column, width } => Ok(
                 xrack_runtime::resize_table_column(&state.widths, column, width),
             ),
-            TableHeaderAction::MoveColumn { from, to } => self.move_table_column(view, from, to),
-            TableHeaderAction::Sort(sort) => self.sort_table(view, Some(sort), Some(input)),
+            TableHeaderAction::MoveColumn { from, to } => self.apply_order(
+                view,
+                TableOrderAction::MoveColumn {
+                    from: from as i64,
+                    to: to as i64,
+                },
+                Some(input),
+            ),
+            TableHeaderAction::Sort(sort) => {
+                self.apply_order(view, TableOrderAction::Sort(Some(sort)), Some(input))
+            }
         }
     }
 }

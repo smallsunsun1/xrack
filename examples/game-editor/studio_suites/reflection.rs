@@ -490,9 +490,35 @@ fn reflected_event_and_method_changes_share_the_field_transaction_and_reload_bou
     app.invoke_action("step".into());
     assert!(app.get_failed() && app.get_paused(), "{}", app.get_notice());
     assert_eq!(app.get_points()[0].yaw, 18.);
-    app.invoke_action("step".into());
-    assert_eq!(app.get_points()[0].yaw, 21.);
+    for command in ["step", "pause", "reload-logic"] {
+        app.invoke_action(command.into());
+        assert!(
+            app.get_failed() && app.get_paused(),
+            "{command}: {}",
+            app.get_notice()
+        );
+        assert_eq!(app.get_points()[0].yaw, 18.);
+    }
+
+    // Only a fresh session can accept a patch. Reload a repaired script at
+    // the same boundary, then verify the next patch preserves live progress.
+    app.invoke_action("restart".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert_eq!(app.get_points()[0].yaw, 18.);
+    let source = source.replace("root.resize(301)", "root.resize(100)");
     let mut map = xrack_game::map::WorldMap::from_scene(&std::fs::read(&file)?)?;
+    let mut repaired = map.scene.components(1).unwrap().clone();
+    repaired
+        .get_mut("XRack")
+        .unwrap()
+        .insert("source".into(), source.clone());
+    map.set_components(1, repaired)?;
+    std::fs::write(&file, map.to_scene()?)?;
+    app.invoke_action("reload-logic".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.invoke_action("step".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert_eq!(app.get_points()[0].yaw, 21.);
     let mut fields = map.scene.components(1).unwrap().clone();
     fields.get_mut("XRack").unwrap().insert(
         "source".into(),

@@ -197,12 +197,9 @@ mod tests {
     #[test]
     fn echo_uses_only_new_graphemes_and_remaps_all_offsets() {
         let mut node = Node::new("LineEdit", None);
-        node.properties
-            .insert("input-type", xrack_runtime::InputType::Password.into());
-        node.properties
-            .insert("password-character", "*".to_owned().into());
-        node.properties
-            .insert("password-mask-delay", 1000_i64.into());
+        node.write_input("input-type", xrack_runtime::InputType::Password);
+        node.write_input("password-character", "*".to_owned());
+        node.write_input("password-mask-delay", 1000_i64);
         let text = "a👩‍💻b";
         let end = text.len() - 1;
         let now = Instant::now();
@@ -225,7 +222,7 @@ mod tests {
         );
         assert!(PasswordEcho::new(&node, "e\u{301}", "\u{301}", 3, now).is_none());
         assert!(PasswordEcho::new(&node, "ab", "ab", 2, now).is_none());
-        node.properties.insert("password-mask-delay", 0_i64.into());
+        node.write_input("password-mask-delay", 0_i64);
         assert_eq!(
             PasswordMask::for_editor(&node, text, Some(&editor)).display(),
             "***"
@@ -245,8 +242,7 @@ mod tests {
             ("🇨", "•"),
             ("\u{301}", "•"),
         ] {
-            node.properties
-                .insert("password-character", configured.to_owned().into());
+            node.write_input("password-character", configured.to_owned());
             let mask = PasswordMask::for_node(&node, source);
             assert_eq!(mask.display(), marker.repeat(2));
             assert_eq!(mask.display_offset(1), 0);

@@ -1796,7 +1796,7 @@ fn check_panels_and_scene_tools(
             .unwrap()
         });
         fn visible(root: &xrack_runtime::Node, tint: Color) -> bool {
-            matches!(root.properties.get("model"), Some(Value::SceneObjects(data))
+            matches!(root.properties.get("model"), Some(xrack_runtime::PropertyRef::SceneObjects(data))
                 if data.objects().iter().any(|item| item.color == tint && !item.casts_shadow))
                 || root.children.iter().any(|n| visible(n, tint))
         }

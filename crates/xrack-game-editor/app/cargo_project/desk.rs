@@ -12,7 +12,7 @@ use std::{
     sync::mpsc,
 };
 use xrack_interpreter::{Program, ValueType};
-use xrack_runtime::{Component, DynamicChildren, LocaleContext, SceneScope, Value};
+use xrack_runtime::{ComponentExt, DynamicChildren, LocaleContext, SceneScope, Value};
 
 #[derive(Clone)]
 struct Item {

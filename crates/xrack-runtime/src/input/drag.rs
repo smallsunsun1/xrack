@@ -1,4 +1,5 @@
 use crate::ItemKind;
+pub use crate::data::is_drag_area;
 use crate::{KeyModifiers, Length};
 use std::sync::Arc;
 
@@ -95,8 +96,4 @@ impl DragEvent {
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::Exited | Self::Finished(_))
     }
-}
-
-pub fn is_drag_area(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::DragArea | ItemKind::DropArea)
 }

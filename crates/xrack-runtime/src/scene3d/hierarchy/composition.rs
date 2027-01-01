@@ -10,7 +10,8 @@ use super::{
     NodeFrame, SceneCamera, SceneGeometry, SceneInspectionNode, SceneLodFade, SceneMeshCache,
     SceneModel, SceneObject, ScenePlacement, SelectedCamera,
 };
-use crate::{MountedItemId, PhysicsWorld3D, Value};
+use crate::PhysicsWorld3D;
+use crate::{MountedItemId, Value};
 
 #[derive(Debug)]
 struct ScenePart {

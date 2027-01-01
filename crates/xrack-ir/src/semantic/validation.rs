@@ -15,10 +15,11 @@ pub(super) fn check_element_type(
     element: &ast::Element,
 ) -> Result<()> {
     if !is_builtin(&element.ty) && !definitions.contains_key(element.ty.as_str()) {
-        return fail(
+        return Err(Diagnostic::unknown_component(
             element.type_span,
+            &element.ty,
             format!("unknown element or component `{}`", element.ty),
-        );
+        ));
     }
     Ok(())
 }

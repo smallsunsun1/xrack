@@ -271,3 +271,12 @@ macro_rules! choices {
     }
 }
 pub(super) use {choices, fields};
+
+use xrack_runtime::{
+    ImageFormat,
+    scene3d::{SkyUniformField, SkyUniformType},
+};
+
+choices!(SkyUniformType {0=>Bool,1=>Int,2=>Uint,3=>Float,4=>Vec2,5=>Vec3,6=>Vec4,7=>Mat3});
+fields!(SkyUniformField { name, kind });
+choices!(ImageFormat {0=>Png,1=>Svg,2=>Rgba8});

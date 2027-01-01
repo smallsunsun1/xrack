@@ -38,6 +38,8 @@ fn compile(request: &Value, session: &mut BuildSession, stats: bool) -> Result<S
             "total_us": start.elapsed().as_micros(),
             "timings_us": session.compiler.timings_us(),
             "components": reuse.dependencies.len(),
+            "syntax_hits": session.compiler.frontend().reused_sources(),
+            "semantic_hits": session.compiler.frontend().reused_components().len(),
             "lowering_hits": session.compiler.reused_lowering().len(),
             "optimization_hit": session.compiler.reused_optimization(),
             "codegen_hits": reuse.reused.len(),

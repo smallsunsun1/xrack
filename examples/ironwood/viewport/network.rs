@@ -81,7 +81,7 @@ pub fn duel(
                 .collect(),
                 _ => vec![],
             };
-            socket.step(&mut game, events, runner.as_mut())?;
+            socket.step(&mut game, events, crate::authored::turn_hook(&mut runner))?;
         }
         if let Some(r) = runner {
             println!(

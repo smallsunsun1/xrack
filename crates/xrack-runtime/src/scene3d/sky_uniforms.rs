@@ -1,37 +1,9 @@
+use super::lighting::linear_color;
+pub use super::prepared::sky::{MAX_SKY_UNIFORM_SLOTS, SkyShader, SkyUniformField, SkyUniformType};
+use crate::{Color, RecordValue, shader_uniforms::pack_uniforms};
 use std::sync::Arc;
 
-use crate::shader_uniforms::{pack_uniforms, uniform_interface};
-use crate::{Color, RecordValue};
-
-use super::lighting::linear_color;
-
-pub use crate::shader_uniforms::{
-    ShaderUniformField as SkyUniformField, ShaderUniformType as SkyUniformType,
-};
-
-#[doc(hidden)]
-pub const MAX_SKY_UNIFORM_SLOTS: usize = 1024;
-
-/// Shader source plus the uniform schema validated by the asset compiler.
-#[doc(hidden)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SkyShader {
-    pub source: Arc<str>,
-    pub fields: Box<[SkyUniformField]>,
-    pub uniform_interface: String,
-}
-
 impl SkyShader {
-    pub fn new(source: Arc<str>, fields: Vec<SkyUniformField>) -> Self {
-        let uniform_interface =
-            uniform_interface(&fields, 2, "xr_sky_uniforms", "sky_uniforms", "SkyUniforms");
-        Self {
-            source,
-            fields: fields.into_boxed_slice(),
-            uniform_interface,
-        }
-    }
-
     pub(super) fn pack_uniforms(&self, values: Option<&RecordValue>) -> Arc<[[u32; 4]]> {
         pack_uniforms(&self.fields, values, linear_rgba, false)
             .unwrap_or_default()

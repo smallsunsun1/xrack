@@ -1,16 +1,6 @@
 use super::command::ControlAction;
+pub use crate::data::{DialogEvent, is_modal_overlay, is_window_overlay};
 use crate::{InputRoute, ItemKind, Node};
-
-pub fn is_modal_overlay(kind: ItemKind) -> bool {
-    matches!(
-        kind.behavior(),
-        crate::ControlBehavior::Dialog | crate::ControlBehavior::Drawer
-    )
-}
-
-pub fn is_window_overlay(kind: ItemKind) -> bool {
-    is_modal_overlay(kind) || kind.behavior() == crate::ControlBehavior::Popup
-}
 
 #[doc(hidden)]
 pub fn try_set_overlay_open<E>(
@@ -86,28 +76,7 @@ pub enum DialogCommand {
     Discard,
 }
 
-#[doc(hidden)]
-pub enum DialogEvent {
-    Accepted,
-    Rejected,
-    Applied,
-    Reset,
-    HelpRequested,
-    Discarded,
-}
-
 impl DialogEvent {
-    pub fn handler(&self) -> &'static str {
-        match self {
-            Self::Accepted => "accepted",
-            Self::Rejected => "rejected",
-            Self::Applied => "applied",
-            Self::Reset => "reset",
-            Self::HelpRequested => "help-requested",
-            Self::Discarded => "discarded",
-        }
-    }
-
     pub fn try_deliver<E>(
         action: ControlAction,
         input: InputRoute<'_>,

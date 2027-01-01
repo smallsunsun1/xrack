@@ -766,7 +766,8 @@ mod tests {
             other.set("travel", Value::Float(d))?;
             for scene in [native.render_shared(), other.render_shared()] {
                 let view = scene.child_at(0).ok_or("no viewport")?;
-                let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+                let Some(xrack::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+                else {
                     return Err("no 3D model".into());
                 };
                 let eye = model

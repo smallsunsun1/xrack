@@ -2812,7 +2812,7 @@ mod tests {
         )
         .unwrap();
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
+        node.write_input("text", document.clone());
         let invalidated = Cell::new(false);
         let measure = |text: &str, style: TextStyle| {
             ((text.len() * 11 + usize::from(style.bold) * 5) % 37) as f32
@@ -2820,7 +2820,7 @@ mod tests {
         let mut checked = 0;
         let mut bounded = 0;
         for wrap in [TextWrap::WordWrap, TextWrap::CharWrap, TextWrap::NoWrap] {
-            node.properties.insert("wrap", wrap.into());
+            node.write_input("wrap", wrap);
             let mut measurements = StyledTextMeasurements::new(document.clone());
             for width in (8..160).step_by(3) {
                 let (layout, lines) = StyledTextLayout::indexed_with_measurements(
@@ -2875,10 +2875,7 @@ mod tests {
         );
         assert!(changed.get());
         assert!(lines.reusable_widths().is_none());
-        node.properties.insert(
-            "horizontal-alignment",
-            TextHorizontalAlignment::Center.into(),
-        );
+        node.write_input("horizontal-alignment", TextHorizontalAlignment::Center);
         let (_, lines) = StyledTextLayout::indexed_with_measurements(
             &node,
             size,
@@ -2954,7 +2951,7 @@ mod tests {
         }
         let document = StyledText::from_parts(text, runs, links).unwrap();
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
+        node.write_input("text", document.clone());
         let mut measurements = StyledTextMeasurements::new(document.clone());
         let invalidated = Cell::new(false);
         let advance = |text: &str, _: TextStyle| text.chars().count() as f32 * 8.0;
@@ -3032,7 +3029,7 @@ mod tests {
         }
         let document = StyledText::from_markdown(&markdown).unwrap();
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
+        node.write_input("text", document.clone());
         let measure = |text: &str, style: TextStyle| {
             let width = text.chars().count() as f32 * 5.0;
             if style.bold && text.contains('9') {
@@ -3121,7 +3118,7 @@ mod tests {
             .collect();
         let document = StyledText::from_parts(text, Vec::new(), links).unwrap();
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
+        node.write_input("text", document.clone());
         let advance = |text: &str, _: TextStyle| text.len() as f32 * 8.0;
         let size = Size::new(65.0, f32::INFINITY);
         let (reference, _) = StyledTextLayout::indexed(&node, &document, size, 12.0, advance);
@@ -3152,7 +3149,7 @@ mod tests {
         let text = doc.text();
         assert_eq!(text, "prefix and link");
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", doc.clone().into());
+        node.write_input("text", doc.clone());
         let mut plan =
             StyledTextLayout::indexed(&node, &doc, Size::new(400., 100.), 12., |s, _| {
                 s.len() as f32 * 6.
@@ -3180,7 +3177,7 @@ mod tests {
     fn selection_spans_reuse_geometry_and_charge_shared_shapes_once() {
         let document = StyledText::from_plain_text("same\nsame");
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
+        node.write_input("text", document.clone());
         let mut spans = StyledSelectionSpans::new(document.clone());
         let plan = |width| {
             StyledTextLayout::indexed(
@@ -3224,7 +3221,7 @@ mod tests {
         let node = Node::new("StyledText", None);
         let build = |text: &StyledText| {
             let mut node = node.clone();
-            node.properties.insert("text", text.clone().into());
+            node.write_input("text", text.clone());
             StyledTextLayout::indexed(&node, text, Size::new(86.0, f32::INFINITY), 12.0, |s, _| {
                 s.chars().count() as f32 * 5.0
             })
@@ -3317,9 +3314,8 @@ mod tests {
     fn selection_spans_reuse_recent_geometry_after_a_wrap_change() {
         let document = StyledText::from_plain_text("abcdef");
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
-        node.properties
-            .insert("wrap", xrack_runtime::TextWrap::CharWrap.into());
+        node.write_input("text", document.clone());
+        node.write_input("wrap", xrack_runtime::TextWrap::CharWrap);
         let mut spans = StyledSelectionSpans::new(document.clone());
         let mut shaped = 0;
         let mut plan = |width| {
@@ -3372,9 +3368,8 @@ mod tests {
     fn single_line_shortcut_requires_all_observed_wrap_probes_to_fit() {
         let document = StyledText::from_plain_text("abcd");
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
-        node.properties
-            .insert("wrap", xrack_runtime::TextWrap::CharWrap.into());
+        node.write_input("text", document.clone());
+        node.write_input("wrap", xrack_runtime::TextWrap::CharWrap);
         let mut measurements = StyledTextMeasurements::new(document.clone());
         let invalidated = Cell::new(false);
         let measure = |text: &str, _: TextStyle| if text.len() == 1 { 100.0 } else { 20.0 };
@@ -3402,11 +3397,8 @@ mod tests {
         )
         .unwrap();
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
-        node.properties.insert(
-            "horizontal-alignment",
-            TextHorizontalAlignment::Center.into(),
-        );
+        node.write_input("text", document.clone());
+        node.write_input("horizontal-alignment", TextHorizontalAlignment::Center);
         let mut measurements = StyledTextMeasurements::new(document.clone());
         let invalidated = Cell::new(false);
         let mut reused = false;

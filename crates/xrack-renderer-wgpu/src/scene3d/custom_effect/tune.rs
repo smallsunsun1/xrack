@@ -193,7 +193,7 @@ impl crate::scene3d::SceneRenderer {
 #[ignore = "requires a timestamp-capable GPU and XRACK_TEST_FEEDBACK_PACKAGE"]
 fn render_feature_feedback_without_inspector_and_reopen() -> Result<(), Box<dyn std::error::Error>>
 {
-    use xrack_runtime::{Color, Length, Node, Value};
+    use xrack_runtime::{Color, Length, Node};
     let Some(file) = std::env::var_os("XRACK_TEST_FEEDBACK_PACKAGE") else {
         return Ok(());
     };
@@ -213,15 +213,12 @@ fn render_feature_feedback_without_inspector_and_reopen() -> Result<(), Box<dyn 
     ))?;
     let mut window = Node::new("Window", None);
     let mut view = Node::new("SceneView3D", Some("feedback"));
-    view.set_property("width", Length(320.).into());
-    view.set_property("height", Length(192.).into());
-    view.set_property("scene-background", Value::Color(Color(0xe08040ff)));
-    view.set_property("cache-rendering", Value::Bool(false));
-    view.set_property(
-        "render-extensions",
-        Value::StringList(vec!["test/feedback".into()]),
-    );
-    window.children.push(view);
+    view.write_input("width", Length(320.));
+    view.write_input("height", Length(192.));
+    view.write_input("scene-background", Color(0xe08040ff));
+    view.write_input("cache-rendering", false);
+    view.write_input("render-extensions", vec!["test/feedback".to_owned()]);
+    window.push_child(view);
     let mut chosen = None;
     for restored in [false, true] {
         let mut renderer = crate::Renderer::with_device(gpu.clone())?;
@@ -287,7 +284,7 @@ fn render_feature_feedback_without_inspector_and_reopen() -> Result<(), Box<dyn 
         );
         crate::scene3d::xrs_profile::drain();
         if restored {
-            window.children[0].set_property("width", Length(312.).into());
+            window.children_mut()[0].write_input("width", Length(312.));
             renderer.snapshot(&window, 320, 192, 1., &Default::default())?;
             let observations = renderer.specialization_feedback();
             assert!(

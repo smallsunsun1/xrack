@@ -129,13 +129,11 @@ mod tests {
     #[test]
     fn window_chrome_applies_preferred_size_and_normalizes_inverted_limits() {
         let mut scene = Node::new("Window", None);
-        scene.properties.insert("no-frame", true.into());
-        scene.properties.insert("resizable", false.into());
-        scene
-            .properties
-            .insert("preferred-width", Length(600.0).into());
-        scene.properties.insert("min-width", Length(360.0).into());
-        scene.properties.insert("max-width", Length(280.0).into());
+        scene.write_input("no-frame", true);
+        scene.write_input("resizable", false);
+        scene.write_input("preferred-width", Length(600.0));
+        scene.write_input("min-width", Length(360.0));
+        scene.write_input("max-width", Length(280.0));
         let chrome = WindowChrome::read(&scene);
         let attrs = chrome.attributes(Window::default_attributes(), &scene);
         assert!(!attrs.decorations);

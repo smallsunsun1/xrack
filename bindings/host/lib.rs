@@ -27,12 +27,7 @@ pub fn color_scheme(tag: i32) -> Result<ColorScheme, String> {
 /// Route native reads, writes and subscriptions through the same instance
 /// tree as the rendered window. Keep the target alive during foreign calls.
 pub fn member<'a>(root: &Instance, key: &'a str) -> Result<(Instance, &'a str), String> {
-    let (global, name) = root.host_interface().member_path(key)?;
-    let target = match global {
-        Some(owner) => root.global(owner).map_err(|error| error.to_string())?,
-        None => root.clone(),
-    };
-    Ok((target, name))
+    root.host_member(key).map_err(|error| error.to_string())
 }
 
 /// A native subscription tracks the getter, including its current branch and
@@ -74,8 +69,9 @@ impl PropertyObservation {
 
 /// Empty lists retain their declared element type, including the record name.
 pub fn typed_list(ty: &str, items: Vec<Value>) -> Result<Value, String> {
-    Ok(match ty {
-        "Date" => Value::DateList(
+    use xrack_syntax::ast::Type;
+    Ok(match Type::parse(ty) {
+        Some(Type::Date) => Value::DateList(
             items
                 .into_iter()
                 .map(|value| match value {
@@ -84,7 +80,7 @@ pub fn typed_list(ty: &str, items: Vec<Value>) -> Result<Value, String> {
                 })
                 .collect::<Result<_, String>>()?,
         ),
-        "int" => Value::IntList(
+        Some(Type::Int) => Value::IntList(
             items
                 .into_iter()
                 .map(|value| match value {
@@ -93,7 +89,7 @@ pub fn typed_list(ty: &str, items: Vec<Value>) -> Result<Value, String> {
                 })
                 .collect::<Result<_, String>>()?,
         ),
-        "string" => Value::StringList(
+        Some(Type::String) => Value::StringList(
             items
                 .into_iter()
                 .map(|value| match value {
@@ -102,13 +98,17 @@ pub fn typed_list(ty: &str, items: Vec<Value>) -> Result<Value, String> {
                 })
                 .collect::<Result<_, String>>()?,
         ),
-        name => Value::RecordList(RecordList::new(
-            name,
+        Some(_) => return Err(format!("unsupported XRack list element type {ty:?}")),
+        None if ty.is_empty() || ty.contains(['[', ']']) => {
+            return Err("expected a record name".into());
+        }
+        None => Value::RecordList(RecordList::new(
+            ty,
             items
                 .into_iter()
                 .map(|value| match value {
-                    Value::Record(record) if record.name() == name => Ok(record),
-                    _ => Err(format!("expected {name} list item")),
+                    Value::Record(record) if record.name() == ty => Ok(record),
+                    _ => Err(format!("expected {ty} list item")),
                 })
                 .collect::<Result<_, String>>()?,
         )),
@@ -126,6 +126,9 @@ mod tests {
             matches!(typed_list("Date", vec![]), Ok(Value::DateList(items)) if items.is_empty())
         );
         assert!(typed_list("Date", vec![Value::Int(1)]).is_err());
+        for invalid in ["", "bool", "Time", "ColorScheme", "float", "[int]"] {
+            assert!(typed_list(invalid, vec![]).is_err(), "{invalid}");
+        }
         assert!(matches!(typed_list("int", vec![]), Ok(Value::IntList(_))));
         assert!(matches!(
             typed_list("string", vec![]),

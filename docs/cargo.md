@@ -49,6 +49,10 @@ fn main() -> Result<(), String> {
 - Compose a `SceneView3D` from `Node3D` and `Model3D`. Attach `GeometryHandle::for_scene_view(false)` with `observe` and query `scene_view().pick(point)` in local coordinates after layout. Use `App::with_scene_assets` for prepared meshes, environments and textures. Rust and the DSL share the same resource types and scene preparation.
 - `App` implements `xrack::Component`. It works with the native host, `offscreen_view` and `xrack_testing::UiDriver`. A state change wakes the property or builder that read the value. Its nodes use the shared [update rules](architecture.md#update-plans-and-cache-ownership). Changing a rectangle's background can publish a new scene while retaining the layout. Component instances placed with `.view()` keep the update plans from their own backend. The generated setters describe intrinsic inputs. Specialized DSL behaviors such as declarative loaders, virtualized delegates and table editing still need separate adapter support. Imported `.xr` components do not automatically become Rust builders.
 
+The [three-host regression](../tests/ui/hosts/behavior_test.rs) exercises the same changes in a Rust view and in the generated and interpreted versions of [two XR components](../tests/ui/hosts/behavior.xr). A two-way link writes before its change callback. Slider release reads the value again, so it observes an adjustment made by the callback. A click sampled before a control was replaced or its options changed can be rejected. Use `ComponentExt` to route typed actions to a concrete Rust component. A bare `dispatch` cannot supply typed callback arguments.
+
+Use `link_styled_content` to edit a whole rich document. Formatting changes emit `styled-edited`. If the text also changes, `edited` follows. The calendar and time picker accept `link_date`, `link_display_month` and `link_time`. Wheel controls accept a string vector or a `VecModel<String>` with stable row identities.
+
 ### Bind a property
 
 Choose the smallest part of the UI that depends on a value. For a single property, use the ordinary typed setter.

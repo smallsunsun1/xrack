@@ -86,7 +86,7 @@ fn read_text(
     ui: &WeakComponent<ReloadableInstance>,
     query: TextQuery,
 ) -> Result<Json, &'static str> {
-    use xrack_runtime::{Component, TextInspectionRequest};
+    use xrack_runtime::{ComponentExt, TextInspectionRequest};
     if !(1..=48).contains(&query.limit) || query.text_node.is_empty() {
         return Err("INVALID_ARGUMENT");
     }

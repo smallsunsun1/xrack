@@ -1,11 +1,11 @@
 use super::{
-    ArrangeContext, ControlPartPlacement, Item, MeasureContext,
+    ArrangeContext, ControlPartPlacement, MeasureContext, TypedItem,
     control_content::ControlContentLayout,
 };
 use crate::grid::Placement;
 use crate::{Rect, Size, dimension};
 use xrack_runtime::ItemKind;
-use xrack_runtime::{ButtonDisplay, ImageAsset, LayoutDirection, Node, Value, button_text};
+use xrack_runtime::{ButtonDisplay, ImageAsset, LayoutDirection, Node, button_text};
 
 /// Areas used by the built-in button icon and label.
 pub struct ButtonPlacement {
@@ -25,14 +25,22 @@ pub struct ButtonContent<'a> {
 
 impl<'a> ButtonContent<'a> {
     pub fn new(node: &'a Node) -> Self {
-        let display = match node.properties.get("display") {
-            Some(Value::ButtonDisplay(value)) => *value,
-            _ if node.boolean("icon-only", false) => ButtonDisplay::IconOnly,
+        Self::with_inputs(node, node.button_properties())
+    }
+    fn with_inputs(node: &'a Node, props: Option<&'a xrack_runtime::ButtonProperties>) -> Self {
+        let display = match node.field(xrack_runtime::fields::button::DISPLAY) {
+            Some(value) => *value,
+            _ if node
+                .field(xrack_runtime::fields::button::ICON_ONLY)
+                .unwrap_or(false) =>
+            {
+                ButtonDisplay::IconOnly
+            }
             _ => ButtonDisplay::default(),
         };
         let size = dimension(node, "icon-size").unwrap_or(18.0);
         let icon = node
-            .image_asset("icon")
+            .image_asset(xrack_runtime::PropertyId::ICON)
             .filter(|image| {
                 display != ButtonDisplay::TextOnly && size > 0.0 && !image.size().contains(&0)
             })
@@ -40,7 +48,10 @@ impl<'a> ButtonContent<'a> {
         let label = if icon.is_some() && display == ButtonDisplay::IconOnly {
             ""
         } else {
-            button_text(node)
+            props
+                .and_then(|p| p.text.as_deref())
+                .map(String::as_str)
+                .unwrap_or_else(|| button_text(node))
         };
         let padding = dimension(node, "padding");
         Self {
@@ -230,8 +241,9 @@ impl ButtonLayout for super::ButtonStyle {
     }
 }
 
-impl Item for super::ButtonStyle {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for super::ButtonStyle {
+    type Properties = xrack_runtime::ButtonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::{Content, Surface};
         let content = if cx.node.control_part(ItemKind::ButtonContent).is_some() {
             Content::Empty
@@ -313,34 +325,39 @@ impl Item for super::ButtonStyle {
     }
 
     fn arrange(&self, cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
-        if cx.node.children.is_empty() {
-            return None;
-        }
-        let layout = self.content_layout(&ButtonContent::new(cx.node));
-        let content = layout.bounds(cx.bounds, cx.direction);
-        Some(cx.control_children(|child| {
-            (child.kind == ItemKind::ButtonContent).then_some(ControlPartPlacement::Plain(content))
-        }))
+        cx.with_properties(self, |cx, props| {
+            if cx.node.children.is_empty() {
+                return None;
+            }
+            let layout = self.content_layout(&ButtonContent::with_inputs(cx.node, Some(props)));
+            let content = layout.bounds(cx.bounds, cx.direction);
+            Some(cx.control_children(|child| {
+                (child.kind == ItemKind::ButtonContent)
+                    .then_some(ControlPartPlacement::Plain(content))
+            }))
+        })
     }
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
-        let button = ButtonContent::new(cx.node);
-        let layout = self.content_layout(&button);
-        let available = layout.available(cx.available);
-        let content = if let Some(content) = cx.node.control_part(ItemKind::ButtonContent) {
-            cx.layout.measure_children(content, available)
-        } else {
-            let label = if button.label.is_empty() {
-                Size::default()
+        cx.with_properties(self, |cx, props| {
+            let button = ButtonContent::with_inputs(cx.node, Some(props));
+            let layout = self.content_layout(&button);
+            let available = layout.available(cx.available);
+            let content = if let Some(content) = cx.node.control_part(ItemKind::ButtonContent) {
+                cx.layout.measure_children(content, available)
             } else {
-                cx.layout.measure_node(
-                    cx.node,
-                    button.label,
-                    button.natural_label_width(available.width),
-                )
+                let label = if button.label.is_empty() {
+                    Size::default()
+                } else {
+                    cx.layout.measure_node(
+                        cx.node,
+                        button.label,
+                        button.natural_label_width(available.width),
+                    )
+                };
+                button.natural_size(label)
             };
-            button.natural_size(label)
-        };
-        cx.intrinsic(layout.preferred(content))
+            cx.intrinsic(layout.preferred(content))
+        })
     }
 }

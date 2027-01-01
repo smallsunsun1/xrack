@@ -5,12 +5,16 @@ use xrack_runtime::ItemMounts;
 #[derive(Default)]
 struct Document(String);
 impl Component for Document {
+    xrack_runtime::component_capabilities!(InputRouter);
+
     fn render(&self) -> Node {
         Node::hidden()
     }
     fn dispatch(&mut self, _: &str, _: &str) -> bool {
         false
     }
+}
+impl xrack_runtime::capabilities::InputRouter for Document {
     fn edit_at(&mut self, _: &Node, _: &[usize], value: String) -> bool {
         self.0 = value;
         true
@@ -19,16 +23,16 @@ impl Component for Document {
 fn editor(owner: &ItemMounts, nested: bool, text: &str, input: &Interaction) -> PreparedFrame {
     let mut root = node("Window", "root");
     let mut edit = node("LineEdit", "editor");
-    edit.properties.insert("text", text.to_string().into());
+    edit.write_input("text", text.to_string());
     length(&mut edit, "width", 120.);
     length(&mut edit, "height", 28.);
     edit.set_item_mount(owner, "editor");
     if nested {
         let mut group = node("VerticalLayout", "tools");
-        group.children.push(edit);
-        root.children.push(group);
+        group.push_child(edit);
+        root.push_child(group);
     } else {
-        root.children.push(edit);
+        root.push_child(edit);
     }
     let size = Size::new(240., 180.);
     FrameCache::default().prepare(Rc::new(root), size, input, |s| {
@@ -49,16 +53,14 @@ fn changing_only_the_document_revision_clears_history_and_retained_selection() {
     let owner = ItemMounts::default();
     let frame = |revision: i64, value: &str, input: &Interaction| {
         let mut field = node("TextArea", "editor");
-        field.properties.insert("text", value.to_owned().into());
-        field
-            .properties
-            .insert("document-revision", revision.into());
-        field.properties.insert("persistent-selection", true.into());
+        field.write_input("text", value.to_owned());
+        field.write_input("document-revision", revision);
+        field.write_input("persistent-selection", true);
         field.set_item_mount(&owner, "editor");
         length(&mut field, "width", 210.);
         length(&mut field, "height", 90.);
         let mut root = node("Window", "root");
-        root.children.push(field);
+        root.push_child(field);
         let size = Size::new(240., 180.);
         FrameCache::default().prepare(Rc::new(root), size, input, |scene| {
             let layout = layout_with_input(&scene, size, &mut Text, input);

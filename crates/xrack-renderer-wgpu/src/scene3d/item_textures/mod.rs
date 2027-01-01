@@ -17,7 +17,7 @@ use xrack_runtime::ItemKind;
 
 use xrack_layout::{Interaction, LayoutNode, Target};
 use xrack_runtime::{
-    CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, Node, SceneFeature, SharedNodeIdentity, Value,
+    CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, Node, SceneFeature, SharedNodeIdentity,
     material_shader::{capture_augment_has_output, is_capture_output_identifier},
     scene_effect::{
         CaptureAttachment, CaptureOutput as OutputSelector, CaptureRead, CaptureRenderables,
@@ -112,20 +112,22 @@ impl ViewportTextureNames {
 }
 
 pub(super) fn has_particle_instances(node: &Node) -> bool {
-    matches!(node.properties.get("particle-instance-models"), Some(Value::SceneParticleInstanceModels(models))
+    matches!(node.properties.get("particle-instance-models"), Some(xrack_runtime::PropertyRef::SceneParticleInstanceModels(models))
         if !models.is_empty())
         && super::particles::has_active_emitters(node)
 }
 
 fn model_mesh_data(node: &Node) -> impl Iterator<Item = &MeshData> {
     let objects = match node.properties.get("model") {
-        Some(Value::SceneObjects(model)) if !model.known_primitive_stream() => {
+        Some(xrack_runtime::PropertyRef::SceneObjects(model))
+            if !model.known_primitive_stream() =>
+        {
             Some(model.material_input_objects())
         }
         _ => None,
     };
     let particles = match node.properties.get("particle-emitters") {
-        Some(Value::SceneParticleEmitters(emitters))
+        Some(xrack_runtime::PropertyRef::SceneParticleEmitters(emitters))
             if super::particles::particle_budget(node) > 0 =>
         {
             Some(emitters.iter())
@@ -160,7 +162,7 @@ fn model_capture_requests(node: &Node) -> impl Iterator<Item = &CaptureRequest> 
 
 fn effect_capture_requests(node: &Node) -> impl Iterator<Item = &CaptureRequest> {
     let effects = match node.properties.get("scene-effects") {
-        Some(Value::SceneEffects(effects)) => Some(effects),
+        Some(xrack_runtime::PropertyRef::SceneEffects(effects)) => Some(effects),
         _ => None,
     };
     effects
@@ -617,7 +619,9 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
             .filter(|(name, attachment)| is_published_attachment(name, *attachment))
             .map(|(name, _)| name),
     );
-    if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
+    if let Some(xrack_runtime::PropertyRef::SceneEffects(effects)) =
+        node.properties.get("scene-effects")
+    {
         references.sampled(effects.item_sources());
     }
     for read in effect_capture_requests(node) {
@@ -634,7 +638,9 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
             &mut roots,
         );
     }
-    if let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") {
+    if let Some(xrack_runtime::PropertyRef::SceneCaptures(captures)) =
+        node.properties.get("scene-captures")
+    {
         if !roots.is_empty()
             || captures.values().any(|capture| {
                 capture.effects.is_some()
@@ -663,7 +669,9 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
                 })
         {
             roots.extend(super::composite_input::capture_reads(node).iter().cloned());
-            if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
+            if let Some(xrack_runtime::PropertyRef::SceneEffects(effects)) =
+                node.properties.get("scene-effects")
+            {
                 roots.extend(
                     effects
                         .capture_sources()
@@ -691,7 +699,7 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
 
 pub(crate) fn visit_extension_capture_sources(node: &Node, mut visit: impl FnMut(&str)) {
     if (node.scene_internal_passes_disabled() || node.strings("render-extensions").is_empty())
-        && !matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(captures))
+        && !matches!(node.properties.get("scene-captures"), Some(xrack_runtime::PropertyRef::SceneCaptures(captures))
             if captures.values().any(|capture| !capture.render_extensions.is_empty()))
     {
         return;
@@ -1000,7 +1008,9 @@ fn capture_item_dependencies<'a>(
     mut pending: Vec<CaptureRead>,
     augment_slots: usize,
 ) -> TextureReferences<'a> {
-    let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") else {
+    let Some(xrack_runtime::PropertyRef::SceneCaptures(captures)) =
+        node.properties.get("scene-captures")
+    else {
         return TextureReferences::default();
     };
     let mut references = TextureReferences::default();
@@ -1146,7 +1156,8 @@ fn prepare_order<'a>(
             if source.node.kind != ItemKind::SceneView3D {
                 continue;
             }
-            let Some(Value::SceneCaptures(captures)) = source.node.properties.get("scene-captures")
+            let Some(xrack_runtime::PropertyRef::SceneCaptures(captures)) =
+                source.node.properties.get("scene-captures")
             else {
                 continue;
             };
@@ -1813,10 +1824,10 @@ impl Renderer {
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub(crate) fn canvas_viewport_sources(&self, drawing: &Node) -> Option<Vec<Node>> {
         fn detach(node: &Node) -> Node {
-            let mut copy = Node::new(node.kind, None);
-            copy.properties = node.properties.clone();
-            copy.children = node.children.iter().map(detach).collect();
-            copy
+            Node::builder(node.kind, None)
+                .inputs_from(node)
+                .children(node.children.iter().map(detach))
+                .build()
         }
         let mut references = TextureReferences::default();
         collect_canvas_references(drawing, &mut references);
@@ -1852,19 +1863,16 @@ impl Renderer {
                 ("width", bounds.width),
                 ("height", bounds.height),
             ] {
-                frozen
-                    .properties
-                    .insert(key, xrack_runtime::Length(f64::from(value)).into());
+                frozen.write_input(key, xrack_runtime::Length(f64::from(value)));
             }
-            frozen.properties.insert(
+            frozen.write_input(
                 "layout-direction",
                 capture
                     .layout
                     .layout_direction_override()
-                    .unwrap_or_default()
-                    .into(),
+                    .unwrap_or_default(),
             );
-            frozen.properties.insert("texture-only", true.into());
+            frozen.write_input("texture-only", true);
             sources.push(frozen);
         }
         Some(sources)
@@ -1919,7 +1927,7 @@ impl Renderer {
         let mut textures = (*previous).clone();
         textures.retain(|name, _| !names.contains(name.as_str()));
         let mut root = window.clone();
-        root.children.extend(sources.iter().cloned());
+        root.extend_children(sources.iter().cloned());
         let extent = |property| {
             root.children
                 .iter()
@@ -1928,8 +1936,7 @@ impl Renderer {
         };
         let viewport = xrack_layout::Size::new(extent("width"), extent("height"));
         for (name, value) in [("width", viewport.width), ("height", viewport.height)] {
-            root.properties
-                .insert(name, xrack_runtime::Length(f64::from(value)).into());
+            root.write_input(name, xrack_runtime::Length(f64::from(value)));
         }
         let input = Interaction::default();
         self.text.set_window(window);
@@ -2031,8 +2038,8 @@ fn retained_images_follow_only_changed_producers() {
     let mut textures = ItemTextures::default();
     let mut panel = Node::new("Rectangle", None);
     let mut image = Node::new("Image", None);
-    image.set_property("texture-input", Value::String("minimap".into()));
-    panel.children.push(image);
+    image.write_input("texture-input", String::from("minimap"));
+    panel.push_child(image);
     textures.source_changes.insert("inventory".into());
     assert!(!textures.affects_images(&panel));
     textures.source_changes.insert("minimap".into());

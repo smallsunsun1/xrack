@@ -26,11 +26,16 @@ impl WindowRegistrations {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct WindowRegistrationSource(pub(super) std::rc::Weak<WindowRegistrations>);
+pub(super) struct WindowRegistrationSource {
+    current: std::rc::Weak<WindowRegistrations>,
+    // Remember the role even when changing the registration retires the
+    // previous weak target before the snapshots are compared.
+    pub(super) canvas: bool,
+}
 
 impl PartialEq for WindowRegistrationSource {
     fn eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
+        self.current.ptr_eq(&other.current)
     }
 }
 
@@ -225,12 +230,17 @@ impl Node {
 
     #[doc(hidden)]
     pub fn set_loader_frame(&mut self, frame: LoaderFrame) {
-        self.services_mut().loader_frame = Some(frame);
+        if self.metadata.services.loader_frame.as_ref() != Some(&frame) {
+            self.services_mut().loader_frame = Some(frame);
+        }
     }
 
     #[doc(hidden)]
     pub fn set_loader_mount(&mut self, mount: LoaderMount) {
-        self.services_mut().loader_mount = Some(mount.downgrade());
+        let next = mount.downgrade();
+        if self.metadata.services.loader_mount.as_ref() != Some(&next) {
+            self.services_mut().loader_mount = Some(next);
+        }
     }
 
     #[doc(hidden)]
@@ -260,79 +270,56 @@ impl Node {
         self.0.snapshot.action_source.as_ref()
     }
 
-    #[doc(hidden)]
-    pub fn set_list_row_renderer(&mut self, renderer: ListRowRenderer) {
+    // A retired mount never falls back to a borrowed renderer from another
+    // owner. Return a clone so no RefCell borrow survives into user code.
+    fn layout_renderer<T: Clone>(
+        &self,
+        select: fn(&property::ItemLayoutServices) -> &Option<T>,
+    ) -> Option<T> {
+        match self.mounted_item() {
+            Some(item) => select(&item.owner()?.services.get()?.borrow()).clone(),
+            None => select(&self.metadata.services.inline_layout).clone(),
+        }
+    }
+
+    fn update_layout_service(&mut self, write: impl FnOnce(&mut property::ItemLayoutServices)) {
         if let Some(item) = self.mounted_item() {
             if let Some(owner) = item.owner() {
-                owner
-                    .services
-                    .get_or_init(Box::default)
-                    .borrow_mut()
-                    .list_rows = Some(renderer);
+                write(&mut owner.services.get_or_init(Box::default).borrow_mut());
             }
         } else {
-            self.services_mut().list_row_renderer = Some(renderer);
+            write(&mut self.services_mut().inline_layout);
         }
+    }
+
+    #[doc(hidden)]
+    pub fn set_list_row_renderer(&mut self, renderer: ListRowRenderer) {
+        self.update_layout_service(|services| services.list_rows = Some(renderer));
     }
 
     #[doc(hidden)]
     pub fn list_row_renderer(&self) -> Option<ListRowRenderer> {
-        match self.mounted_item() {
-            Some(item) => item.owner()?.services.get()?.borrow().list_rows.clone(),
-            None => self.metadata.services.list_row_renderer.clone(),
-        }
+        self.layout_renderer(|services| &services.list_rows)
     }
 
     #[doc(hidden)]
     pub fn set_list_section_renderer(&mut self, renderer: ListSectionRenderer) {
-        if let Some(item) = self.mounted_item() {
-            if let Some(owner) = item.owner() {
-                owner
-                    .services
-                    .get_or_init(Box::default)
-                    .borrow_mut()
-                    .list_sections = Some(renderer);
-            }
-        } else {
-            self.services_mut().list_section_renderer = Some(renderer);
-        }
+        self.update_layout_service(|services| services.list_sections = Some(renderer));
     }
 
     #[doc(hidden)]
     pub fn list_section_renderer(&self) -> Option<ListSectionRenderer> {
-        match self.mounted_item() {
-            Some(item) => item.owner()?.services.get()?.borrow().list_sections.clone(),
-            None => self.metadata.services.list_section_renderer.clone(),
-        }
+        self.layout_renderer(|services| &services.list_sections)
     }
 
     #[doc(hidden)]
     pub fn set_combo_option_renderer(&mut self, renderer: ComboOptionRenderer) {
-        if let Some(item) = self.mounted_item() {
-            if let Some(owner) = item.owner() {
-                owner
-                    .services
-                    .get_or_init(Box::default)
-                    .borrow_mut()
-                    .choice_options = Some(renderer);
-            }
-        } else {
-            self.services_mut().combo_option_renderer = Some(renderer);
-        }
+        self.update_layout_service(|services| services.choice_options = Some(renderer));
     }
 
     #[doc(hidden)]
     pub fn combo_option_renderer(&self) -> Option<ComboOptionRenderer> {
-        match self.mounted_item() {
-            Some(item) => item
-                .owner()?
-                .services
-                .get()?
-                .borrow()
-                .choice_options
-                .clone(),
-            None => self.metadata.services.combo_option_renderer.clone(),
-        }
+        self.layout_renderer(|services| &services.choice_options)
     }
 
     /// Static projections are shared between unrelated owners.
@@ -353,7 +340,10 @@ impl Node {
 
     pub(crate) fn set_media_key(&mut self, key: usize) {
         // MediaSlot keys start at one and cannot wrap.
-        self.services_mut().media_key = std::num::NonZeroUsize::new(key);
+        let next = std::num::NonZeroUsize::new(key);
+        if self.metadata.services.media_key != next {
+            self.services_mut().media_key = next;
+        }
     }
 
     #[doc(hidden)]
@@ -386,9 +376,10 @@ impl Node {
                 }
                 *current = Some(Rc::new(registrations));
             }
-            current
-                .as_ref()
-                .map(|value| WindowRegistrationSource(Rc::downgrade(value)))
+            current.as_ref().map(|value| WindowRegistrationSource {
+                current: Rc::downgrade(value),
+                canvas: value.canvas.is_some(),
+            })
         };
         if source != self.metadata.services.window_registrations {
             self.services_mut().window_registrations = source;
@@ -401,7 +392,7 @@ impl Node {
         let owner = self.mounted_item()?.owner()?;
         let current = owner.window.get()?.borrow();
         let current = current.as_ref()?;
-        (source.0.as_ptr() == Rc::as_ptr(current)).then(|| current.clone())
+        (source.current.as_ptr() == Rc::as_ptr(current)).then(|| current.clone())
     }
 
     #[doc(hidden)]

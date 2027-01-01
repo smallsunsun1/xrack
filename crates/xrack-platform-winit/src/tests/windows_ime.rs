@@ -69,11 +69,11 @@ fn check(window: &Window, text: &mut TextSystem, origin: f64) {
         ("height", 140.),
         ("font-size", 22.),
     ] {
-        area.set_property(prop, Length(number).into());
+        area.write_input(prop, Length(number));
     }
-    area.set_property("text", value.clone().into());
-    area.set_property("styled-content", rich.into());
-    root.children.push(area);
+    area.write_input("text", value.clone());
+    area.write_input("styled-content", rich);
+    root.push_child(area);
     let rects = layout(&root, Size::new(650., 240.), text);
     let mut input = Interaction::default();
     let target = input.accessibility_target(&root, &rects, &[0]).unwrap();

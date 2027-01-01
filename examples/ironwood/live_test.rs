@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod live_fixture;
-use xrack_runtime::{Component, EventLoopError, EventLoopRegistration};
+use xrack_runtime::{ComponentExt, EventLoopError, EventLoopRegistration};
 use xrack_testing::{Size, UiDriver};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;

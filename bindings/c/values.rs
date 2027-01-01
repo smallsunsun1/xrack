@@ -30,37 +30,42 @@ pub unsafe extern "C" fn xrack_scalar_kind(value: *const Handle<Value>) -> i32 {
 }
 
 fn scalar_kind(value: &Value) -> i32 {
+    match value_kind(value) {
+        tag @ 1..=4 => tag,
+        _ => 0,
+    }
+}
+
+fn value_kind(value: &Value) -> i32 {
     match value {
+        // Begin generated host types from bindings/host/types.json
         Value::Bool(_) => 1,
         Value::Int(_) => 2,
         Value::Float(_) => 3,
         Value::String(_) => 4,
+        Value::Length(_) => 7,
+        Value::Color(_) => 8,
+        Value::Date(_) => 9,
+        Value::Time(_) => 10,
+        Value::Point2D(_) => 11,
+        Value::Point3D(_) => 12,
+        Value::ColorScheme(_) => 13,
+        // End generated host types
+        Value::Record(_) => 5,
+        Value::StringList(_)
+        | Value::StringModel(_)
+        | Value::IntList(_)
+        | Value::IntModel(_)
+        | Value::DateList(_)
+        | Value::DateModel(_)
+        | Value::RecordList(_) => 6,
         _ => 0,
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_value_kind(value: *const Handle<Value>) -> i32 {
-    ffi(-1, || {
-        Ok(match unsafe { handle(value)? } {
-            Value::Record(_) => 5,
-            Value::StringList(_)
-            | Value::StringModel(_)
-            | Value::IntList(_)
-            | Value::IntModel(_)
-            | Value::DateList(_)
-            | Value::DateModel(_)
-            | Value::RecordList(_) => 6,
-            Value::Length(_) => 7,
-            Value::Color(_) => 8,
-            Value::Date(_) => 9,
-            Value::Time(_) => 10,
-            Value::Point2D(_) => 11,
-            Value::Point3D(_) => 12,
-            Value::ColorScheme(_) => 13,
-            value => scalar_kind(value),
-        })
-    })
+    ffi(-1, || Ok(value_kind(unsafe { handle(value)? })))
 }
 
 #[unsafe(no_mangle)]

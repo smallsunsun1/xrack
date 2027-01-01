@@ -64,7 +64,6 @@ use clock::PhysicsClock;
 pub use contacts::PhysicsContact3D;
 use contacts::{ContactReports, StepEvents};
 use debug::PhysicsDebugCache;
-pub use debug::{PhysicsDebugLines, PhysicsDebugVertex};
 use dynamics::Load;
 pub use dynamics::PhysicsBodyMotion3D;
 pub use force_fields::{MAX_PHYSICS_FORCE_FIELDS, PhysicsForceField3D};
@@ -74,8 +73,8 @@ pub use kinematic::PhysicsBodyDrive3D;
 pub(in crate::scene3d) use mass::AuthoredMass;
 use materials::WorldHooks;
 pub use query::{
-    MAX_PHYSICS_SIGHT_SAMPLES, PhysicsHit3D, PhysicsOverlaps3D, PhysicsQueryFilter3D,
-    PhysicsSightSample3D, PhysicsTranslations3D,
+    MAX_PHYSICS_SIGHT_SAMPLES, PhysicsOverlaps3D, PhysicsQueryFilter3D, PhysicsSightSample3D,
+    PhysicsTranslations3D,
 };
 pub use shapes::{PhysicsCollider3D, PhysicsShape3D};
 

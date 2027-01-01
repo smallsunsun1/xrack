@@ -559,7 +559,7 @@ mod tests {
         let render = |note: &Note| {
             let mut node = note.render();
             node.set_focus_handle(&handle);
-            node.set_property("persistent-selection", true.into());
+            node.write_input("persistent-selection", true);
             node
         };
         let scene = render(&note);
@@ -827,7 +827,7 @@ mod tests {
         let owner = Note(StyledText::from_inline_image(photo));
         let (mut input, _) = focus(&owner);
         let mut scene = owner.render();
-        scene.set_property("copy-with-formatting", true.into());
+        scene.write_input("copy-with-formatting", true);
         input.apply_text_selection(&scene, TextCommand::SelectAll);
         let copy =
             crate::TextEditContext::for_clipboard(&input, &scene, TextCommand::Copy).unwrap();
@@ -838,7 +838,7 @@ mod tests {
         let mut target = Note(StyledText::from_plain_text("old"));
         let (mut input, _) = focus(&target);
         let mut scene = target.render();
-        scene.set_property("paste-with-formatting", true.into());
+        scene.write_input("paste-with-formatting", true);
         input.apply_text_selection(&scene, TextCommand::SelectAll);
         let paste =
             crate::TextEditContext::for_clipboard(&input, &scene, TextCommand::Paste).unwrap();
@@ -875,7 +875,7 @@ mod tests {
         }
         let scene = ui.render();
         let mut overwrite = scene.clone();
-        overwrite.set_property("overwrite-mode", true.into());
+        overwrite.write_input("overwrite-mode", true);
         assert!(input.edit_text(
             &mut ui,
             &overwrite,
@@ -964,7 +964,7 @@ mod tests {
             },
         );
         let mut scene = ui.render();
-        scene.set_property("copy-with-formatting", true.into());
+        scene.write_input("copy-with-formatting", true);
         let copied =
             crate::TextEditContext::for_clipboard(&input, &scene, TextCommand::Copy).unwrap();
         assert_eq!(copied.selection(), xrack_runtime::INLINE_OBJECT);
@@ -1143,7 +1143,7 @@ mod tests {
         assert_eq!(typed.links()[0].end, "a\u{301}".len());
         assert_eq!(typed.links()[1].start, typed.text().len() - 1);
         let mut scene = ui.render();
-        scene.set_property("overwrite-mode", true.into());
+        scene.write_input("overwrite-mode", true);
         assert!(input.edit_text(
             &mut ui,
             &scene,

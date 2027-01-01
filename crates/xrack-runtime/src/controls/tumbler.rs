@@ -315,11 +315,13 @@ impl ComboItems {
         let index = self
             .wheel_index(
                 node.int(Prop::CURRENT_INDEX).unwrap_or(0),
-                node.properties.get(Prop::CURRENT_VALUE),
+                node.properties
+                    .get(Prop::CURRENT_VALUE)
+                    .and_then(crate::PropertyRef::to_value)
+                    .as_ref(),
             )
             .map_or(-1, |index| index as i64);
-        node.properties
-            .insert(Prop::CURRENT_INDEX, Value::Int(index));
+        node.write_input(Prop::CURRENT_INDEX, index);
         node.set_tumbler_items(TumblerItems::records(self.clone()));
     }
 

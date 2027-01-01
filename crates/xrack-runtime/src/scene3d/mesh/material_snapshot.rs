@@ -12,7 +12,7 @@ use super::{
     },
     texture_data::TextureData2D,
 };
-use crate::{Color, VecModel, Vector3D};
+use crate::{Color, Vector3D};
 
 /// Imported material factors before scene-level overrides and lighting.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -296,13 +296,8 @@ impl MeshMaterial3D {
         )
     }
 
-    /// Texture roles present in the selected source material.
-    pub fn map_names(&self) -> VecModel<String> {
-        self.maps
-            .iter()
-            .map(|(name, _)| (*name).to_owned())
-            .collect::<Vec<_>>()
-            .into()
+    pub(super) fn texture_roles(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.maps.iter().map(|(role, _)| *role)
     }
 
     /// Image, sampler and UV mapping attached to a material role.

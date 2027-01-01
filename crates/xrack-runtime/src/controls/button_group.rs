@@ -414,15 +414,13 @@ fn bind_group(
             index,
         });
         if push_button(member) {
-            member.properties.insert(Prop::CHECKABLE, true.into());
+            member.write_input(Prop::CHECKABLE, true);
         }
         if group.exclusive {
-            member
-                .properties
-                .insert(Prop::CHECKED, (group.selected == Some(index)).into());
+            member.write_input(Prop::CHECKED, group.selected == Some(index));
         }
         if !group.enabled {
-            member.properties.insert(Prop::ENABLED, false.into());
+            member.write_input(Prop::ENABLED, false);
         }
     }
 }

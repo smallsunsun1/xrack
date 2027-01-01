@@ -45,7 +45,7 @@ permissions:
   contents: read
 
 concurrency:
-  # Only lightweight push checks and superseded PRs follow a moving ref.
+  # Only push checks and superseded PRs follow a moving ref.
   # A manual or reusable run owns its commit for its entire lifetime.
   group: >-
     xrack-ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'quick-main' ||
@@ -80,9 +80,33 @@ jobs:
       - name: Test the core and syntax crates
         run: cargo test --locked --lib -p xrack-core -p xrack-syntax
 
+  affected:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Main runtime, AOT and interpreter checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_BAZEL_ISOLATED: "false"
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86
+        with:
+          bazelisk-cache: true
+          disk-cache: true
+      - name: Install Linux libraries for headless controls
+        run: bash tools/release/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
+      - name: Test the affected domains and both UI execution paths
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 tools/ci/main_checks.py --before "$BEFORE" --run
+
   runtime:
     if: >-
-      github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
+      (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
       (!inputs.focus || inputs.focus == 'full' || inputs.focus == 'runtime' ||
        inputs.focus == 'windows-arm64-ray' || inputs.focus == 'windows-materials')
     name: Cargo runtime (${{ matrix.os }})
@@ -229,7 +253,7 @@ jobs:
 
   compiler:
     if: >-
-      github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
+      (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
       (!inputs.focus || inputs.focus == 'full' || inputs.focus == 'compiler' ||
        inputs.focus == 'packages' || inputs.focus == 'lint')
     strategy:
@@ -254,9 +278,13 @@ jobs:
       os: ${{ matrix.os }}
       target: ${{ matrix.target }}
       source-sha: ${{ inputs.source-sha || github.sha }}
-      package-vsix: ${{ inputs.package-vsix || false }}
+      package-vsix: ${{ inputs.package-vsix || github.event_name == 'schedule' }}
       game-mobile: ${{ inputs.game-mobile || false }}
       spatial-gpu: ${{ inputs.spatial-gpu || false }}
+
+  nightly-bindings:
+    if: github.event_name == 'schedule'
+    uses: ./.github/workflows/build-python.yml
 
   nightly:
     if: github.event_name == 'schedule'
@@ -287,7 +315,7 @@ jobs:
         if: contains(matrix.suite, 'ci_playthrough')
         shell: bash
         run: |
-          bazel run --config=fast-ui --lockfile_mode=error //examples/ironwood:simulate -- \
+          bazel run --config=fast-ui --lockfile_mode=error //examples/ironwood:simulate_core -- \
             --soak --ticks 72000 --seed 17 | tee "$RUNNER_TEMP/ironwood-soak.log"
       - name: Keep the deterministic run report
         if: always() && contains(matrix.suite, 'ci_playthrough')

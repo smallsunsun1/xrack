@@ -39,9 +39,7 @@ impl Instance {
             return Ok(true);
         }
         if picker {
-            node.properties
-                .entry(Prop::OPEN)
-                .or_insert(Value::Bool(false));
+            node.write_default_input(Prop::OPEN, || false);
             self.populate_picker(element, node)?;
             return Ok(true);
         }
@@ -51,9 +49,7 @@ impl Instance {
             return Ok(true);
         }
         if xrack_runtime::is_window_overlay(node.kind) {
-            node.properties
-                .entry(Prop::OPEN)
-                .or_insert(Value::Bool(false));
+            node.write_default_input(Prop::OPEN, || false);
             if !node.is_visible() {
                 return Ok(true);
             }
@@ -68,7 +64,7 @@ impl Instance {
                 let cell = &element.children[index];
                 let mut rendered = self.render_element(cell)?;
                 if cell.contains_delegate && rendered.is_visible() {
-                    rendered.set_property("table-delegate-cell", true.into());
+                    rendered.write_input("table-delegate-cell", true);
                 }
                 Ok(rendered)
             })?;
@@ -84,7 +80,7 @@ impl Instance {
         include_children: bool,
     ) -> Result<()> {
         if matches!(element.visual, Visual::Builtin(ItemKind::StackPage)) {
-            node.set_property("__stack-route", element.id.to_string().into());
+            node.write_input("__stack-route", element.id.to_string());
         }
         if element.stack_routes.is_some() {
             self.stack_state(element)
@@ -101,7 +97,7 @@ impl Instance {
                 || node.kind == ItemKind::DynamicContainer
                 || node.kind == ItemKind::Loader && node.text(Prop::SOURCE_URL).is_some())
         {
-            node.children.clear();
+            node.truncate_children(0);
             self.render_children(element, node)?;
         } else if matches!(element.visual, Visual::Builtin(ItemKind::RangeSlider)) {
             node.add_range_thumbs();

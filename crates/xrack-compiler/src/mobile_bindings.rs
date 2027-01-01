@@ -1,7 +1,12 @@
 //! Generate mobile host APIs from the public XRack interface emitted by MLIR.
 
-use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use xrack_ir::host::{
+    Callable, CallableKind, HostComponent, HostRecord, HostScalar, HostSchema, HostTarget,
+    PORTABLE_SCALARS,
+};
+use xrack_syntax::ast::{EnumVariantSchema, Parameter, Type};
 
 #[derive(Clone, Debug)]
 pub enum MobileBindings {
@@ -22,57 +27,6 @@ impl MobileBindings {
     }
 }
 
-// Begin generated host types from bindings/host/types.json
-const SCALARS: [(&str, &str, &str, &str); 11] = [
-    (
-        "point2d",
-        "Point2D",
-        "XRackPoint2D",
-        "dev.xrack.platform.XRackPoint2D",
-    ),
-    (
-        "point3d",
-        "Point3D",
-        "XRackPoint3D",
-        "dev.xrack.platform.XRackPoint3D",
-    ),
-    ("bool", "Bool", "Swift.Bool", "kotlin.Boolean"),
-    ("int", "Int", "Swift.Int64", "kotlin.Long"),
-    ("float", "Float", "Swift.Double", "kotlin.Double"),
-    ("string", "String", "Swift.String", "kotlin.String"),
-    (
-        "Date",
-        "Date",
-        "Foundation.DateComponents",
-        "java.time.LocalDate",
-    ),
-    (
-        "Time",
-        "Time",
-        "Foundation.DateComponents",
-        "java.time.LocalTime",
-    ),
-    (
-        "ColorScheme",
-        "ColorScheme",
-        "XRackColorScheme",
-        "dev.xrack.platform.XRackColorScheme",
-    ),
-    (
-        "length",
-        "Length",
-        "XRackLength",
-        "dev.xrack.platform.XRackLength",
-    ),
-    (
-        "color",
-        "Color",
-        "XRackColor",
-        "dev.xrack.platform.XRackColor",
-    ),
-];
-// End generated host types
-
 fn swift_value_case(ty: &str) -> &str {
     match ty {
         "Date" => "date",
@@ -82,15 +36,17 @@ fn swift_value_case(ty: &str) -> &str {
     }
 }
 
-type Object = Map<String, Value>;
+type Object = BTreeMap<String, HostRecord>;
 type Result<T> = std::result::Result<T, String>;
 
-pub fn generate_mobile_bindings(schema: &Value, language: &MobileBindings) -> Result<String> {
-    if schema["version"].as_u64() != Some(1) {
-        return Err("unsupported XRack host interface version".into());
-    }
-    let components = object(&schema["components"])?;
-    let records = object(&schema["records"])?;
+pub fn generate_mobile_bindings(schema: &HostSchema, language: &MobileBindings) -> Result<String> {
+    schema.validate_for(if language.swift() {
+        HostTarget::Swift
+    } else {
+        HostTarget::Kotlin
+    })?;
+    let components = &schema.components;
+    let records = &schema.records;
     let mut generator = Generator {
         language,
         records,
@@ -99,7 +55,7 @@ pub fn generate_mobile_bindings(schema: &Value, language: &MobileBindings) -> Re
         lines: Vec::new(),
     };
     generator.header()?;
-    let interface = schema.to_string();
+    let interface = schema.to_json()?;
     if language.swift() {
         generator.line(
             1,
@@ -118,7 +74,7 @@ pub fn generate_mobile_bindings(schema: &Value, language: &MobileBindings) -> Re
     }
     let globals = components
         .iter()
-        .filter(|(_, component)| component["global"] == true)
+        .filter(|(_, component)| component.global)
         .map(|(raw, _)| Ok((raw.as_str(), upper_name(raw)?)))
         .collect::<Result<Vec<_>>>()?;
     for (raw, component) in components {
@@ -210,32 +166,36 @@ impl Generator<'_> {
         Ok(name)
     }
 
-    fn ty(&mut self, ty: &str) -> Result<String> {
+    fn ty(&mut self, ty: &Type) -> Result<String> {
         let swift = self.language.swift();
-        if let Some((_, _, swift_ty, kotlin_ty)) = SCALARS.iter().find(|(name, ..)| *name == ty) {
-            return Ok(if swift { swift_ty } else { kotlin_ty }.to_string());
+        if let Some(scalar) = HostScalar::get(ty) {
+            return Ok(if swift { scalar.swift } else { scalar.kotlin }.to_string());
         }
-        if let Some(element) = list_element(ty) {
-            let element = self.ty(element)?;
+        if let Some(element) = ty.list_item() {
+            let element = self.ty(&element)?;
             return Ok(if swift {
                 format!("[{element}]")
             } else {
                 format!("kotlin.collections.List<{element}>")
             });
         }
-        if self.records.contains_key(ty) {
-            self.used.insert(ty.into());
-            return Ok(format!("XRackUI.{}", upper_name(ty)?));
+        if let Type::Record(name) = ty
+            && self.records.contains_key(name.as_ref())
+        {
+            self.used.insert(name.to_string());
+            return Ok(format!("XRackUI.{}", upper_name(name)?));
         }
         Err(format!(
-            "mobile host bindings have no codec for XRack type {ty:?}"
+            "mobile host bindings have no codec for XRack type {:?}",
+            ty.name()
         ))
     }
 
-    fn encode(&mut self, ty: &str, value: &str) -> Result<String> {
+    fn encode(&mut self, ty: &Type, value: &str) -> Result<String> {
         self.ty(ty)?;
-        if let Some(element) = list_element(ty) {
-            let item = self.encode(element, if self.language.swift() { "$0" } else { "it" })?;
+        if let Some(element) = ty.list_item() {
+            let item = self.encode(&element, if self.language.swift() { "$0" } else { "it" })?;
+            let element = wire_name(&element)?;
             return Ok(if self.language.swift() {
                 format!(
                     "XRackValue.list(elementType: {element:?}, values: {value}.map {{ {item} }})"
@@ -245,26 +205,27 @@ impl Generator<'_> {
             });
         }
         let short = codec_name(ty)?;
-        Ok(if self.records.contains_key(ty) {
+        Ok(if matches!(ty, Type::Record(_)) {
             format!("XRackUI.encodeNamed{short}({value})")
         } else if self.language.swift() {
-            format!("XRackValue.{}({value})", swift_value_case(ty))
+            format!("XRackValue.{}({value})", swift_value_case(wire_name(ty)?))
         } else {
             format!("XRackValue.{short}({value})")
         })
     }
 
-    fn decode(&mut self, ty: &str, value: &str) -> Result<String> {
+    fn decode(&mut self, ty: &Type, value: &str) -> Result<String> {
         self.ty(ty)?;
-        if let Some(element) = list_element(ty) {
+        if let Some(element) = ty.list_item() {
             let swift = self.language.swift();
-            let item = self.decode(element, if swift { "$0" } else { "it" })?;
+            let item = self.decode(&element, if swift { "$0" } else { "it" })?;
+            let element = wire_name(&element)?;
             let attempt = if swift { "try " } else { "" };
             return Ok(format!(
                 "XRackUI.decodeList({value}, {element:?}).map {{ {attempt}{item} }}"
             ));
         }
-        let prefix = if self.records.contains_key(ty) {
+        let prefix = if matches!(ty, Type::Record(_)) {
             "decodeNamed"
         } else {
             "decode"
@@ -272,10 +233,15 @@ impl Generator<'_> {
         Ok(format!("XRackUI.{prefix}{}({value})", codec_name(ty)?))
     }
 
-    fn component(&mut self, raw: &str, spec: &Value, globals: &[(&str, String)]) -> Result<()> {
+    fn component(
+        &mut self,
+        raw: &str,
+        spec: &HostComponent,
+        globals: &[(&str, String)],
+    ) -> Result<()> {
         let name = self.declaration(raw)?;
         let swift = self.language.swift();
-        if spec["global"] == true {
+        if spec.global {
             if swift {
                 self.line(1, format!("@MainActor public final class {name} {{"));
                 self.line(2, "private let component: XRackComponent.Global");
@@ -321,12 +287,12 @@ impl Generator<'_> {
             }
         }
         let mut members = BTreeSet::new();
-        for (key, property) in object(&spec["properties"])? {
+        for (key, property) in &spec.properties {
             let name = upper_name(key)?;
             unique(&mut members, &name, raw)?;
-            let ty = string(&property["type"])?;
+            let ty = &property.ty;
             let native = self.ty(ty)?;
-            let writable = property["writable"].as_bool() == Some(true);
+            let writable = property.writable;
             let read = if swift {
                 format!("component.value({key:?})")
             } else {
@@ -407,31 +373,22 @@ impl Generator<'_> {
                     self.line(2, format!("public fun set{name}(value: {native}) {{ currentView().setValue({key:?}, {encoded}) }}"));
                 }
             }
-            if let Some(element) =
-                list_element(ty).filter(|element| self.records.contains_key(*element))
-            {
-                self.model(key, &name, element, writable)?;
+            if let Some(element @ Type::Record(_)) = ty.list_item() {
+                self.model(key, &name, &element, writable)?;
             }
         }
         let mut callbacks = BTreeSet::new();
-        for (key, spec) in object(&spec["callbacks"])? {
+        for (key, member) in spec.callables() {
             let name = upper_name(key)?;
             unique(&mut callbacks, &name, raw)?;
-            self.callback(key, &name, spec, false)?;
-        }
-        if let Some(events) = spec.get("signals") {
-            for (key, event) in object(events)? {
-                let name = upper_name(key)?;
-                unique(&mut callbacks, &name, raw)?;
-                self.callback(key, &name, event, true)?;
-            }
+            self.callback(key, &name, member)?;
         }
         self.line(1, "}");
         self.line(0, "");
         Ok(())
     }
 
-    fn model(&mut self, property: &str, name: &str, element: &str, writable: bool) -> Result<()> {
+    fn model(&mut self, property: &str, name: &str, element: &Type, writable: bool) -> Result<()> {
         let row = self.ty(element)?;
         let model = if writable {
             "XRackMutableRecordModel"
@@ -470,14 +427,15 @@ impl Generator<'_> {
         Ok(())
     }
 
-    fn callback(&mut self, raw: &str, name: &str, spec: &Value, signal: bool) -> Result<()> {
+    fn callback(&mut self, raw: &str, name: &str, spec: Callable<'_>) -> Result<()> {
         let swift = self.language.swift();
-        let parameters = array(&spec["parameters"])?;
+        let parameters = spec.parameters;
+        let signal = spec.kind == CallableKind::Signal;
         let types = parameters
             .iter()
-            .map(|p| self.ty(string(&p["ty"])?))
+            .map(|p| self.ty(&p.ty))
             .collect::<Result<Vec<_>>>()?;
-        let result = spec["result"].as_str();
+        let result = spec.result;
         let return_type = result
             .map(|ty| self.ty(ty))
             .transpose()?
@@ -495,7 +453,7 @@ impl Generator<'_> {
             let argument = format!("arg{index}");
             let label = if swift { "_ " } else { "" };
             signature.push(format!("{label}{argument}: {ty}"));
-            let ty = string(&parameter["ty"])?;
+            let ty = &parameter.ty;
             encoded.push(self.encode(ty, &argument)?);
             decoded.push(self.decode(ty, &format!("values[{index}]"))?);
         }
@@ -542,7 +500,7 @@ impl Generator<'_> {
                 invoke.map_or_else(|| format!("_ = try {call}"), |value| format!("try {value}")),
             );
             self.line(2, "}");
-            if spec["method"] == true {
+            if spec.kind == CallableKind::Method {
                 return Ok(());
             }
             self.line(2, format!("public func on{name}(_ handler: @escaping ({types}) throws -> {return_type}) throws {{"));
@@ -555,7 +513,7 @@ impl Generator<'_> {
             );
             self.line(3, invoke.map_or(call, |value| format!("return {value}")));
             self.line(2, "}");
-            if spec["method"] == true {
+            if spec.kind == CallableKind::Method {
                 return Ok(());
             }
             self.line(
@@ -589,8 +547,8 @@ impl Generator<'_> {
     fn record(&mut self, raw: &str) -> Result<()> {
         let name = self.declaration(raw)?;
         let spec = &self.records[raw];
-        let variants = array(&spec["variants"])?;
-        let fields = array(&spec["fields"])?;
+        let variants = &spec.variants;
+        let fields = &spec.fields;
         if variants.is_empty() {
             self.struct_record(raw, &name, fields)?;
         } else {
@@ -603,25 +561,25 @@ impl Generator<'_> {
     fn definitions(
         &mut self,
         raw: &str,
-        fields: &[Value],
-    ) -> Result<Vec<(String, String, String)>> {
+        fields: &[Parameter],
+    ) -> Result<Vec<(String, String, Type)>> {
         let mut used = BTreeSet::new();
         fields
             .iter()
             .map(|field| {
-                let raw_name = string(&field["name"])?;
+                let raw_name = field.name.as_str();
                 let name = lower_name(raw_name)?;
                 unique(&mut used, &name, raw)?;
-                let ty = string(&field["ty"])?;
+                let ty = &field.ty;
                 self.ty(ty)?;
-                Ok((name, raw_name.into(), ty.into()))
+                Ok((name, raw_name.into(), ty.clone()))
             })
             .collect()
     }
 
     fn fields_signature(
         &mut self,
-        fields: &[(String, String, String)],
+        fields: &[(String, String, Type)],
         qualifier: &str,
     ) -> Result<String> {
         fields
@@ -634,7 +592,7 @@ impl Generator<'_> {
     fn encode_record(
         &mut self,
         raw: &str,
-        fields: &[(String, String, String)],
+        fields: &[(String, String, Type)],
         value: &str,
         tag: Option<usize>,
     ) -> Result<String> {
@@ -669,7 +627,7 @@ impl Generator<'_> {
     fn decode_record(
         &mut self,
         constructor: &str,
-        fields: &[(String, String, String)],
+        fields: &[(String, String, Type)],
     ) -> Result<String> {
         let mut values = Vec::new();
         for (name, raw, ty) in fields {
@@ -683,7 +641,7 @@ impl Generator<'_> {
         Ok(format!("{constructor}({})", values.join(", ")))
     }
 
-    fn struct_record(&mut self, raw: &str, name: &str, fields: &[Value]) -> Result<()> {
+    fn struct_record(&mut self, raw: &str, name: &str, fields: &[Parameter]) -> Result<()> {
         let swift = self.language.swift();
         let fields = self.definitions(raw, fields)?;
         if swift {
@@ -767,7 +725,7 @@ impl Generator<'_> {
         self.line(1, "}");
     }
 
-    fn enum_record(&mut self, raw: &str, name: &str, variants: &[Value]) -> Result<()> {
+    fn enum_record(&mut self, raw: &str, name: &str, variants: &[EnumVariantSchema]) -> Result<()> {
         let swift = self.language.swift();
         if swift {
             self.line(
@@ -781,14 +739,14 @@ impl Generator<'_> {
         let mut decodings = Vec::new();
         let mut seen = BTreeSet::new();
         for (tag, variant) in variants.iter().enumerate() {
-            let label = string(&variant["name"])?;
+            let label = variant.name.as_str();
             let case = if swift {
                 lower_name(label)?
             } else {
                 upper_name(label)?
             };
             unique(&mut seen, &case, raw)?;
-            let fields = self.definitions(raw, array(&variant["fields"])?)?;
+            let fields = self.definitions(raw, &variant.fields)?;
             let signature =
                 self.fields_signature(&fields, if swift { "" } else { "public val " })?;
             let names = fields
@@ -894,8 +852,10 @@ impl Generator<'_> {
 
 fn codec_helpers(language: &MobileBindings) -> Vec<String> {
     let mut lines = Vec::new();
-    for (ty, name, swift, kotlin) in SCALARS {
-        let lower = swift_value_case(ty);
+    for scalar in PORTABLE_SCALARS {
+        let name = scalar.ty.variant_name();
+        let (swift, kotlin) = (scalar.swift, scalar.kotlin);
+        let lower = swift_value_case(scalar.name);
         if language.swift() {
             lines.push(format!(
                 "    private static func decode{name}(_ value: XRackValue?) throws -> {swift} {{"
@@ -945,34 +905,20 @@ fn codec_helpers(language: &MobileBindings) -> Vec<String> {
     lines
 }
 
-fn object(value: &Value) -> Result<&Object> {
-    value
-        .as_object()
-        .ok_or_else(|| "expected a host interface object".into())
+fn wire_name(ty: &Type) -> Result<&str> {
+    if let Type::Record(name) = ty {
+        return Ok(name);
+    }
+    HostScalar::get(ty)
+        .map(|scalar| scalar.name)
+        .ok_or_else(|| format!("missing host name for {}", ty.name()))
 }
 
-fn array(value: &Value) -> Result<&[Value]> {
-    value
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| "expected a host interface array".into())
-}
-
-fn string(value: &Value) -> Result<&str> {
-    value
-        .as_str()
-        .ok_or_else(|| "expected a host interface string".into())
-}
-
-fn list_element(ty: &str) -> Option<&str> {
-    ty.strip_prefix('[')?.strip_suffix(']')
-}
-
-fn codec_name(ty: &str) -> Result<String> {
-    if let Some((_, name, ..)) = SCALARS.iter().find(|(t, ..)| *t == ty) {
-        Ok((*name).into())
+fn codec_name(ty: &Type) -> Result<String> {
+    if let Some(scalar) = HostScalar::get(ty) {
+        Ok(scalar.ty.variant_name().to_owned())
     } else {
-        upper_name(ty)
+        upper_name(wire_name(ty)?)
     }
 }
 

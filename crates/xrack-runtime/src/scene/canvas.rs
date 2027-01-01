@@ -8,7 +8,7 @@ use super::canvas_path::{
 };
 use crate::{
     Brush, Color, ImageFit, ImageRendering, ItemKind, LayoutDirection, Length, Node, Point2D,
-    Transform2D, Value, VecModel,
+    Transform2D, VecModel,
 };
 
 use std::{
@@ -621,7 +621,7 @@ struct CanvasPaintStamp {
     revision: i64,
     viewport: [u64; 7],
     no_antialias: bool,
-    background: Option<Value>,
+    background: Option<crate::PropertyValue>,
     textures: Vec<Option<(u64, u64)>>,
 }
 
@@ -732,7 +732,10 @@ impl CanvasFrameRegistration {
             ]
             .map(f64::to_bits),
             no_antialias: node.boolean("canvas-no-antialias", false),
-            background: node.properties.get("background").cloned(),
+            background: node
+                .properties
+                .get(crate::PropertyId::BACKGROUND)
+                .map(crate::PropertyRef::to_input),
             textures,
         };
         let mut previous = self.last_paint.borrow_mut();
@@ -786,20 +789,16 @@ impl CanvasFrameRegistration {
         let [width, height] = ["canvas-request-content-w", "canvas-request-content-h"]
             .map(|name| canvas_logical_length(node, name).unwrap_or_default());
         size(&mut drawing, 0.0, 0.0, width, height);
-        drawing
-            .properties
-            .insert("canvas-content-w", Length(width).into());
-        drawing
-            .properties
-            .insert("canvas-content-h", Length(height).into());
-        drawing.properties.insert("clip", true.into());
+        drawing.write_input("canvas-content-w", Length(width));
+        drawing.write_input("canvas-content-h", Length(height));
+        drawing.write_input("clip", true);
         for (source, target) in [
             ("canvas-request-background", "background"),
             ("canvas-request-radius", "border-radius"),
             ("canvas-request-no-antialias", "canvas-no-antialias"),
         ] {
             if let Some(value) = node.properties.get(source) {
-                drawing.properties.insert(target, value.clone());
+                drawing.write_input(target, value.to_input());
             }
         }
         append_canvas_commands(&mut drawing, commands, read);
@@ -884,13 +883,8 @@ pub fn canvas_snapshot_source_item_size<T: 'static>(source: CanvasSnapshotSource
     };
     let mut drawing = Node::new(ItemKind::Rectangle, None);
     size(&mut drawing, 0.0, 0.0, source.width.0, source.height.0);
-    drawing
-        .properties
-        .insert("__canvas-viewport-id", source.viewport_id.into());
-    drawing.properties.insert(
-        "__canvas-model",
-        (source.commands.edit_stamp().0 as i64).into(),
-    );
+    drawing.write_input("__canvas-viewport-id", source.viewport_id);
+    drawing.write_input("__canvas-model", source.commands.edit_stamp().0 as i64);
     layout(&drawing, Some([width.0 as f32, height.0 as f32]))
         .map(|[w, h]| {
             Point2D::new(
@@ -936,8 +930,7 @@ pub fn canvas_pin_source_viewport<T: 'static>(source: CanvasSnapshotSource<T>) -
 impl<T: Clone + 'static> CanvasSnapshotSource<T> {
     fn into_frozen_texture(self, read: impl Fn(&T) -> Option<CanvasCommandData>) -> Node {
         let mut node = self.into_node(true, read, None);
-        node.properties
-            .insert("__canvas-queued-source", true.into());
+        node.write_input("__canvas-queued-source", true);
         node
     }
 
@@ -949,20 +942,15 @@ impl<T: Clone + 'static> CanvasSnapshotSource<T> {
     ) -> Node {
         let mut node = Node::new(ItemKind::Rectangle, None);
         size(&mut node, 0.0, 0.0, self.width.0, self.height.0);
-        node.properties
-            .insert("canvas-resource-directory", self.resource_directory.into());
+        node.write_input("canvas-resource-directory", self.resource_directory);
         if !self.viewport_id.is_empty() {
-            node.properties
-                .insert("__canvas-viewport-id", self.viewport_id.into());
+            node.write_input("__canvas-viewport-id", self.viewport_id);
         }
         if (self.viewport_follows_layout.contains(&true)
             || self.content_follows_layout.contains(&true))
             && let Some(layout) = layout
         {
-            node.properties.insert(
-                "__canvas-model",
-                (self.commands.edit_stamp().0 as i64).into(),
-            );
+            node.write_input("__canvas-model", self.commands.edit_stamp().0 as i64);
             if let Some(item) = layout(&node, None) {
                 let resolved =
                     |axis: usize, authored: Length| canvas_measured_length(authored, item[axis]);
@@ -984,24 +972,22 @@ impl<T: Clone + 'static> CanvasSnapshotSource<T> {
                 }
                 let item = std::array::from_fn(|axis| resolved(axis, size_before_layout[axis]));
                 self.item_bounds = Some((item, clip));
-                node.properties.insert("canvas-item-w", item[0].into());
-                node.properties.insert("canvas-item-h", item[1].into());
+                node.write_input("canvas-item-w", item[0]);
+                node.write_input("canvas-item-h", item[1]);
                 size(&mut node, 0.0, 0.0, self.width.0, self.height.0);
             }
         }
         if as_texture {
-            node.properties.insert("texture-source", self.name.into());
-            node.properties.insert("texture-only", true.into());
+            node.write_input("texture-source", self.name);
+            node.write_input("texture-only", true);
         } else {
-            node.properties
-                .insert("__canvas-snapshot-source", true.into());
+            node.write_input("__canvas-snapshot-source", true);
         }
-        node.properties.insert("background", self.background.into());
-        node.properties
-            .insert("border-radius", self.border_radius.into());
-        node.properties.insert("clip", true.into());
+        node.write_input("background", self.background);
+        node.write_input("border-radius", self.border_radius);
+        node.write_input("clip", true);
         if self.no_antialias {
-            node.properties.insert("canvas-no-antialias", true.into());
+            node.write_input("canvas-no-antialias", true);
         }
         for (name, value) in [
             ("canvas-content-w", self.content_width),
@@ -1009,7 +995,7 @@ impl<T: Clone + 'static> CanvasSnapshotSource<T> {
             ("canvas-offset-x", self.view_x),
             ("canvas-offset-y", self.view_y),
         ] {
-            node.properties.insert(name, value.into());
+            node.write_input(name, value);
         }
         append_canvas_commands(&mut node, &self.commands, read);
         if let Some(([width, height], clip)) = self
@@ -1025,10 +1011,10 @@ impl<T: Clone + 'static> CanvasSnapshotSource<T> {
                     ("canvas-viewport-w", self.width),
                     ("canvas-viewport-h", self.height),
                 ] {
-                    node.properties.insert(name, value.into());
+                    node.write_input(name, value);
                 }
             }
-            node.properties.insert("clip", clip.into());
+            node.write_input("clip", clip);
         }
         node
     }
@@ -1143,7 +1129,7 @@ pub struct CanvasCommandData {
     pub text_outline_color: Color,
     pub text_align: usize,
     pub text_baseline: usize,
-    pub source: Value,
+    pub source: crate::ImageAsset,
     pub natural_image_size: bool,
     pub texture_input: String,
     pub pixel_data: crate::TextureData2D,
@@ -1193,7 +1179,7 @@ pub fn canvas_drawing_start(node: &Node) -> Option<usize> {
 #[doc(hidden)]
 pub fn canvas_logical_length(node: &Node, name: &str) -> Option<f64> {
     match node.properties.get(name) {
-        Some(Value::Length(Length(value))) if value.is_finite() => Some(*value),
+        Some(crate::PropertyRef::Length(Length(value))) if value.is_finite() => Some(value),
         _ => None,
     }
 }
@@ -1280,7 +1266,7 @@ impl CanvasPlacement {
         // Relative brushes still use the full authored content size.
         let [width, height] = self.content;
         let mut node = command.render(width, height, no_antialias, rebased);
-        node.row_key = Some(key);
+        node.set_row_key(Some(key));
         node.into_shared()
     }
 }
@@ -1331,11 +1317,11 @@ pub fn rebase_canvas_content(node: &mut Node, crop: [i64; 2]) -> Option<([i64; 2
     ];
     let start = canvas_drawing_start(node)?;
     if placement.origin == origin
-        && let [content] = &mut node.children[start..]
+        && let [content] = &mut node.children_mut()[start..]
         && content.boolean("__canvas-content", false)
     {
-        content.properties.insert("x", Length(0.0).into());
-        content.properties.insert("y", Length(0.0).into());
+        content.write_input("x", Length(0.0));
+        content.write_input("y", Length(0.0));
         return Some((base, extent));
     }
     placement.origin = origin;
@@ -1346,7 +1332,7 @@ pub fn rebase_canvas_content(node: &mut Node, crop: [i64; 2]) -> Option<([i64; 2
         .iter()
         .map(|(key, command)| placement.render(*key, command.as_ref().clone(), no_antialias))
         .collect();
-    node.children.truncate(start);
+    node.truncate_children(start);
     append_canvas_drawing(node, placement, children);
     Some((base, extent))
 }
@@ -1358,9 +1344,7 @@ pub fn append_canvas_commands<T: Clone + 'static>(
     read: impl Fn(&T) -> Option<CanvasCommandData>,
 ) {
     let (model, revision) = commands.edit_stamp();
-    destination
-        .properties
-        .insert("__canvas-model", (model as i64).into());
+    destination.write_input("__canvas-model", model as i64);
     let mut paint_version = DefaultHasher::new();
     revision.hash(&mut paint_version);
     let placement = CanvasPlacement::for_node(destination);
@@ -1447,9 +1431,7 @@ pub fn append_canvas_commands<T: Clone + 'static>(
             cache.push_front(canvas);
         });
     }
-    destination
-        .properties
-        .insert("__canvas-version", (paint_version.finish() as i64).into());
+    destination.write_input("__canvas-version", paint_version.finish() as i64);
     if keep_replay || destination.canvas_view().replay.is_some() {
         destination.canvas_view_mut().replay = replay.map(|commands| CanvasReplay(commands.into()));
     }
@@ -1488,55 +1470,45 @@ fn append_canvas_drawing(destination: &mut Node, placement: CanvasPlacement, chi
         let mut layer = Node::new(ItemKind::Rectangle, None);
         let [width, height] = placement.extent();
         size(&mut layer, origin_x - x, origin_y - y, width, height);
-        layer.properties.insert("__canvas-content", true.into());
+        layer.write_input("__canvas-content", true);
         if placement.origin != [0.0; 2] {
-            layer
-                .properties
-                .insert("__canvas-origin-x", Length(origin_x).into());
-            layer
-                .properties
-                .insert("__canvas-origin-y", Length(origin_y).into());
+            layer.write_input("__canvas-origin-x", Length(origin_x));
+            layer.write_input("__canvas-origin-y", Length(origin_y));
         }
         if viewport_extends_outside_content {
-            layer.properties.insert("clip", true.into());
+            layer.write_input("clip", true);
         }
         if isolate {
-            layer.properties.insert("__canvas-effect", true.into());
-            layer.properties.insert("__canvas-layer", true.into());
+            layer.write_input("__canvas-effect", true);
+            layer.write_input("__canvas-layer", true);
         }
         if tiled {
-            layer.properties.insert("__canvas-effect", true.into());
+            layer.write_input("__canvas-effect", true);
             for (axis, edge) in ["__canvas-tile-width", "__canvas-tile-height"]
                 .into_iter()
                 .zip(tile)
             {
-                layer
-                    .properties
-                    .insert(axis, Length(f64::from(edge)).into());
+                layer.write_input(axis, Length(f64::from(edge)));
             }
         }
         if threaded || cooperative {
-            layer.properties.insert("__canvas-effect", true.into());
+            layer.write_input("__canvas-effect", true);
             let strategy = if threaded {
                 "__canvas-threaded"
             } else {
                 "__canvas-cooperative"
             };
-            layer.properties.insert(strategy, true.into());
+            layer.write_input(strategy, true);
             if let Some(owner) = destination.mounted_item() {
-                layer
-                    .properties
-                    .insert("__canvas-owner", (owner.id().raw() as i64).into());
+                layer.write_input("__canvas-owner", owner.id().raw() as i64);
             }
         }
-        layer.children = children;
-        destination.children.push(layer);
+        layer.set_children(children);
+        destination.push_child(layer);
     } else {
-        destination.children.extend(children);
+        destination.extend_children(children);
     }
-    destination
-        .properties
-        .insert("__canvas-drawing-start", (drawing_start as i64).into());
+    destination.write_input("__canvas-drawing-start", drawing_start as i64);
 }
 
 fn size(node: &mut Node, x: f64, y: f64, width: f64, height: f64) {
@@ -1544,10 +1516,10 @@ fn size(node: &mut Node, x: f64, y: f64, width: f64, height: f64) {
         .into_iter()
         .any(|value| value.abs() > 1_000_000.0)
     {
-        node.set_property(crate::PropertyId::CANVAS_LAYOUT, true.into());
+        node.write_input(crate::PropertyId::CANVAS_LAYOUT, true);
     }
     for (property, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
-        node.properties.insert(property, Length(value).into());
+        node.write_input(property, Length(value));
     }
 }
 
@@ -1596,7 +1568,7 @@ impl CanvasCommandOutline {
 enum CanvasStrokeProjection {
     Solid(String),
     Deferred(Box<ProjectedCanvasDash>),
-    Outline(Value),
+    Outline(Box<ProjectedCanvasDash>),
     InsetBorder(String),
 }
 
@@ -1634,11 +1606,7 @@ impl CanvasCommandData {
 
     fn render(mut self, width: f64, height: f64, no_antialias: bool, rebased: bool) -> Node {
         if self.shape == 5 && self.natural_image_size {
-            let [width, height] = match &self.source {
-                Value::Image(image) => image.size(),
-                Value::ImageAsset(image) => image.size(),
-                _ => [0, 0],
-            };
+            let [width, height] = self.source.size();
             if width == 0 || height == 0 {
                 return Node::hidden();
             }
@@ -1683,11 +1651,10 @@ impl CanvasCommandData {
                         (right - left) as f64,
                         (bottom - top) as f64,
                     );
-                    node.properties.insert("__canvas-effect", true.into());
-                    node.properties
-                        .insert("__canvas-pixels", self.pixel_data.into());
-                    node.properties.insert("__canvas-pixels-x", left.into());
-                    node.properties.insert("__canvas-pixels-y", top.into());
+                    node.write_input("__canvas-effect", true);
+                    node.write_input("__canvas-pixels", self.pixel_data);
+                    node.write_input("__canvas-pixels-x", left);
+                    node.write_input("__canvas-pixels-y", top);
                     if let Some([x, y, width, height]) = self.clip {
                         for (name, value) in [
                             ("__canvas-clip-x", Length(x.0 - self.x.0 - left as f64)),
@@ -1695,7 +1662,7 @@ impl CanvasCommandData {
                             ("__canvas-clip-w", width),
                             ("__canvas-clip-h", height),
                         ] {
-                            node.properties.insert(name, value.into());
+                            node.write_input(name, value);
                         }
                     }
                 }
@@ -1734,11 +1701,9 @@ impl CanvasCommandData {
         let primitive_blend = (12..=22).contains(&blend);
         let mut effect = Node::new(ItemKind::Rectangle, None);
         size(&mut effect, 0.0, 0.0, width, height);
-        effect.properties.insert("__canvas-effect", true.into());
+        effect.write_input("__canvas-effect", true);
         if no_antialias {
-            effect
-                .properties
-                .insert("__canvas-no-antialias", true.into());
+            effect.write_input("__canvas-no-antialias", true);
         }
         if let Some(rect) = self.clip.take() {
             for (name, value) in [
@@ -1750,31 +1715,23 @@ impl CanvasCommandData {
             .into_iter()
             .zip(rect)
             {
-                effect.properties.insert(name, value.into());
+                effect.write_input(name, value);
             }
         }
         if blend > 1 {
-            effect
-                .properties
-                .insert("__canvas-blend", (blend as i64).into());
+            effect.write_input("__canvas-blend", blend as i64);
             if local_blend {
                 // These operators change the destination even where source alpha is
                 // zero. Draw the geometry directly to keep pixels outside it intact.
-                effect
-                    .properties
-                    .insert("__canvas-local-blend", true.into());
+                effect.write_input("__canvas-local-blend", true);
             }
         }
         if local_blend || primitive_blend || shadow_offset.is_some() || paint_opacity {
-            effect
-                .properties
-                .insert("__canvas-paint-alpha", self.opacity.into());
+            effect.write_input("__canvas-paint-alpha", self.opacity);
             self.opacity = 1.0;
         }
         if !clips.is_empty() {
-            effect
-                .properties
-                .insert("__canvas-clips", Value::StringList(clips));
+            effect.write_input("__canvas-clips", clips);
         }
         if let Some(offset) = shadow_offset {
             let blur = self.shadow_blur;
@@ -1784,34 +1741,20 @@ impl CanvasCommandData {
             if blur.0 > 0.0 {
                 // Geometry can be rebased or projected into canvas space.
                 // Keep the transform that still defines the authored blur.
-                effect.properties.insert(
+                effect.write_input(
                     "__canvas-shadow-transform",
-                    Transform2D::from_coefficients([a, b, c, d, 0.0, 0.0]).into(),
+                    Transform2D::from_coefficients([a, b, c, d, 0.0, 0.0]),
                 );
             }
-            effect
-                .properties
-                .insert("__canvas-shadow-color", self.shadow_color.into());
-            effect
-                .properties
-                .insert("__canvas-shadow-blur", blur.into());
-            effect
-                .properties
-                .insert("__canvas-shadow-padding", Length(blur_extent).into());
-            effect
-                .properties
-                .insert("__canvas-shadow-local-x", self.shadow_x.into());
-            effect
-                .properties
-                .insert("__canvas-shadow-local-y", self.shadow_y.into());
-            effect
-                .properties
-                .insert("__canvas-shadow-x", offset.x.into());
-            effect
-                .properties
-                .insert("__canvas-shadow-y", offset.y.into());
+            effect.write_input("__canvas-shadow-color", self.shadow_color);
+            effect.write_input("__canvas-shadow-blur", blur);
+            effect.write_input("__canvas-shadow-padding", Length(blur_extent));
+            effect.write_input("__canvas-shadow-local-x", self.shadow_x);
+            effect.write_input("__canvas-shadow-local-y", self.shadow_y);
+            effect.write_input("__canvas-shadow-x", offset.x);
+            effect.write_input("__canvas-shadow-y", offset.y);
         }
-        effect.children.push(self.render_with_state(
+        effect.push_child(self.render_with_state(
             width,
             height,
             local_blend || primitive_blend || shadow_offset.is_some(),
@@ -1973,9 +1916,7 @@ impl CanvasCommandData {
                     crate::canvas_transform_path(&source, transform)
                 };
                 self.keep_projected_fill(fill);
-                return Some(CanvasStrokeProjection::Outline(Value::ProjectedCanvasDash(
-                    outline,
-                )));
+                return Some(CanvasStrokeProjection::Outline(outline));
             }
             CanvasStrokeProjection::Deferred(outline)
         };
@@ -2458,43 +2399,41 @@ impl CanvasCommandData {
         };
         let sampling = self.sampling;
         let mut item = self.primitive(width, height, no_antialias);
-        item.properties
-            .insert("__canvas-device-coverage", true.into());
+        item.write_input("__canvas-device-coverage", true);
         if let Some(outline) = projected_fill {
-            item.properties.insert("__canvas-effect", true.into());
-            item.properties.insert(
+            item.write_input("__canvas-effect", true);
+            item.write_input(
                 "__canvas-projected-fill",
-                Value::ProjectedCanvasDash(outline),
+                crate::PropertyValue::ProjectedCanvasDash(outline),
             );
         }
         if let Some((path, stroke, paint)) = projected_outline {
-            item.properties.insert("__canvas-effect", true.into());
-            item.properties.insert("__canvas-projected-stroke", path);
-            item.properties.insert("stroke", stroke.into());
+            item.write_input("__canvas-effect", true);
+            item.write_input("__canvas-projected-stroke", path);
+            item.write_input("stroke", stroke);
             if let Some(paint) = paint {
-                item.properties.insert("image-rendering", sampling.into());
-                item.properties
-                    .insert("__canvas-stroke-paint", Value::CanvasPaint(paint));
+                item.write_input("image-rendering", sampling);
+                item.write_input(
+                    "__canvas-stroke-paint",
+                    crate::PropertyValue::CanvasPaint(paint),
+                );
             }
         }
         if projected_paint {
             let paint_transform = if let Some(rectangle) = brush_box {
                 let (transform, [width, height]) =
                     rectangle.projected_brush_box(authored_transform);
-                item.properties
-                    .insert("__canvas-projected-box-width", width.into());
-                item.properties
-                    .insert("__canvas-projected-box-height", height.into());
+                item.write_input("__canvas-projected-box-width", width);
+                item.write_input("__canvas-projected-box-height", height);
                 transform
             } else {
                 authored_transform
             };
-            item.properties.insert("__canvas-effect", true.into());
-            item.properties
-                .insert("__canvas-path-projected-paint", paint_transform.into());
+            item.write_input("__canvas-effect", true);
+            item.write_input("__canvas-path-projected-paint", paint_transform);
         }
         if let Some(rect) = image_rect {
-            item.properties.insert("__canvas-effect", true.into());
+            item.write_input("__canvas-effect", true);
             for (name, value) in [
                 "__canvas-image-rect-x",
                 "__canvas-image-rect-y",
@@ -2504,20 +2443,17 @@ impl CanvasCommandData {
             .into_iter()
             .zip(rect)
             {
-                item.properties.insert(name, value.into());
+                item.write_input(name, value);
             }
         }
         if let Some(paint_space) = paint_space {
-            item.properties.insert("__canvas-effect", true.into());
-            item.properties
-                .insert("__canvas-path-paint-space", paint_space.paint.into());
+            item.write_input("__canvas-effect", true);
+            item.write_input("__canvas-path-paint-space", paint_space.paint);
             if let Some(authored) = paint_space.authored_paint {
-                item.properties
-                    .insert("__canvas-path-authored-paint", authored.into());
+                item.write_input("__canvas-path-authored-paint", authored);
             }
             if let Some(origin) = paint_space.paint_origin {
-                item.properties
-                    .insert("__canvas-path-paint-origin", origin.into());
+                item.write_input("__canvas-path-paint-origin", origin);
             }
             if let Some(rectangle) = paint_space.rectangle_brush {
                 for (name, value) in [
@@ -2529,49 +2465,44 @@ impl CanvasCommandData {
                 .into_iter()
                 .zip(rectangle)
                 {
-                    item.properties.insert(name, value.into());
+                    item.write_input(name, value);
                 }
             }
             if let Some((path, brush)) = paint_space.inset_border {
-                item.properties
-                    .insert("__canvas-rect-border-path", path.into());
-                item.properties.insert("__canvas-rect-border", brush.into());
+                item.write_input("__canvas-rect-border-path", path);
+                item.write_input("__canvas-rect-border", brush);
             }
         }
         if no_antialias {
-            item.properties.insert("__canvas-no-antialias", true.into());
+            item.write_input("__canvas-no-antialias", true);
         }
         if local_blend {
-            item.properties.insert("__canvas-local-blend", true.into());
+            item.write_input("__canvas-local-blend", true);
         }
         if clip.is_none() && transform == Transform2D::IDENTITY && opacity == 1.0 {
             return item;
         }
         // State applies in canvas coordinates to the whole painted command.
         let mut group = Node::new(ItemKind::Rectangle, None);
-        group
-            .properties
-            .insert("__canvas-command-state", true.into());
+        group.write_input("__canvas-command-state", true);
         // The transform wrapper defines a coordinate system. Its children
         // remain clipped to the surrounding Canvas and any authored clip.
-        group.properties.insert("clip", false.into());
+        group.write_input("clip", false);
         let (x, y) = clip.map_or((0.0, 0.0), |[x, y, _, _]| (-x.0, -y.0));
         size(&mut group, x, y, width, height);
         if transform != Transform2D::IDENTITY {
-            group.properties.insert("transform", transform.into());
+            group.write_input("transform", transform);
         }
         if opacity != 1.0 {
-            group.properties.insert("opacity", opacity.into());
+            group.write_input("opacity", opacity);
         }
-        group.children.push(item);
+        group.push_child(item);
         if let Some([x, y, w, h]) = clip {
             let mut clipped = Node::new(ItemKind::Rectangle, None);
             size(&mut clipped, x.0, y.0, w.0.max(0.0), h.0.max(0.0));
-            clipped.properties.insert("clip", true.into());
-            clipped
-                .properties
-                .insert("visible", (w.0 > 0.0 && h.0 > 0.0).into());
-            clipped.children.push(group);
+            clipped.write_input("clip", true);
+            clipped.write_input("visible", w.0 > 0.0 && h.0 > 0.0);
+            clipped.push_child(group);
             clipped
         } else {
             group
@@ -2590,14 +2521,13 @@ impl CanvasCommandData {
             0 if !no_antialias && self.uses_inset_rectangle() => {
                 let mut node = Node::new(ItemKind::Rectangle, None);
                 size(&mut node, x + w.min(0.0), y + h.min(0.0), w.abs(), h.abs());
-                node.properties.insert("background", self.fill.into());
+                node.write_input("background", self.fill);
                 if self.stroke_width.0 > 0.0 {
-                    node.properties.insert("border-color", self.stroke.into());
-                    node.properties
-                        .insert("border-width", self.stroke_width.into());
+                    node.write_input("border-color", self.stroke);
+                    node.write_input("border-width", self.stroke_width);
                 }
                 if self.radius.0 > 0.0 {
-                    node.properties.insert("border-radius", self.radius.into());
+                    node.write_input("border-radius", self.radius);
                 }
                 node
             }
@@ -2607,88 +2537,77 @@ impl CanvasCommandData {
                 let outlined = self.stroke_width.0 > 0.0;
                 let mut node = Node::new(ItemKind::Rectangle, None);
                 size(&mut node, 0.0, 0.0, width, height);
-                node.properties.insert("__canvas-effect", true.into());
-                node.properties.insert("__canvas-text", true.into());
+                node.write_input("__canvas-effect", true);
+                node.write_input("__canvas-text", true);
                 if self.font_small_caps {
-                    node.properties
-                        .insert("__canvas-text-small-caps", true.into());
+                    node.write_input("__canvas-text-small-caps", true);
                 }
                 if self.font_oblique {
-                    node.properties.insert("__canvas-text-oblique", true.into());
+                    node.write_input("__canvas-text-oblique", true);
                 }
-                node.properties.insert("__canvas-text-x", self.x.into());
-                node.properties.insert("__canvas-text-y", self.y.into());
-                node.properties
-                    .insert("__canvas-text-align", (self.text_align as i64).into());
-                node.properties
-                    .insert("__canvas-text-baseline", (self.text_baseline as i64).into());
+                node.write_input("__canvas-text-x", self.x);
+                node.write_input("__canvas-text-y", self.y);
+                node.write_input("__canvas-text-align", self.text_align as i64);
+                node.write_input("__canvas-text-baseline", self.text_baseline as i64);
                 if outlined {
                     self.apply_stroke_style(&mut node);
-                    node.properties
-                        .insert("__canvas-text-outline", self.text_outline_color.into());
-                    node.properties
-                        .insert("__canvas-text-outline-width", self.stroke_width.into());
+                    node.write_input("__canvas-text-outline", self.text_outline_color);
+                    node.write_input("__canvas-text-outline-width", self.stroke_width);
                 }
                 if fill {
-                    node.properties.insert("color", self.text_color.into());
+                    node.write_input("color", self.text_color);
                     if let Some(paint) = self.fill_paint {
-                        node.properties
-                            .insert("__canvas-fill-paint", Value::CanvasPaint(paint));
+                        node.write_input(
+                            "__canvas-fill-paint",
+                            crate::PropertyValue::CanvasPaint(paint),
+                        );
                     }
                 }
                 if let Some(stroke) = self.stroke_paint.filter(|_| outlined) {
-                    node.properties
-                        .insert("__canvas-stroke-paint", Value::CanvasPaint(stroke));
+                    node.write_input(
+                        "__canvas-stroke-paint",
+                        crate::PropertyValue::CanvasPaint(stroke),
+                    );
                 }
-                node.properties
-                    .insert("image-rendering", self.sampling.into());
+                node.write_input("image-rendering", self.sampling);
                 let text = match canvas_text_single_line(&self.text) {
                     Cow::Borrowed(_) => self.text,
                     Cow::Owned(text) => text,
                 };
-                node.properties.insert("text", text.into());
-                node.properties
-                    .insert("font-size", Length(font_size).into());
+                node.write_input("text", text);
+                node.write_input("font-size", Length(font_size));
                 if self.font_italic || self.font_weight > 0 || !self.font_family.is_empty() {
-                    node.properties
-                        .insert("font-italic", self.font_italic.into());
+                    node.write_input("font-italic", self.font_italic);
                 }
                 if !self.font_family.is_empty() {
-                    node.properties
-                        .insert("font-family", self.font_family.into());
+                    node.write_input("font-family", self.font_family);
                 }
                 if self.font_weight > 0 {
-                    node.properties
-                        .insert("font-weight", self.font_weight.into());
+                    node.write_input("font-weight", self.font_weight);
                 }
                 node
             }
             5 | 7 => {
                 let mut node = Node::new(ItemKind::Image, None);
                 size(&mut node, x, y, w.max(0.0), h.max(0.0));
-                node.properties.insert("__canvas-image", true.into());
+                node.write_input("__canvas-image", true);
                 let bitmap = if self.shape == 7 {
                     Some(self.pixel_data)
                 } else {
-                    match &self.source {
-                        Value::Image(crate::Image::Loaded(image)) => image.canvas_pixels().cloned(),
-                        Value::ImageAsset(image) => image.canvas_pixels().cloned(),
-                        _ => None,
-                    }
+                    self.source.canvas_pixels().cloned()
                 };
-                node.properties.insert("source", self.source);
+                node.write_input("source", self.source);
                 if no_antialias {
-                    node.properties.insert("__canvas-effect", true.into());
+                    node.write_input("__canvas-effect", true);
                 }
                 if !self.texture_input.is_empty() {
-                    node.properties
-                        .insert("texture-input", self.texture_input.into());
+                    node.write_input("texture-input", self.texture_input);
                 }
                 if let Some(bitmap) = bitmap {
-                    node.properties.insert("__canvas-effect", true.into());
-                    node.properties.insert("__canvas-bitmap", bitmap.into());
+                    node.write_input("__canvas-effect", true);
+                    node.write_input("__canvas-bitmap", bitmap);
                 }
-                node.properties.insert("image-fit", ImageFit::Fill.into());
+                node.write_input("image-fit", ImageFit::Fill);
                 if let Some(sample) = self.source_sample {
                     for (name, value) in [
                         "__canvas-source-x",
@@ -2699,11 +2618,10 @@ impl CanvasCommandData {
                     .into_iter()
                     .zip(sample)
                     {
-                        node.properties.insert(name, value.into());
+                        node.write_input(name, value);
                     }
                 }
-                node.properties
-                    .insert("image-rendering", self.sampling.into());
+                node.write_input("image-rendering", self.sampling);
                 for (name, value) in [
                     "source-clip-x",
                     "source-clip-y",
@@ -2713,7 +2631,7 @@ impl CanvasCommandData {
                 .into_iter()
                 .zip(self.source_region)
                 {
-                    node.properties.insert(name, value.into());
+                    node.write_input(name, value);
                 }
                 node
             }
@@ -2735,38 +2653,38 @@ impl CanvasCommandData {
                     }
                     _ => self.path,
                 };
-                node.properties.insert("commands", commands.into());
-                node.properties.insert("__canvas-path", true.into());
+                node.write_input("commands", commands);
+                node.write_input("__canvas-path", true);
                 let has_fill = !matches!(self.shape, 2 | 8);
                 let fill = self.fill_paint.filter(|_| has_fill);
                 let stroke = self.stroke_paint.filter(|_| self.stroke_width.0 > 0.0);
                 if fill.is_some() || stroke.is_some() {
-                    node.properties.insert("__canvas-effect", true.into());
-                    node.properties
-                        .insert("image-rendering", self.sampling.into());
+                    node.write_input("__canvas-effect", true);
+                    node.write_input("image-rendering", self.sampling);
                 }
                 if let Some(fill) = fill {
-                    node.properties
-                        .insert("__canvas-fill-paint", Value::CanvasPaint(fill));
+                    node.write_input(
+                        "__canvas-fill-paint",
+                        crate::PropertyValue::CanvasPaint(fill),
+                    );
                 }
                 if let Some(stroke) = stroke {
-                    node.properties
-                        .insert("__canvas-stroke-paint", Value::CanvasPaint(stroke));
+                    node.write_input(
+                        "__canvas-stroke-paint",
+                        crate::PropertyValue::CanvasPaint(stroke),
+                    );
                 }
-                node.properties
-                    .insert("viewbox-width", width.max(1.0).into());
-                node.properties
-                    .insert("viewbox-height", height.max(1.0).into());
+                node.write_input("viewbox-width", width.max(1.0));
+                node.write_input("viewbox-height", height.max(1.0));
                 if has_fill {
-                    node.properties.insert("fill", self.fill.into());
+                    node.write_input("fill", self.fill);
                 }
                 if self.even_odd {
-                    node.properties.insert("fill-even-odd", true.into());
+                    node.write_input("fill-even-odd", true);
                 }
                 if self.stroke_width.0 > 0.0 {
-                    node.properties.insert("stroke", self.stroke.into());
-                    node.properties
-                        .insert("stroke-width", self.stroke_width.into());
+                    node.write_input("stroke", self.stroke);
+                    node.write_input("stroke-width", self.stroke_width);
                 }
                 node
             }
@@ -2778,34 +2696,30 @@ impl CanvasCommandData {
             .get(self.line_cap)
             .filter(|cap| **cap != "butt")
         {
-            node.properties
-                .insert("stroke-line-cap", (*cap).to_owned().into());
+            node.write_input("stroke-line-cap", (*cap).to_owned());
         }
         if let Some(join) = ["miter", "round", "bevel"]
             .get(self.line_join)
             .filter(|join| **join != "miter")
         {
-            node.properties
-                .insert("stroke-line-join", (*join).to_owned().into());
+            node.write_input("stroke-line-join", (*join).to_owned());
         }
         if self.miter_limit != 10.0 {
-            node.properties
-                .insert("stroke-miter-limit", self.miter_limit.into());
+            node.write_input("stroke-miter-limit", self.miter_limit);
         }
         if !self.dash_lengths.is_empty() || !self.dashes.is_empty() {
             let dashes = if self.dash_lengths.is_empty() {
-                Value::IntList(self.dashes.snapshot())
+                crate::PropertyValue::from(self.dashes.snapshot())
             } else {
-                Value::CanvasDashPattern(
+                crate::PropertyValue::CanvasDashPattern(
                     std::mem::take(&mut self.dash_lengths)
                         .into_iter()
                         .map(|length| length as f32)
                         .collect(),
                 )
             };
-            node.properties.insert("stroke-dashes", dashes);
-            node.properties
-                .insert("stroke-dash-offset", self.dash_offset.into());
+            node.write_input("stroke-dashes", dashes);
+            node.write_input("stroke-dash-offset", self.dash_offset);
         }
     }
 }

@@ -1,7 +1,7 @@
 use nalgebra::Vector3;
 
 use crate::{
-    Node, Point3D, Value,
+    Node, Point3D,
     scene3d::{SceneCamera, SceneModel},
 };
 
@@ -53,7 +53,7 @@ impl SpatialPanelPlane {
             return None;
         }
         let anchor = match node.properties.get("panel-origin") {
-            Some(Value::Point2D(point)) => [point.x.0 as f32, point.y.0 as f32],
+            Some(crate::PropertyRef::Point2D(point)) => [point.x.0 as f32, point.y.0 as f32],
             _ => [0.0; 2],
         };
         let anchor = if anchor.iter().all(|value| value.is_finite()) {

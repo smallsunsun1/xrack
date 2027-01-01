@@ -1,7 +1,12 @@
 use super::*;
 
 impl<'a> Generator<'a> {
-    pub(super) fn set_property(&self, owner: &str, name: &str, value: &TokenStream) -> TokenStream {
+    pub(super) fn assign_property(
+        &self,
+        owner: &str,
+        name: &str,
+        value: &TokenStream,
+    ) -> TokenStream {
         self.set_property_in(&quote!(self), owner, name, value)
     }
 
@@ -647,11 +652,7 @@ impl<'a> Generator<'a> {
                     };
                     let from = expression(self.operand(statement, 0)?)?;
                     let to = expression(self.operand(statement, 1)?)?;
-                    if statement.kind() == OperationKind::MoveRow {
-                        statements.extend(quote!(self.#method(#from, #to, None);));
-                    } else {
-                        statements.extend(quote!(self.#method(#from, #to);));
-                    }
+                    statements.extend(quote!(self.#method(#from, #to, None);));
                 }
                 OperationKind::TableSelectionCommand => {
                     let owner = owner(statement);

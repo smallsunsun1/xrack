@@ -79,15 +79,13 @@ fn benchmark_nodes() -> TestResult {
                 assert!(fence.is_some(), "scroll must submit a completed frame");
             } else {
                 if step != 0 {
-                    let mut badge = &mut scene.children[(step - 1) % 144];
+                    let mut badge = &mut scene.children_mut()[(step - 1) % 144];
                     if clips {
                         for _ in 0..3 {
-                            badge = &mut badge.children[0];
+                            badge = &mut badge.children_mut()[0];
                         }
                     }
-                    badge
-                        .properties
-                        .insert("revision", if step <= 144 { 1_i64 } else { 2_i64 }.into());
+                    badge.write_input("revision", if step <= 144 { 1_i64 } else { 2_i64 });
                 }
                 if name.ends_with("full") || name == "unbatched" {
                     renderer.draw_with_layout(&scene, &layout, &target, 1., &input)?;
@@ -315,17 +313,10 @@ fn benchmark_subtree() -> TestResult {
         let mut bytes = 0;
         for step in 0..=145 {
             let start = Instant::now();
-            let group = &mut scene.children[0];
-            group
-                .properties
-                .insert("x", Length(132. + (step % 24) as f64).into());
-            group
-                .properties
-                .insert("transform-rotation", (90. * (1 + step % 3) as f64).into());
-            group.properties.insert(
-                "transform-scale",
-                (if step % 2 == 1 { 0.5_f64 } else { 1. }).into(),
-            );
+            let group = &mut scene.children_mut()[0];
+            group.write_input("x", Length(132. + (step % 24) as f64));
+            group.write_input("transform-rotation", 90. * (1 + step % 3) as f64);
+            group.write_input("transform-scale", if step % 2 == 1 { 0.5_f64 } else { 1. });
             let layout = renderer.layout_with_input(&scene, Size::new(512., 288.), &input);
             let prepared = start.elapsed();
             let fence = renderer.submit_with_layout(&scene, &layout, &target, 1., &input)?;
@@ -400,15 +391,14 @@ fn benchmark_flat_geometry() -> TestResult {
         for i in 0..96 {
             let mut r = Node::new(ItemKind::Rectangle, None);
             place(&mut r, 0., 10. + (i / 16) as f32 * 21., 18., 18.);
-            r.properties.insert("background", Color(0xff355fff).into());
-            scene.children.push(r);
+            r.write_input("background", Color(0xff355fff));
+            scene.push_child(r);
         }
         let mut submit = Vec::new();
         let mut total = Vec::new();
         for i in 0..146 {
-            for (j, node) in scene.children.iter_mut().enumerate() {
-                node.properties
-                    .insert("x", Length(((i % 48) + (j % 16) * 22) as f64).into());
+            for (j, node) in scene.children_mut().iter_mut().enumerate() {
+                node.write_input("x", Length(((i % 48) + (j % 16) * 22) as f64));
             }
             let layout = renderer.layout_with_input(&scene, Size::new(512., 288.), &input);
             let start = Instant::now();
@@ -470,19 +460,14 @@ fn benchmark_mixed_tree() -> TestResult {
         let mut mask_passes = 0;
         for step in 0..=145 {
             let start = Instant::now();
-            let group = &mut scene.children[0];
-            group
-                .properties
-                .insert("x", Length(12. + (step % 24) as f64).into());
+            let group = &mut scene.children_mut()[0];
+            group.write_input("x", Length(12. + (step % 24) as f64));
             if scenario == "mixed-glyph" && step != 0 {
-                group.children[1]
-                    .properties
-                    .insert("text", format!("Sensor 0{}", step % 2).into());
+                group.children_mut()[1].write_input("text", format!("Sensor 0{}", step % 2));
             } else if scenario == "mixed-edit" && step != 0 {
                 let index = (step - 1) % 24;
-                group.children[index * 2 + 1]
-                    .properties
-                    .insert("text", format!("Sensor {:02}", step % 100).into());
+                group.children_mut()[index * 2 + 1]
+                    .write_input("text", format!("Sensor {:02}", step % 100));
             }
             if scenario == "mixed-many" {
                 edit_many(group, step);
@@ -596,8 +581,8 @@ fn benchmark_queued_snapshots() -> TestResult {
             if step == 25 {
                 start = stamp;
             }
-            let group = &mut scene.children[0];
-            group.set_property("x", Length(12. + (step % 24) as f64).into());
+            let group = &mut scene.children_mut()[0];
+            group.write_input("x", Length(12. + (step % 24) as f64));
             edit_translated(group, step, false);
             if let Some(queue) = &mut queue {
                 queue.submit(&mut renderer, &scene, 1., &input, (step, stamp))?;
@@ -749,10 +734,10 @@ fn soak_retained_subtree_invalidation() -> TestResult {
         control.set_changed(phase >= 94);
         let mut scene = control.render();
         if (36..122).contains(&phase) {
-            scene.children[0].set_static_paint_order(&[2, 1, 0]);
+            scene.children_mut()[0].set_static_paint_order(&[2, 1, 0]);
         }
         if (144..147).contains(&phase) {
-            scene.children[0].set_property("clip", true.into());
+            scene.children_mut()[0].write_input("clip", true);
         }
         let scale = if phase >= 200 { 1.25 } else { 1. };
         let size = Size::new(512. / scale, 288. / scale);

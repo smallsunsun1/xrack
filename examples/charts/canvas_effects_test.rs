@@ -13,7 +13,9 @@ use xrack_layout::{Interaction, LayoutObservers, Size, WindowEffects};
 use xrack_renderer_wgpu::{
     CanvasImageRequest, RenderDevice, Renderer, Snapshot, register_canvas_image_provider,
 };
-use xrack_runtime::{Color, Component, Font, Length, Node, TextureData2D, TimerQueue};
+use xrack_runtime::{
+    Color, Component, ComponentExt, Font, Length, Node, TextureData2D, TimerQueue,
+};
 
 #[test]
 fn canvas_effects_match_pixels_in_aot_and_interpreter() -> Result<(), Box<dyn std::error::Error>> {
@@ -1423,74 +1425,63 @@ fn canvas_offscreen_paint_waits_for_gpu_completion() -> Result<(), Box<dyn std::
         ResizedCanvas { explicit_viewport: bool },
     }
     let offscreen = |mut scene: Node, placement| {
-        let parent = &mut scene.children[0];
+        let parent = &mut scene.children_mut()[0];
         match placement {
             Offscreen::TransparentCanvas => {
-                parent.children[0].properties.insert("opacity", 0.0.into());
+                parent.children_mut()[0].write_input("opacity", 0.0);
             }
             Offscreen::TransparentAncestor => {
-                parent.properties.insert("opacity", 0.0.into());
+                parent.write_input("opacity", 0.0);
             }
             Offscreen::ClippedAncestor => {
-                parent.properties.insert("x", Length(100.0).into());
+                parent.write_input("x", Length(100.0));
             }
             Offscreen::RotatedOutsideRoundedClip => {
-                parent.properties.insert("height", Length(32.0).into());
-                parent
-                    .properties
-                    .insert("border-radius", Length(16.0).into());
-                parent.properties.insert("clip", true.into());
-                let drawing = &mut parent.children[0];
-                drawing.properties.insert("x", Length(17.0).into());
-                drawing.properties.insert("y", Length(-18.0).into());
-                drawing.properties.insert(
-                    "transform",
-                    xrack_runtime::Transform2D::rotation(15.0).into(),
-                );
+                parent.write_input("height", Length(32.0));
+                parent.write_input("border-radius", Length(16.0));
+                parent.write_input("clip", true);
+                let drawing = &mut parent.children_mut()[0];
+                drawing.write_input("x", Length(17.0));
+                drawing.write_input("y", Length(-18.0));
+                drawing.write_input("transform", xrack_runtime::Transform2D::rotation(15.0));
             }
             Offscreen::NestedRoundedClips => {
                 let mut nested = Node::new(xrack_runtime::ItemKind::Rectangle, None);
                 for source in [&mut *parent, &mut nested] {
-                    source.properties.insert("width", Length(32.0).into());
-                    source.properties.insert("height", Length(32.0).into());
-                    source
-                        .properties
-                        .insert("border-radius", Length(16.0).into());
-                    source.properties.insert("clip", true.into());
+                    source.write_input("width", Length(32.0));
+                    source.write_input("height", Length(32.0));
+                    source.write_input("border-radius", Length(16.0));
+                    source.write_input("clip", true);
                 }
-                nested.properties.insert("x", Length(24.0).into());
-                nested.properties.insert("y", Length(24.0).into());
-                nested.children.push(parent.children.remove(0));
-                parent.children.push(nested);
+                nested.write_input("x", Length(24.0));
+                nested.write_input("y", Length(24.0));
+                nested.push_child(parent.remove_child(0).unwrap());
+                parent.push_child(nested);
             }
             Offscreen::TextureOnlyCanvas | Offscreen::TextureOnlyAncestor => {
                 let source = if matches!(placement, Offscreen::TextureOnlyCanvas) {
-                    &mut parent.children[0]
+                    &mut parent.children_mut()[0]
                 } else {
                     parent
                 };
-                source.properties.insert("texture-only", true.into());
-                source
-                    .properties
-                    .insert("texture-source", "unused-paint-output".to_owned().into());
+                source.write_input("texture-only", true);
+                source.write_input("texture-source", "unused-paint-output".to_owned());
             }
             Offscreen::ResizedCanvas { explicit_viewport } => {
                 for axis in ["width", "height"] {
                     let fill = xrack_runtime::Percent(1.0).into();
-                    parent.properties.insert(axis, fill);
-                    parent.children[0]
-                        .properties
-                        .insert(axis, xrack_runtime::Percent(1.0).into());
+                    parent.write_input(axis, fill);
+                    parent.children_mut()[0].write_input(axis, xrack_runtime::Percent(1.0));
                 }
-                let canvas = &mut parent.children[0];
-                canvas.properties.insert("opacity", 0.0.into());
+                let canvas = &mut parent.children_mut()[0];
+                canvas.write_input("opacity", 0.0);
                 if explicit_viewport {
                     for (name, value) in [
                         ("canvas-view-w", 50.0),
                         ("canvas-view-h", 40.0),
                         ("border-radius", 4.0),
                     ] {
-                        canvas.properties.insert(name, Length(value).into());
+                        canvas.write_input(name, Length(value));
                     }
                 }
             }
@@ -1663,14 +1654,11 @@ fn offscreen_canvas_painted_waits_for_the_current_texture_revision()
                 return scene;
             }
             let mut scene = scene.as_ref().clone();
-            scene.children[0].properties.insert("visible", false.into());
-            let drawing = &mut scene.children[1];
-            drawing.properties.insert("visible", true.into());
-            drawing.properties.insert("texture-only", true.into());
-            drawing.properties.insert(
-                "texture-source",
-                "texture-only-paint-revision".to_owned().into(),
-            );
+            scene.children_mut()[0].write_input("visible", false);
+            let drawing = &mut scene.children_mut()[1];
+            drawing.write_input("visible", true);
+            drawing.write_input("texture-only", true);
+            drawing.write_input("texture-source", "texture-only-paint-revision".to_owned());
             Rc::new(scene)
         };
         for scene in [aot.render_shared(), interpreted.try_render()?].map(scene_for_paint) {
@@ -3691,6 +3679,7 @@ fn exercise_canvas_small_caps(
     }
     let input = Interaction::default();
     for _ in 0..3 {
+        let mut compiled_pixels: Option<Vec<u8>> = None;
         for scene in [&compiled.render(), interpreted.try_render()?.as_ref()] {
             let image = renderer.snapshot(scene, 104, 72, 1.0, &input)?;
             for y in 0..image.height {
@@ -3704,6 +3693,11 @@ fn exercise_canvas_small_caps(
             }
             assert!(image.rgba.chunks_exact(4).any(|p| p == [255, 0, 0, 255]));
             renderer.finish_canvas_frame(scene, &image.layout);
+            if let Some(expected) = compiled_pixels.take() {
+                assert_same_pixels(&image.rgba, &expected);
+            } else {
+                compiled_pixels = Some(image.rgba);
+            }
         }
     }
     assert_eq!(compiled.get_async_width(), compiled.get_measured());

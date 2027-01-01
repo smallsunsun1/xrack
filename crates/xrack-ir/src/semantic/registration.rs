@@ -46,9 +46,12 @@ impl<'a> Scope<'a> {
         let property_members = if instance {
             &definitions
                 .get(kind)
-                .ok_or_else(|| Diagnostic {
-                    span,
-                    message: format!("unknown element or component `{kind}`"),
+                .ok_or_else(|| {
+                    Diagnostic::unknown_component(
+                        span,
+                        kind,
+                        format!("unknown element or component `{kind}`"),
+                    )
                 })?
                 .members
         } else {

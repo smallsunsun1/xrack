@@ -14,7 +14,7 @@ fn replace(root: &mut Node, path: &[usize], item: Node) -> Option<Node> {
     for &slot in path {
         // Mutable access drops precompiled order and grid plans on the
         // edited ancestors. A proxy can override a cell's span or z value.
-        parent = parent.children.get_mut(slot)?;
+        parent = parent.children_mut().get_mut(slot)?;
     }
     Some(std::mem::replace(parent, item))
 }
@@ -68,11 +68,11 @@ impl Node {
             if item.kind == ItemKind::Empty {
                 continue;
             }
-            for (&name, value) in slot.properties.iter() {
+            for (name, value) in slot.properties.iter() {
                 if name == "visible" || name == "enabled" && !item.boolean("enabled", true) {
                     continue;
                 }
-                item.properties.insert(name, value.clone());
+                item.write_input(name, value.to_input());
             }
             item.services_mut().layout_origin = Some(Rc::new(Origin {
                 depth: destination.len(),

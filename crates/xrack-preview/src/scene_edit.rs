@@ -1,11 +1,11 @@
 //! Inspect the prepared spatial scene used to render the current preview frame.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use xrack_layout::{LayoutNode, Point, Rect, input_panels};
 use xrack_runtime::{
-    ItemKind, Length, Node, Point2D, SceneFeature, Value,
+    ItemKind, Length, Node, Point2D, SceneFeature,
     scene3d::{
         SceneInputView, SceneInspectionCollider, SceneInspectionSource, SceneInstanceInspection,
         SceneSelectionBounds, inspect_scene_instances, inspect_scene_section,
@@ -53,7 +53,7 @@ pub(super) struct InspectedSceneObject {
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<Source>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    properties: Vec<(&'static str, String)>,
+    properties: Vec<(Cow<'static, str>, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     translation: Option<InspectedTranslation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,7 +189,7 @@ fn viewport_rows(
     authored: &BTreeMap<String, Authored<'_>>,
 ) -> Vec<TreeRow> {
     let prepared = match view.properties.get("model") {
-        Some(Value::SceneObjects(model)) => SceneInputView::for_view(
+        Some(xrack_runtime::PropertyRef::SceneObjects(model)) => SceneInputView::for_view(
             view,
             [layout.bounds.width.into(), layout.bounds.height.into()],
         )
@@ -489,7 +489,7 @@ pub(super) fn find_surface_rows<'a>(
 }
 
 fn inspection_placement_keys(view: &Node, row: Option<u32>) -> &[Arc<str>] {
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         return &[];
     };
     row.and_then(|row| model.inspection_placement_keys(row))
@@ -594,7 +594,9 @@ pub(super) fn select_instance(
 }
 
 pub(super) fn resolve_node_row(root: &Node, path: &[usize], reference: &str) -> Option<u32> {
-    let Value::SceneObjects(model) = root.at_path(path)?.properties.get("model")? else {
+    let xrack_runtime::PropertyRef::SceneObjects(model) =
+        root.at_path(path)?.properties.get("model")?
+    else {
         return None;
     };
     u32::try_from(model.resolve_node(reference)).ok()
@@ -602,7 +604,7 @@ pub(super) fn resolve_node_row(root: &Node, path: &[usize], reference: &str) -> 
 
 fn stable_node_reference(view: &Node, row: Option<u32>) -> Option<String> {
     let row = i64::from(row?);
-    let Value::SceneObjects(model) = view.properties.get("model")? else {
+    let xrack_runtime::PropertyRef::SceneObjects(model) = view.properties.get("model")? else {
         return None;
     };
     let reference = model.node_reference(row);
@@ -610,7 +612,7 @@ fn stable_node_reference(view: &Node, row: Option<u32>) -> Option<String> {
 }
 
 fn mounted_panel(view: &Node, row: Option<u32>) -> Option<&Node> {
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         return None;
     };
     let reference = model.node_reference(i64::from(row?));
@@ -630,26 +632,29 @@ fn matching_authored<'a>(
         .then_some(entry)
 }
 
-fn collider_properties(shape: &SceneInspectionCollider) -> Vec<(&'static str, String)> {
+fn collider_properties(shape: &SceneInspectionCollider) -> Vec<(Cow<'static, str>, String)> {
     let [x, y, z, w] = shape.orientation.components();
     vec![
-        ("shape", shape.shape.clone()),
+        (Cow::Borrowed("shape"), shape.shape.clone()),
         (
-            "position",
+            Cow::Borrowed("position"),
             format!(
                 "{:.3}, {:.3}, {:.3}",
                 shape.position.x, shape.position.y, shape.position.z
             ),
         ),
         (
-            "size",
+            Cow::Borrowed("size"),
             format!(
                 "{:.3}, {:.3}, {:.3}",
                 shape.size.x, shape.size.y, shape.size.z
             ),
         ),
-        ("orientation", format!("{x:.3}, {y:.3}, {z:.3}, {w:.3}")),
-        ("visible", shape.visible.to_string()),
+        (
+            Cow::Borrowed("orientation"),
+            format!("{x:.3}, {y:.3}, {z:.3}, {w:.3}"),
+        ),
+        (Cow::Borrowed("visible"), shape.visible.to_string()),
     ]
 }
 
@@ -657,20 +662,20 @@ fn object_properties(
     view: &Node,
     authored: Option<&Node>,
     row: Option<u32>,
-) -> Vec<(&'static str, String)> {
+) -> Vec<(Cow<'static, str>, String)> {
     let mut properties = authored.map_or_else(Vec::new, authored_properties);
     if let Some(row) = row
-        && let Some(Value::SceneObjects(model)) = view.properties.get("model")
+        && let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
     {
         if let Some(object) = model.inspection_object(row) {
             let controls = [
-                ("depth-bias", object.depth_bias().to_string()),
+                (Cow::Borrowed("depth-bias"), object.depth_bias().to_string()),
                 (
-                    "motion-vector-enabled",
+                    Cow::Borrowed("motion-vector-enabled"),
                     object.motion_vector_enabled().to_string(),
                 ),
                 (
-                    "motion-vector-scale",
+                    Cow::Borrowed("motion-vector-scale"),
                     object.motion_vector_scale().to_string(),
                 ),
             ];
@@ -679,7 +684,7 @@ fn object_properties(
         }
         let slots = model.inspection_material_slots(row);
         if !slots.is_empty() {
-            properties.push(("Material slots", slots.join(", ")));
+            properties.push(("Material slots".into(), slots.join(", ")));
         }
         let bounds = model.subtree_bounds_at(row, Some(-1));
         if bounds.valid() {
@@ -687,33 +692,43 @@ fn object_properties(
                 ("Subtree bounds min", bounds.min()),
                 ("Subtree bounds max", bounds.max()),
             ] {
-                properties.push((label, format!("{:.3}, {:.3}, {:.3}", p.x, p.y, p.z)));
+                properties.push((label.into(), format!("{:.3}, {:.3}, {:.3}", p.x, p.y, p.z)));
             }
         }
     }
     properties
 }
 
-fn authored_properties(node: &Node) -> Vec<(&'static str, String)> {
+fn authored_properties(node: &Node) -> Vec<(Cow<'static, str>, String)> {
     node.properties
-        .iter()
-        .filter_map(|(&key, value)| {
-            if key.starts_with("__") {
+        .entries()
+        .filter_map(|(key, value)| {
+            if key.name().starts_with("__") {
                 return None;
             }
             let display = match value {
-                Value::Bool(value) => value.to_string(),
-                Value::Int(value) => value.to_string(),
-                Value::Float(value) => value.to_string(),
-                Value::Length(value) => format!("{}px", value.0),
-                Value::Point2D(point) => format!("{}px, {}px", point.x.0, point.y.0),
-                Value::Color(value) => format!("#{:08x}", value.0),
-                Value::String(value) => value.chars().take(160).collect(),
-                Value::Point3D(value) => format!("{:.3}, {:.3}, {:.3}", value.x, value.y, value.z),
-                Value::Vector3D(value) => format!("{:.3}, {:.3}, {:.3}", value.x, value.y, value.z),
+                xrack_runtime::PropertyRef::Bool(value) => value.to_string(),
+                xrack_runtime::PropertyRef::Int(value) => value.to_string(),
+                xrack_runtime::PropertyRef::Float(value) => value.to_string(),
+                xrack_runtime::PropertyRef::Length(value) => format!("{}px", value.0),
+                xrack_runtime::PropertyRef::Point2D(point) => {
+                    format!("{}px, {}px", point.x.0, point.y.0)
+                }
+                xrack_runtime::PropertyRef::Color(value) => format!("#{:08x}", value.0),
+                xrack_runtime::PropertyRef::String(value) => value.chars().take(160).collect(),
+                xrack_runtime::PropertyRef::Point3D(value) => {
+                    format!("{:.3}, {:.3}, {:.3}", value.x, value.y, value.z)
+                }
+                xrack_runtime::PropertyRef::Vector3D(value) => {
+                    format!("{:.3}, {:.3}, {:.3}", value.x, value.y, value.z)
+                }
                 _ => return None,
             };
-            Some((key, display))
+            let label = key.id().map_or_else(
+                || Cow::Owned(key.name().to_owned()),
+                |id| Cow::Borrowed(id.name()),
+            );
+            Some((label, display))
         })
         .take(32)
         .collect()
@@ -733,7 +748,7 @@ pub(super) fn pick(
     );
     if !parent
         && view.boolean("__xr-spatial-ui", false)
-        && let Some(Value::SceneObjects(model)) = view.properties.get("model")
+        && let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
         && let Some(input) = SceneInputView::for_view(
             view,
             [layout.bounds.width.into(), layout.bounds.height.into()],
@@ -761,7 +776,7 @@ pub(super) fn pick(
     }
     let row = if let Some(parent) = selected_parent.as_deref() {
         match view.properties.get("model") {
-            Some(Value::SceneObjects(model)) => model
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => model
                 .named_row(parent)
                 .and_then(|row| u32::try_from(row).ok()),
             _ => None,
@@ -775,16 +790,17 @@ pub(super) fn pick(
         None
     };
     if let Some(row) = section.as_ref().and_then(|plane| plane.node_row)
-        && let Some(Value::SceneObjects(model)) = view.properties.get("model")
+        && let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
         && let Some(plane) = model
             .inspection_nodes()
             .into_iter()
             .find(|node| node.row == row)
         && let Some(mut selected) = select(node, root_layout, &path, Some(row), &plane.id)
     {
-        selected
-            .properties
-            .push(("section-plane-index", hit.section_plane_index.to_string()));
+        selected.properties.push((
+            "section-plane-index".into(),
+            hit.section_plane_index.to_string(),
+        ));
         return Some(selected);
     }
 
@@ -798,9 +814,10 @@ pub(super) fn pick(
     );
     selected.translation = gizmo.map(|gizmo| window_transform(layout, gizmo));
     if hit.section_plane_index >= 0 {
-        selected
-            .properties
-            .push(("section-plane-index", hit.section_plane_index.to_string()));
+        selected.properties.push((
+            "section-plane-index".into(),
+            hit.section_plane_index.to_string(),
+        ));
     }
     if let Some(section) = section.filter(|plane| plane.node_row.is_none()) {
         let (origin, axis) = window_axis(layout, section.origin, section.axis);
@@ -844,7 +861,9 @@ fn mesh_selection(
 ) -> InspectedSceneObject {
     let authored = authored_scene(view);
     let source = match (row, view.properties.get("model")) {
-        (Some(row), Some(Value::SceneObjects(model))) => model.inspection_source(row),
+        (Some(row), Some(xrack_runtime::PropertyRef::SceneObjects(model))) => {
+            model.inspection_source(row)
+        }
         _ => None,
     };
     let details = matching_authored(&authored, &id, source.as_ref());
@@ -894,7 +913,7 @@ fn with_instance(
         selected.outline = scene_outline(layout, bounds.projected);
         selected.frameable = bounds.world.valid();
     }
-    if let (Some(row), Some(Value::SceneObjects(model))) =
+    if let (Some(row), Some(xrack_runtime::PropertyRef::SceneObjects(model))) =
         (selected.row, view.properties.get("model"))
     {
         selected.tree_id = model
@@ -913,18 +932,27 @@ fn with_instance(
     let tuple = |x, y, z| format!("{x:.3}, {y:.3}, {z:.3}");
     let axis = |value: xrack_runtime::Vector3D| tuple(value.x, value.y, value.z);
     selected.properties.extend([
-        ("instance-index", instance.instance_index.to_string()),
-        ("mesh-node-index", instance.mesh_node_index.to_string()),
         (
-            "world-origin",
+            Cow::Borrowed("instance-index"),
+            instance.instance_index.to_string(),
+        ),
+        (
+            Cow::Borrowed("mesh-node-index"),
+            instance.mesh_node_index.to_string(),
+        ),
+        (
+            Cow::Borrowed("world-origin"),
             tuple(instance.origin.x, instance.origin.y, instance.origin.z),
         ),
-        ("world-axis-x", axis(instance.axis_x)),
-        ("world-axis-y", axis(instance.axis_y)),
-        ("world-axis-z", axis(instance.axis_z)),
-        ("instance-color", format!("#{:08x}", instance.color.0)),
+        (Cow::Borrowed("world-axis-x"), axis(instance.axis_x)),
+        (Cow::Borrowed("world-axis-y"), axis(instance.axis_y)),
+        (Cow::Borrowed("world-axis-z"), axis(instance.axis_z)),
         (
-            "instance-data",
+            Cow::Borrowed("instance-color"),
+            format!("#{:08x}", instance.color.0),
+        ),
+        (
+            Cow::Borrowed("instance-data"),
             format!(
                 "{:.3}, {:.3}, {:.3}, {:.3}",
                 instance.data_x, instance.data_y, instance.data_z, instance.data_w
@@ -970,7 +998,7 @@ pub(super) fn preview_camera_selection(
 }
 
 fn camera_reference(view: &Node, layout: &LayoutNode, row: u32, name: &str) -> Option<String> {
-    let Value::SceneObjects(model) = view.properties.get("model")? else {
+    let xrack_runtime::PropertyRef::SceneObjects(model) = view.properties.get("model")? else {
         return None;
     };
     let row = i64::from(row);
@@ -988,7 +1016,7 @@ fn scene_selection_bounds(
     row: u32,
     instance: Option<[i64; 2]>,
 ) -> Option<SceneSelectionBounds> {
-    let Value::SceneObjects(model) = view.properties.get("model")? else {
+    let xrack_runtime::PropertyRef::SceneObjects(model) = view.properties.get("model")? else {
         return None;
     };
     let input = SceneInputView::for_view(view, viewport_size(layout))?;
@@ -1573,7 +1601,7 @@ export component Probe inherits Window {
         assert_eq!(picked.id, "rig/card");
         assert!(picked.outline.is_some());
 
-        instance.set("panel-pickable", Value::Bool(false))?;
+        instance.set("panel-pickable", false.into())?;
         let root = instance.try_render()?;
         let layout = xrack_layout::layout(&root, Size::new(356.0, 244.0), &mut Text);
         let picked = pick(&root, &layout, click, false).ok_or("missing model behind panel")?;
@@ -1637,7 +1665,7 @@ export component Probe inherits Window {
         assert_eq!(cap.kind, Some("SectionPlane3D"));
         assert!(
             cap.properties
-                .contains(&("section-plane-index", "0".into()))
+                .contains(&("section-plane-index".into(), "0".into()))
         );
         let sibling = pick(&root, &layout, Point { x: 100.0, y: 101.0 }, false)
             .ok_or("missing separate mount")?;
@@ -1858,7 +1886,7 @@ export component Workshop inherits Window {
             assert!((bounds[1][0] - (anchor[0] + 20.0)).abs() < 0.01);
             assert!(
                 item.properties
-                    .contains(&("instance-color", color.to_owned()))
+                    .contains(&("instance-color".into(), color.to_owned()))
             );
             assert_eq!(item.source.ok_or("missing model source")?.file, filename);
         }
@@ -1973,7 +2001,11 @@ export component Left inherits SceneView3D {
             let selected = select(&root, &layout, &viewport.path, node.row, &node.id)
                 .ok_or("missing selection")?;
             assert!(selected.translation.is_none());
-            assert!(selected.properties.contains(&("size", size.to_owned())));
+            assert!(
+                selected
+                    .properties
+                    .contains(&("size".into(), size.to_owned()))
+            );
             let source = selected.source.ok_or("missing collider declaration")?;
             assert_eq!(PathBuf::from(source.file), file);
             assert_eq!((source.line, source.column), (5, 9));
@@ -2066,7 +2098,11 @@ export component Rig inherits Node3D {
         assert!(selected.translation.is_none());
         assert!(selected.outline.is_none());
         assert!(selected.source.is_some());
-        assert!(selected.properties.contains(&("intensity", "1.5".into())));
+        assert!(
+            selected
+                .properties
+                .contains(&("intensity".into(), "1.5".into()))
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

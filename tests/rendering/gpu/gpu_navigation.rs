@@ -430,11 +430,9 @@ fn swipe_page_slides_follow_the_axis_and_right_to_left_direction() {
         ),
     ] {
         let mut before = Node::new("Window", None);
-        before
-            .properties
-            .insert("background", Color(0xffffffff).into());
+        before.write_input("background", Color(0xffffffff));
         let mut view = Node::new("SwipeView", Some("pages"));
-        view.properties.extend([
+        view.write_inputs([
             ("layout-direction", direction.into()),
             ("orientation", axis.into()),
             ("transition-duration", 100_i64.into()),
@@ -446,15 +444,14 @@ fn swipe_page_slides_follow_the_axis_and_right_to_left_direction() {
         for (id, color) in [("first", outgoing), ("second", incoming)] {
             let mut page = Node::new("SwipePage", Some(id));
             let mut face = Node::new("Rectangle", None);
-            face.properties
-                .insert("background", Color(u32::from_be_bytes(color)).into());
-            face.properties.insert("width", Length(120.0).into());
-            face.properties.insert("height", Length(90.0).into());
-            page.children.push(face);
-            view.children.push(page);
+            face.write_input("background", Color(u32::from_be_bytes(color)));
+            face.write_input("width", Length(120.0));
+            face.write_input("height", Length(90.0));
+            page.push_child(face);
+            view.push_child(page);
         }
         view.enable_swipe_preview(SwipePreviewHandle::default());
-        before.children.push(view);
+        before.push_child(view);
         let mut input = Interaction::default();
         let before_layout = renderer.layout_with_input(&before, viewport, &input);
         let touch = match axis {
@@ -488,7 +485,7 @@ fn swipe_page_slides_follow_the_axis_and_right_to_left_direction() {
             dragged,
             gesture + Duration::from_millis(20)
         ));
-        before.children[0].mount_swipe_pages(|_, _| {});
+        before.children_mut()[0].mount_swipe_pages(|_, _| {});
         let during = renderer.snapshot(&before, 160, 124, 1.0, &input).unwrap();
         assert_eq!(during.pixel(start.0, start.1), Some(outgoing));
         assert_eq!(during.pixel(end.0, end.1), Some(incoming));
@@ -502,10 +499,8 @@ fn swipe_page_slides_follow_the_axis_and_right_to_left_direction() {
         );
         assert!(release.control.is_some());
         let mut after = before.clone();
-        after.children[0]
-            .properties
-            .insert("current-index", 1_i64.into());
-        after.children[0].mount_swipe_pages(|_, _| {});
+        after.children_mut()[0].write_input("current-index", 1_i64);
+        after.children_mut()[0].mount_swipe_pages(|_, _| {});
         let after_layout = renderer.layout_with_input(&after, viewport, &input);
         let mut transitions = StackTransitions::default();
         let now = Instant::now();

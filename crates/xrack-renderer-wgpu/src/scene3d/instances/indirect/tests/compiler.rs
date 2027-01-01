@@ -1,11 +1,11 @@
 //! End-to-end comparison with the previous independent GPU selectors.
 use super::*;
 
-pub(super) fn scene_lights() -> Value {
+pub(super) fn scene_lights() -> xrack_runtime::PropertyValue {
     scene_lights_at(5.)
 }
 
-pub(super) fn scene_lights_at(yaw: f64) -> Value {
+pub(super) fn scene_lights_at(yaw: f64) -> xrack_runtime::PropertyValue {
     let rows = (0..20)
         .map(|i| {
             RecordValue::new(
@@ -36,23 +36,23 @@ pub(super) fn scene_lights_at(yaw: f64) -> Value {
             )
         })
         .collect();
-    Value::SceneLights(xrack_runtime::scene3d::record_lights(&RecordList::new(
-        "Row", rows,
-    )))
+    xrack_runtime::PropertyValue::SceneLights(xrack_runtime::scene3d::record_lights(
+        &RecordList::new("Row", rows),
+    ))
 }
 
 #[cfg(xrg_live)]
 fn workload(width: u32, height: u32) -> (Node, [Value; 2]) {
     let (mut root, models) = moving_ao_scene(width, height);
-    root.children[0].set_properties([
+    root.children_mut()[0].write_inputs([
         ("lights", scene_lights()),
-        ("shadows", Value::Bool(true)),
-        ("shadow-map-size", Value::Int(256)),
-        ("ao-softness", Value::Float(10.)),
-        ("bloom", Value::Bool(true)),
-        ("bloom-threshold", Value::Float(0.2)),
-        ("bloom-levels", Value::Int(4)),
-        ("bloom-strength", Value::Float(0.5)),
+        ("shadows", xrack_runtime::PropertyValue::Bool(true)),
+        ("shadow-map-size", xrack_runtime::PropertyValue::Int(256)),
+        ("ao-softness", xrack_runtime::PropertyValue::Float(10.)),
+        ("bloom", xrack_runtime::PropertyValue::Bool(true)),
+        ("bloom-threshold", xrack_runtime::PropertyValue::Float(0.2)),
+        ("bloom-levels", xrack_runtime::PropertyValue::Int(4)),
+        ("bloom-strength", xrack_runtime::PropertyValue::Float(0.5)),
     ]);
     (root, models)
 }
@@ -87,11 +87,11 @@ fn benchmark_compiled_families() -> Result<()> {
     let (mut root, models) = workload(width, height);
     let sparse = std::env::var_os("XRACK_TEST_SPARSE").is_some();
     if sparse {
-        root.children[0].set_property("bloom-level-mask", Value::Int(9));
+        root.children_mut()[0].write_input("bloom-level-mask", 9_i64);
     }
     let simple = std::env::var_os("XRACK_TEST_SINGLE_LIGHT").is_some();
     if simple {
-        root.children[0].properties.remove("lights");
+        root.children_mut()[0].remove_input("lights");
     }
     let input = Interaction::default();
     for renderer in &mut engines {
@@ -139,7 +139,7 @@ fn benchmark_compiled_families() -> Result<()> {
         // The depth cache retains both model poses. A moving view forces the
         // same real AO workload on both arms instead of timing cache hits.
         camera(&mut root, (round % 64) as f64 * 0.12 - 3.8, true);
-        root.children[0].set_property("model", models[1 - round % 2].clone());
+        root.children_mut()[0].write_input("model", models[1 - round % 2].clone());
         let first = (round + rotation) % 2;
         for i in [first, 1 - first] {
             let renderer = &mut engines[i];
@@ -236,7 +236,7 @@ fn benchmark_compiled_families() -> Result<()> {
     }
     for m in &models {
         camera(&mut root, 4.5, true);
-        root.children[0].set_property("model", m.clone());
+        root.children_mut()[0].write_input("model", m.clone());
         let a = engines[0].snapshot(&root, width, height, 1., &input)?.rgba;
         let b = engines[1].snapshot(&root, width, height, 1., &input)?.rgba;
         assert!(a.chunks_exact(4).any(|p| p != &a[..4]));

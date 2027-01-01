@@ -680,6 +680,25 @@ fn portable_project_streams_odd_lengths_and_only_loads_requested_files() -> Resu
     });
     assert!(Pack::verify_view(source.clone()).is_err());
     assert!(Pack::from_source(source.clone(), interface).is_err());
+    let independent = xrack_assets::project::ProjectArchive::open(source.clone())?;
+    let before = reads.load(Ordering::Relaxed);
+    assert!(
+        independent
+            .file("assets/tower.png", actual.len() - 1)
+            .is_err()
+    );
+    assert!(independent.file("game.json", 1).is_err());
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        before,
+        "over-budget entries must not be read"
+    );
+    assert_eq!(independent.file("game.json", 2)?, b"{}");
+    assert!(
+        independent.file("game.json", 1).is_err(),
+        "a prior read cannot bypass a smaller budget"
+    );
+    assert_eq!(reads.load(Ordering::Relaxed) - before, 2);
     let world = Pack::project(source)?;
     assert_eq!(world.project_file("game.json")?, b"{}");
     assert!(world.project_file("unknown").is_err());

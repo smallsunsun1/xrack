@@ -1,5 +1,5 @@
 use xrack_runtime::{
-    Node, Value,
+    Node,
     scene3d::{SceneCamera, ShadowProjectionSettings},
 };
 
@@ -32,7 +32,9 @@ impl CascadeRequest {
     pub fn new(node: &Node, camera: SceneCamera, light: ShadowProjectionSettings) -> Option<Self> {
         let count = light.cascades.map(usize::from).unwrap_or_else(|| {
             match node.properties.get("shadow-cascades") {
-                Some(Value::Int(count)) => (*count).clamp(1, MAX_CASCADES as i64) as usize,
+                Some(xrack_runtime::PropertyRef::Int(count)) => {
+                    count.clamp(1, MAX_CASCADES as i64) as usize
+                }
                 _ => 1,
             }
         });

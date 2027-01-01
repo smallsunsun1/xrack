@@ -2,6 +2,7 @@ pub mod ast;
 pub mod builtins;
 #[doc(hidden)]
 pub mod editor_tokens;
+mod enum_literals;
 pub mod field;
 pub mod game_catalog;
 pub mod gltf_metadata;

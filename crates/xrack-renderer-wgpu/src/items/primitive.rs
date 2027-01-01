@@ -10,7 +10,7 @@ use std::{
 };
 use xrack_painter::{ImageFlags, ImageInfo, PixelFormat};
 use xrack_runtime::{Color as UiColor, ImageAsset};
-use xrack_runtime::{Value, ViewportRenderWork, scene_effect::SceneScissor, scene3d::SceneCamera};
+use xrack_runtime::{ViewportRenderWork, scene_effect::SceneScissor, scene3d::SceneCamera};
 
 pub(crate) enum SceneOutput<'a> {
     Paint,
@@ -47,8 +47,23 @@ pub(crate) fn scene_view_content(
     (camera, content, scissor)
 }
 
+impl From<xrack_runtime::RectPaint> for Geometry {
+    fn from(panel: xrack_runtime::RectPaint) -> Self {
+        if let Some(color) = panel.simple_fill() {
+            let b = panel.bounds;
+            Self::Rectangle {
+                bounds: Rect::new(b.x, b.y, b.width, b.height),
+                color,
+            }
+        } else {
+            Self::Surface(Box::new(panel))
+        }
+    }
+}
+
 /// Geometry in the custom element's local logical coordinates.
 pub enum Geometry {
+    Surface(Box<xrack_runtime::RectPaint>),
     Rectangle {
         bounds: Rect,
         color: UiColor,
@@ -297,17 +312,7 @@ impl Renderer {
                 radii,
                 tint,
             } => self.paint_group(clip, 1.0, |renderer| {
-                if radii == [0.0; 4] {
-                    rectangle::fill_surface(
-                        &mut renderer.canvas,
-                        bounds,
-                        radii,
-                        Paint::color(tint),
-                    );
-                } else {
-                    let path = renderer.surface_paths.get(bounds, radii, 0.0);
-                    renderer.canvas.fill_path(path, &Paint::color(tint));
-                }
+                renderer.paint_surface_layer(bounds, radii, 0., Paint::color(tint));
                 Ok(())
             })?,
             Primitive::Shape {
@@ -542,14 +547,12 @@ impl Renderer {
             }
             Source::Geometry(source) => {
                 let geometry = source(context);
-                self.paint_group(bounds, 1.0, |renderer| {
-                    renderer.canvas.translate(bounds.x, bounds.y);
-                    renderer.draw_local_geometry(
-                        geometry.iter().map(super::custom_item::Drawing::from),
-                        context.bounds,
-                        context.scale,
-                    )
-                })
+                self.draw_placed_geometry(
+                    geometry.iter().map(super::custom_item::Drawing::from),
+                    bounds,
+                    bounds,
+                    context.scale,
+                )
             }
             Source::Queued(source) => {
                 let queue = self.queue.clone();
@@ -607,7 +610,7 @@ impl Renderer {
             .shader_effects
             .program(&self.device, source, inputs.len().max(1))?;
         let uniforms = match node.properties.get("shader-uniforms") {
-            Some(Value::Record(values)) => Some(values),
+            Some(xrack_runtime::PropertyRef::Record(values)) => Some(values),
             _ => None,
         };
         let (size, scale) = self.native_texture_extent(bounds);
@@ -1140,7 +1143,7 @@ impl Renderer {
             && camera.is_some()
             && matches!(
                 node.properties.get("environment-sky"),
-                Some(Value::SceneSky(_))
+                Some(xrack_runtime::PropertyRef::SceneSky(_))
             ) {
             let encoder = native_encoder(&mut self.custom_encoder, &self.device);
             let (prepared, needs_redraw) = self.scene3d.prepare_program_sky(

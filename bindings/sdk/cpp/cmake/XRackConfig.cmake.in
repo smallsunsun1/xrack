@@ -53,7 +53,7 @@ function(xrack_target_sources target visibility source)
     add_custom_command(
         OUTPUT "${header}" "${module}" "${interface}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${directory}"
-        COMMAND XRack::Compiler --emit interface "${input}" -o "${interface}"
+        COMMAND XRack::Compiler --emit interface --host-target cpp "${input}" -o "${interface}"
         COMMAND XRack::Compiler --emit mlir "${input}" -o "${module}"
         COMMAND Python3::Interpreter "${generator}" "${interface}" -o "${header}" --namespace "${UI_NAMESPACE}"
         DEPENDS "${input}" ${UI_DEPENDS} ${sdk_sources} XRack::Compiler "${generator}"

@@ -832,11 +832,8 @@ impl PassPipeline {
 #[test]
 fn diffuse_layout_requires_supported_targets_and_no_specular_trace() {
     let mut node = Node::new("SceneView3D", None);
-    node.set_property(
-        "screen-space-global-illumination",
-        xrack_runtime::Value::Bool(true),
-    );
-    node.set_property("screen-space-reflections", xrack_runtime::Value::Bool(true));
+    node.write_input("screen-space-global-illumination", true);
+    node.write_input("screen-space-reflections", true);
     let mut settings = ScreenSettings::default();
     assert_eq!(IndirectLayout::select(settings, true), IndirectLayout::Off);
     settings.indirect = IndirectSettings::from_node(&node);

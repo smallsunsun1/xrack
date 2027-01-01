@@ -68,6 +68,11 @@ pub struct OptimizationCache {
 }
 
 impl OptimizationCache {
+    /// Start a request that may fail before reaching optimization.
+    pub fn reset_hit(&mut self) {
+        self.hit = false;
+    }
+
     pub fn hit(&self) -> bool {
         self.hit
     }

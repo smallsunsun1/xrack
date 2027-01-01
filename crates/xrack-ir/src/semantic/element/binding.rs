@@ -397,9 +397,8 @@ impl<'a> MemberContext<'a, '_> {
             }
             ty
         } else {
-            builtin_property(source_kind, &b.name).ok_or_else(|| Diagnostic {
-                span: b.span,
-                message: format!("unknown property `{}.{}`", kind, b.name),
+            builtin_property(source_kind, &b.name).ok_or_else(|| {
+                Diagnostic::unknown_property(b.span, &format!("{}.{}", kind, b.name))
             })?
         };
         let value = if let Some(value) = anchor_reference(&b.name, &b.value, scope, owner)? {

@@ -6457,6 +6457,7 @@ name = "xrack-mlir"
 version = "0.17.0"
 dependencies = [
  "serde_json",
+ "xrack-core",
  "xrack-ir",
  "xrack-mlir-bin-aarch64-apple-darwin",
  "xrack-mlir-bin-aarch64-pc-windows-msvc",

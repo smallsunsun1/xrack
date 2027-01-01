@@ -39,7 +39,9 @@ fn third_person_and_vault_pixels_match() -> Result<(), Box<dyn std::error::Error
                 .iter()
                 .find(|v| v.element_id() == Some("world"))
                 .ok_or("missing world")?;
-            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                view.properties.get("model")
+            else {
                 return Err("missing scene".into());
             };
             model

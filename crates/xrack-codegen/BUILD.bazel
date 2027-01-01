@@ -1,20 +1,21 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel:compiler_library.bzl", "compiler_library")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 
-rust_library(
+compiler_library(
     name = "xrack_codegen",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     crate_name = "xrack_codegen",
     crate_root = "src/lib.rs",
     edition = "2024",
-    version = "0.17.0",
-    visibility = ["//visibility:public"],
-    deps = [
+    local_deps = [
         "//crates/xrack-syntax:xrack_syntax",
         "//crates/xrack-ir:xrack_ir",
         "//crates/xrack-mlir:xrack_mlir",
         "//crates/xrack-resources:xrack_resources",
         "//crates/xrack-runtime:xrack_runtime",
-    ] + all_crate_deps(normal = True),
+    ],
+    version = "0.17.0",
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
 )

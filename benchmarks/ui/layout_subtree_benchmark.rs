@@ -36,25 +36,25 @@ fn scene(kind: ItemKind, groups: usize, rows: usize) -> Node {
     for i in 0..groups {
         let mut g = Node::new(kind, None);
         for (key, n) in [("width", 200), ("height", 20 * rows), ("x", 200 * i)] {
-            g.properties.insert(key, Length(n as f64).into());
+            g.write_input(key, Length(n as f64));
         }
         for j in 0..rows {
             let mut n = Node::new(ItemKind::Label, None);
-            n.properties.insert("font-size", Length(10.).into());
+            n.write_input("font-size", Length(10.));
             let label = if unique && i + j > 0 {
                 format!("{:018}", i * rows + j)
             } else {
                 "abcdefghijklmnopqr".to_string()
             };
-            n.properties.insert("text", label.into());
-            n.properties.insert("wrap", TextWrap::CharWrap.into());
+            n.write_input("text", label);
+            n.write_input("wrap", TextWrap::CharWrap);
             if kind == ItemKind::GridLayout {
-                n.properties.insert("row", Value::Int(j as i64));
-                n.properties.insert("col", Value::Int(0));
+                n.write_input("row", j as i64);
+                n.write_input("col", 0_i64);
             }
-            g.children.push(n.into_shared());
+            g.push_child(n.into_shared());
         }
-        root.children.push(g.into_shared());
+        root.push_child(g.into_shared());
     }
     root
 }
@@ -76,9 +76,8 @@ fn run(kind: ItemKind, groups: usize, rows: usize, count: usize) {
             "abcdefghijklmnopqr"
         };
         if i > 0 {
-            Rc::make_mut(&mut root).children[0].children[0]
-                .properties
-                .insert("text", value.to_owned().into());
+            Rc::make_mut(&mut root).children_mut()[0].children_mut()[0]
+                .write_input("text", value.to_owned());
         }
         text.calls = 0;
         let prior = cache.stats().subtree_reuses;
@@ -124,14 +123,14 @@ fn batch(method: Update, groups: usize, leaves: usize, count: usize) {
     let mut scene = Node::builder(ItemKind::Window, None)
         .children((0..groups).map(|index| {
             Node::builder(ItemKind::VerticalLayout, None)
-                .property(PropertyId::X, Length(20. * index as f64).into())
-                .property(PropertyId::WIDTH, Length(20.).into())
-                .property(PropertyId::HEIGHT, Length(8. * leaves as f64).into())
+                .input(PropertyId::X, Length(20. * index as f64))
+                .input(PropertyId::WIDTH, Length(20.))
+                .input(PropertyId::HEIGHT, Length(8. * leaves as f64))
                 .children((0..leaves).map(|_| {
                     let mut leaf = Node::builder(ItemKind::Rectangle, None)
-                        .property(PropertyId::WIDTH, Length(12.).into())
-                        .property(PropertyId::HEIGHT, Length(8.).into())
-                        .property(PropertyId::BACKGROUND, Color(0xff0101ff).into())
+                        .input(PropertyId::WIDTH, Length(12.))
+                        .input(PropertyId::HEIGHT, Length(8.))
+                        .input(PropertyId::BACKGROUND, Color(0xff0101ff))
                         .build();
                     leaf.mark_paint_only_background();
                     leaf.into_shared()
@@ -160,14 +159,14 @@ fn batch(method: Update, groups: usize, leaves: usize, count: usize) {
             0x104422ff
         });
         let update_cell = |cell: &mut NodeEdit<'_>| {
-            cell.set_property(PropertyId::BACKGROUND, color.into());
+            cell.write_input(PropertyId::BACKGROUND, color);
         };
         let start = Instant::now();
         match method {
             Update::Direct => {
                 for i in 0..CHANGED {
-                    scene.children[0].children[i]
-                        .set_property(PropertyId::BACKGROUND, color.into());
+                    scene.children_mut()[0].children_mut()[i]
+                        .write_input(PropertyId::BACKGROUND, color);
                 }
             }
             Update::Repeated => scene.edit(|root| {
@@ -238,7 +237,7 @@ fn table_edit(edit: TableEdit, columns: usize, count: usize) {
 
     let mut table = Node::new(ItemKind::TableView, Some("items"));
     let column = Node::builder(ItemKind::TableColumn, None)
-        .property(PropertyId::WIDTH, Length(80.).into())
+        .input(PropertyId::WIDTH, Length(80.))
         .build()
         .into_shared();
     table.table_view_mut().header = Some(TableHeader {
@@ -312,21 +311,23 @@ fn retained_path(depth: usize, fanout: usize, count: usize) {
         if let Some((&slot, rest)) = path.split_first() {
             edit.child(slot, |child| write(child, rest, value)).unwrap();
         } else {
-            edit.set_property(PropertyId::BACKGROUND, value.into());
+            edit.write_input(PropertyId::BACKGROUND, value);
         }
     }
 
     let mut node = Node::builder(ItemKind::Rectangle, None)
-        .property(PropertyId::BACKGROUND, Color(0xff).into())
+        .input(PropertyId::BACKGROUND, Color(0xff))
         .build();
     node.mark_paint_only_background();
     let slot = fanout / 2;
     for _ in 0..depth {
         let mut parent = Node::new(ItemKind::VerticalLayout, None);
-        parent.children = (0..fanout)
-            .map(|_| Node::new(ItemKind::Rectangle, None))
-            .collect();
-        parent.children[slot] = node;
+        parent.set_children(
+            (0..fanout)
+                .map(|_| Node::new(ItemKind::Rectangle, None))
+                .collect(),
+        );
+        parent.children_mut()[slot] = node;
         node = parent;
     }
     let path = vec![slot; depth];

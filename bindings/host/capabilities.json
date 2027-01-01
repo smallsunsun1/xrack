@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "targets": {
+    "rust": ["Rust", "Rust"],
+    "c": ["C", "C ABI"],
+    "cpp": ["Cpp", "C++"],
+    "python": ["Python", "Python"],
+    "swift": ["Swift", "Swift"],
+    "kotlin": ["Kotlin", "Kotlin"],
+    "typescript": ["TypeScript", "TypeScript"]
+  },
+  "common": {
+    "Read": "Read public properties",
+    "Write": "Write input and in-out properties",
+    "Callback": "Invoke and replace callbacks",
+    "Method": "Invoke public functions",
+    "Signal": "Connect and disconnect signals",
+    "Global": "Access exported globals through a component",
+    "Record": "Nested records",
+    "Enum": "Unit, tuple and named enum variants",
+    "ScalarList": "Lists of supported scalar elements",
+    "RecordList": "Lists of records and enums"
+  },
+  "optional": {
+    "LiveRows": ["Direct live row operations", ["rust", "c", "cpp", "python", "kotlin", "swift"]],
+    "AsyncVoid": ["Register coroutine handlers directly on void callbacks", ["cpp", "python"]],
+    "ExtendedValues": ["Additional native value types", ["rust", "python"]]
+  }
+}

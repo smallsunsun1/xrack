@@ -27,24 +27,27 @@ impl Counter {
 }
 
 impl Component for Counter {
+    xrack_runtime::component_capabilities!(InputRouter);
+
     fn render(&self) -> Node {
         let mut window = Node::new("Window", None);
         let mut control = Node::new("SpinBox", Some("count"));
-        control.set_property("accessible-name", "Quantity".to_string().into());
-        control.set_property("width", Length(180.).into());
-        control.set_property("height", Length(40.).into());
-        control.set_property("minimum", i64::MIN.into());
-        control.set_property("maximum", i64::MAX.into());
-        control.set_property("value", self.value.get().into());
-        control.set_property("read-only", self.locked.into());
-        window.children.push(control);
+        control.write_input("accessible-name", "Quantity".to_string());
+        control.write_input("width", Length(180.));
+        control.write_input("height", Length(40.));
+        control.write_input("minimum", i64::MIN);
+        control.write_input("maximum", i64::MAX);
+        control.write_input("value", self.value.get());
+        control.write_input("read-only", self.locked);
+        window.push_child(control);
         window
     }
 
     fn dispatch(&mut self, _: &str, _: &str) -> bool {
         false
     }
-
+}
+impl xrack_runtime::capabilities::InputRouter for Counter {
     fn control_at(&mut self, scene: &Node, path: &[usize], action: ControlAction) -> bool {
         assert_eq!(path, [0]);
         let ControlAction::Spin(action) = action else {

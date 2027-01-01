@@ -1,4 +1,4 @@
-use crate::{Length, Node, Point2D, Transform2D, Value};
+use crate::{Length, Node, Point2D, Transform2D};
 
 /// The projection of a Camera2D's world into its local viewport.
 #[doc(hidden)]
@@ -19,7 +19,9 @@ impl Camera2DMapping {
         }
         let viewport = Point2D::new(Length(width * 0.5), Length(height * 0.5));
         let point = |property| match node.properties.get(property) {
-            Some(Value::Point2D(point)) if point.x.0.is_finite() && point.y.0.is_finite() => {
+            Some(crate::PropertyRef::Point2D(point))
+                if point.x.0.is_finite() && point.y.0.is_finite() =>
+            {
                 Some(*point)
             }
             _ => None,

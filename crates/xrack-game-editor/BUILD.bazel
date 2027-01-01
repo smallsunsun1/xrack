@@ -165,8 +165,8 @@ xr_ui_library(
 
 rust_test(
     name = "cargo_desk_test",
-    srcs = ["tests/cargo_desk.rs"],
-    crate_root = "tests/cargo_desk.rs",
+    srcs = ["tests/bazel/cargo_desk.rs"],
+    crate_root = "tests/bazel/cargo_desk.rs",
     edition = "2024",
     data = ["ui/cargo.xr", "ui/projects.xr", "ui/studio/controls.xr", ":translations"],
     deps = [
@@ -257,8 +257,8 @@ rust_library(
     rust_test(
         name = "project_starters" + suffix + "_test",
         rustc_flags = studio_link_flags(),
-        srcs = ["tests/project_starters.rs"],
-        crate_root = "tests/project_starters.rs",
+        srcs = ["tests/bazel/project_starters.rs"],
+        crate_root = "tests/bazel/project_starters.rs",
         edition = "2024",
         size = "medium",
         data = [":studio_sources", ":translations", "ui/studio.xr"] if suffix else [],
@@ -275,8 +275,8 @@ rust_library(
 
 rust_test(
     name = "studio_panel_test",
-    srcs = ["tests/panels.rs"],
-    crate_root = "tests/panels.rs",
+    srcs = ["tests/bazel/panels.rs"],
+    crate_root = "tests/bazel/panels.rs",
     link_std_dylib = _PRELINK,
     rustc_flags = studio_link_flags(),
     edition = "2024",
@@ -292,8 +292,8 @@ rust_test(
 rust_test(
     name = "studio_live_test",
     rustc_flags = studio_link_flags(),
-    srcs = ["tests/studio_live.rs"],
-    crate_root = "tests/studio_live.rs",
+    srcs = ["tests/bazel/studio_live.rs"],
+    crate_root = "tests/bazel/studio_live.rs",
     edition = "2024",
     size = "medium",
     data = [":studio_sources", ":translations", "ui/studio.xr"],
@@ -307,8 +307,8 @@ rust_test(
 
 rust_test(
     name = "resource_parity_test",
-    srcs = ["tests/resource_parity.rs"],
-    crate_root = "tests/resource_parity.rs",
+    srcs = ["tests/bazel/resource_parity.rs"],
+    crate_root = "tests/bazel/resource_parity.rs",
     edition = "2024",
     size = "medium",
     data = glob(["ui/assets/*.xr", "ui/assets/i18n/*"]),
@@ -345,8 +345,8 @@ rust_test(
     rust_test(
         name = "devtools" + suffix + "_test",
         size = "medium",
-        srcs = ["tests/devtools.rs"],
-        crate_root = "tests/devtools.rs",
+        srcs = ["tests/bazel/devtools.rs"],
+        crate_root = "tests/bazel/devtools.rs",
         edition = "2024",
         rustc_flags = studio_link_flags(),
         data = [

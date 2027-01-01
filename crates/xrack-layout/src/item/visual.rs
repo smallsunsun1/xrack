@@ -183,9 +183,13 @@ impl PaintUpdate<'_> {
         }
         self.content(Content::Progress {
             state,
-            phase: self
-                .phase
-                .filter(|_| self.enabled && self.node.boolean("animated", true)),
+            phase: self.phase.filter(|_| {
+                self.enabled
+                    && self
+                        .node
+                        .field(xrack_runtime::fields::progress_indicator::ANIMATED)
+                        .unwrap_or(true)
+            }),
         })
     }
 }
@@ -195,11 +199,21 @@ impl Surface {
         let delay = self.button == Some(ButtonStyle::Delay);
         self.row = self.delegate
             && (self.button.is_none()
-                || !node.properties.contains_key("primary")
-                    && !node.properties.contains_key("flat"));
+                || !node
+                    .properties
+                    .contains_key(xrack_runtime::fields::button::PRIMARY.key())
+                    && !node
+                        .properties
+                        .contains_key(xrack_runtime::fields::button::FLAT.key()));
         self.checked = self.button.is_some()
-            && ((delay || node.boolean("checkable", false)) && node.boolean("checked", false)
-                || self.delegate && !self.row && node.boolean("highlighted", false));
+            && ((delay || node.boolean(xrack_runtime::PropertyId::CHECKABLE, false))
+                && node.boolean(xrack_runtime::PropertyId::CHECKED, false)
+                || self.delegate
+                    && !self.row
+                    && node.boolean(
+                        xrack_runtime::fields::item_delegate::HIGHLIGHTED.key(),
+                        false,
+                    ));
         self.hovered = input.is_hovered(path);
         self.pressed = input.is_pressed(path)
             || node

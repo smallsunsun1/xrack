@@ -558,10 +558,10 @@ fn pdf_tiles_avoid_reupload_during_a_short_scroll_reversal() -> Result<(), Box<d
     let image = document.render_tile_image(0, [96, 96], [0, 0, 64, 64])?;
     let mut scene = Node::new(ItemKind::Window, None);
     let mut tile = Node::new(ItemKind::Image, None);
-    tile.properties.insert("source", image.clone().into());
-    tile.properties.insert("width", Length(64.0).into());
-    tile.properties.insert("height", Length(64.0).into());
-    scene.children.push(tile);
+    tile.write_input("source", image.clone());
+    tile.write_input("width", Length(64.0));
+    tile.write_input("height", Length(64.0));
+    scene.push_child(tile);
     let empty = Node::new(ItemKind::Window, None);
     let device = pollster::block_on(RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -585,17 +585,17 @@ fn pdf_tiles_avoid_reupload_during_a_short_scroll_reversal() -> Result<(), Box<d
         return Err("expected loaded tile".into());
     };
     let mut split = scene.clone();
-    split.children.clear();
+    split.truncate_children(0);
     for (x, u, v) in [(0.0, 0.0, 0.5), (32.0, 0.5, 1.0)] {
         let mut tile = scene.children[0].clone();
         let view = backing
             .clone()
             .with_sampling_clip([u, 0.0, v, 1.0])
             .ok_or("invalid tile view")?;
-        tile.properties.insert("source", Image::Loaded(view).into());
-        tile.properties.insert("x", Length(x).into());
-        tile.properties.insert("width", Length(32.0).into());
-        split.children.push(tile);
+        tile.write_input("source", Image::Loaded(view));
+        tile.write_input("x", Length(x));
+        tile.write_input("width", Length(32.0));
+        split.push_child(tile);
     }
     let (tiled, upload) = snapshot(&split)?;
     let expected = 65 * 65 * 4;
@@ -617,15 +617,9 @@ fn pdf_tiles_avoid_reupload_during_a_short_scroll_reversal() -> Result<(), Box<d
         .with_sampling_clip([0.25, 0.0, 0.75, 1.0])
         .ok_or("invalid fallback clip")?;
     let mut piece = scene.clone();
-    piece.children[0]
-        .properties
-        .insert("source", Image::Loaded(clipped).into());
-    piece.children[0]
-        .properties
-        .insert("x", Length(16.0).into());
-    piece.children[0]
-        .properties
-        .insert("width", Length(32.0).into());
+    piece.children_mut()[0].write_input("source", Image::Loaded(clipped));
+    piece.children_mut()[0].write_input("x", Length(16.0));
+    piece.children_mut()[0].write_input("width", Length(32.0));
     let (cropped, upload) = snapshot(&piece)?;
     assert_eq!(upload, 0);
     for (crop, original) in cropped.chunks_exact(96 * 4).zip(first.chunks_exact(96 * 4)) {

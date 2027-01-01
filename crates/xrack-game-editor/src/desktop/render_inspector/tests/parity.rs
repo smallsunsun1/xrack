@@ -2,7 +2,7 @@
 //! MLIR module instead of using the editor's live-reload host.
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use studio_ui::{RdgLink, RdgReport, RdgRow, Studio};
-use xrack_runtime::{Component, LocaleContext, Node, RecordList, RecordValue, Value};
+use xrack_runtime::{ComponentExt, LocaleContext, Node, RecordList, RecordValue, Value};
 use xrack_testing::{ActivationKey, Size, UiDriver};
 
 fn row_path(node: &Node, name: &str) -> Option<Vec<usize>> {

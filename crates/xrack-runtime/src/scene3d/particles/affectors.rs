@@ -690,7 +690,7 @@ impl ParticleAffector {
 
 impl Node {
     pub(crate) fn prepare_affector_attachments(&mut self) {
-        let Some(Value::SceneParticleAffectors(affectors)) =
+        let Some(crate::PropertyRef::SceneParticleAffectors(affectors)) =
             self.properties.get("particle-affectors")
         else {
             return;
@@ -702,7 +702,7 @@ impl Node {
             return;
         }
         let scene = match self.properties.get("model") {
-            Some(Value::SceneObjects(scene)) => Some(scene.as_ref()),
+            Some(crate::PropertyRef::SceneObjects(scene)) => Some(scene.as_ref()),
             _ => None,
         };
         let placed = affectors
@@ -716,8 +716,10 @@ impl Node {
                 }
             })
             .collect();
-        self.properties
-            .insert("particle-affectors", Value::SceneParticleAffectors(placed));
+        self.write_input(
+            "particle-affectors",
+            crate::PropertyValue::SceneParticleAffectors(placed),
+        );
     }
 }
 
@@ -738,29 +740,33 @@ pub fn record_particle_affectors(
     resolve_points: impl Fn(&str, [f32; 3], Option<u32>) -> Option<Arc<ParticleMeshSurface>>,
 ) -> Arc<[ParticleAffector]> {
     model_particle_affectors(list.model(), |row| {
-        prepare_affector_fields(|name| row.field(name), &resolve_surface, &resolve_points)
+        prepare_affector_fields(
+            |name| row.field(name).map(Value::property_ref),
+            &resolve_surface,
+            &resolve_points,
+        )
     })
 }
 
 pub(super) fn prepare_affector_fields<'a>(
-    field: impl Fn(&str) -> Option<&'a Value>,
+    field: impl Fn(&str) -> Option<crate::PropertyRef<'a>>,
     resolve_surface: impl Fn(&str, [f32; 3]) -> Option<Arc<ParticleMeshSurface>>,
     resolve_points: impl Fn(&str, [f32; 3], Option<u32>) -> Option<Arc<ParticleMeshSurface>>,
 ) -> Option<ParticleAffector> {
-    let Value::String(kind) = field("affector-kind")? else {
+    let crate::PropertyRef::String(kind) = field("affector-kind")? else {
         return None;
     };
     let vector = |name| match field(name) {
-        Some(Value::Vector3D(value)) => Some(*value),
+        Some(crate::PropertyRef::Vector3D(value)) => Some(*value),
         _ => None,
     };
     let float = |name, default| match field(name) {
-        Some(Value::Float(value)) => *value,
+        Some(crate::PropertyRef::Float(value)) => value,
         _ => default,
     };
     let defaults = ParticleAffectorDefinition::default();
     let name = |key| match field(key) {
-        Some(Value::String(value)) => value.clone(),
+        Some(crate::PropertyRef::String(value)) => value.clone(),
         _ => String::new(),
     };
     ParticleAffectorDefinition {
@@ -769,21 +775,22 @@ pub(super) fn prepare_affector_fields<'a>(
         parent_node: name("parent-node"),
         particle_group: name("particle-group"),
         position: match field("position") {
-            Some(Value::Point3D(point)) => *point,
+            Some(crate::PropertyRef::Point3D(point)) => *point,
             _ => defaults.position,
         },
         position_variation: vector("position-variation").unwrap_or_default(),
         attractor_shape: name("attractor-shape"),
         attractor_extents: vector("attractor-extents").unwrap_or(defaults.attractor_extents),
-        attractor_fill: field("attractor-fill") != Some(&Value::Bool(false)),
+        attractor_fill: field("attractor-fill") != Some(crate::PropertyRef::Bool(false)),
         attractor_yaw: float("attractor-yaw", 0.0),
         attractor_pitch: float("attractor-pitch", 0.0),
         attractor_roll: float("attractor-roll", 0.0),
         attractor_mesh: name("attractor-mesh"),
         attractor_point_source: name("attractor-point-source"),
-        attractor_point_randomize: field("attractor-point-randomize") == Some(&Value::Bool(true)),
+        attractor_point_randomize: field("attractor-point-randomize")
+            == Some(crate::PropertyRef::Bool(true)),
         attractor_point_scale: match field("attractor-point-scale") {
-            Some(Value::Vector3D(scale)) => *scale,
+            Some(crate::PropertyRef::Vector3D(scale)) => *scale,
             _ => defaults.attractor_point_scale,
         },
         attractor_scene_root: name("attractor-scene-root"),
@@ -791,24 +798,24 @@ pub(super) fn prepare_affector_fields<'a>(
             "attractor-scene-exclude",
         )),
         attractor_scene_center: match field("attractor-scene-center") {
-            Some(Value::Point3D(center)) => *center,
+            Some(crate::PropertyRef::Point3D(center)) => *center,
             _ => Point3D::default(),
         },
         attractor_scene_extents: match field("attractor-scene-extents") {
-            Some(Value::Vector3D(extents)) => *extents,
+            Some(crate::PropertyRef::Vector3D(extents)) => *extents,
             _ => Vector3D::default(),
         },
         attractor_mesh_scale: vector("attractor-mesh-scale")
             .unwrap_or(defaults.attractor_mesh_scale),
         attractor_samples: match field("attractor-samples") {
-            Some(Value::Int(value)) => *value,
+            Some(crate::PropertyRef::Int(value)) => value,
             _ => 0,
         },
         direction: vector("direction"),
         duration: float("duration", defaults.duration),
         duration_variation: float("duration-variation", defaults.duration_variation),
         start_age: float("start-age", defaults.start_age),
-        hide_at_end: field("hide-at-end") == Some(&Value::Bool(true)),
+        hide_at_end: field("hide-at-end") == Some(crate::PropertyRef::Bool(true)),
         radius: float("radius", defaults.radius),
         outer_radius: float("outer-radius", defaults.outer_radius),
         strength: float("strength", defaults.strength),
@@ -827,14 +834,14 @@ pub(super) fn prepare_affector_fields<'a>(
         scale_mode: name("scale-mode"),
         scale_easing: name("scale-easing"),
         seed: match field("seed") {
-            Some(Value::Int(value)) => *value,
+            Some(crate::PropertyRef::Int(value)) => value,
             _ => defaults.seed,
         },
         layers: match field("layers") {
-            Some(Value::Int(value)) => *value,
+            Some(crate::PropertyRef::Int(value)) => value,
             _ => defaults.layers,
         },
-        enabled: field("enabled") != Some(&Value::Bool(false)),
+        enabled: field("enabled") != Some(crate::PropertyRef::Bool(false)),
     }
     .prepare(&resolve_surface, &resolve_points)
 }

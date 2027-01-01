@@ -193,6 +193,11 @@ impl CustomItemRole {
 
 /// Drawing commands in the same local coordinates passed to contains().
 pub enum CustomItemDrawing {
+    /// An ordered set of immutable local recordings.
+    #[doc(hidden)]
+    Parts(crate::PaintPartList),
+    /// A local panel with a brush, corner radii or a border. Prefer PaintNode::rect.
+    Rectangle(Box<crate::RectPaint>),
     /// Indexed triangles. Geometry stays resident when only the material changes.
     Mesh {
         geometry: crate::PaintGeometry,
@@ -661,10 +666,7 @@ impl Node {
         let data = self.custom_item_data();
         if let Some(handle) = self.geometry_handle() {
             let slot = &handle.custom_item_instances().polished;
-            let updates = [
-                self.int("__custom-paint-revision").unwrap_or(0),
-                self.int("__custom-layout-revision").unwrap_or(0),
-            ];
+            let updates = self.paint_updates();
             let owner = Rc::downgrade(item);
             if slot.borrow().as_ref().is_some_and(|old| {
                 old.item.ptr_eq(&owner)

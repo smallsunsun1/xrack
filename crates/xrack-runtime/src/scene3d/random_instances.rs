@@ -1,9 +1,9 @@
 //! Seeded instance placements shared by AOT and the interpreter.
 
+pub(crate) use super::prepared::instances::{InstancePlacement, InstanceTint};
 use crate::{
     Color, Vector3D,
     scene3d::hierarchy::{SceneTransform, multiply_instance_tint},
-    scene3d::lighting::linear_srgb_channel,
 };
 
 /// Bindings projected from a model row's random-instances record.
@@ -38,32 +38,7 @@ pub(crate) struct RandomInstances {
     grid: Option<Grid>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct InstancePlacement {
-    pub transform: SceneTransform,
-    pub tint: InstanceTint,
-    pub data: Option<[f32; 4]>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum InstanceTint {
-    Linear([f32; 4]),
-    Srgb([f32; 4]),
-}
-
 impl InstanceTint {
-    pub fn linear(self) -> [f32; 4] {
-        match self {
-            Self::Linear(rgba) => rgba,
-            Self::Srgb([r, g, b, a]) => [
-                linear_srgb_channel(r),
-                linear_srgb_channel(g),
-                linear_srgb_channel(b),
-                a,
-            ],
-        }
-    }
-
     pub fn apply(self, base: Color) -> Color {
         if let Self::Srgb(mut rgba) = self
             && base.0 >> 8 == 0xff_ff_ff
@@ -462,6 +437,7 @@ fn fraction(seed: u64, index: usize, lane: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene3d::lighting::linear_srgb_channel;
 
     #[test]
     fn color_models_keep_fixed_tints_and_sample_in_srgb_space() {

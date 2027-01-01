@@ -154,27 +154,34 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
                     self.__xr_component().scene_dirty()
                 }
 
-                fn set_locale_context(&self, context: ::xrack_runtime::LocaleContext) {
-                    self.__xr_component().set_locale_context(context);
-                }
+                ::xrack_runtime::component_capabilities!(
+                    VirtualContent, WindowController, ComponentInspector, TableOperations
+                );
+                ::xrack_preview::__xr_forward_component_methods!(@core self, __xr_component);
+            }
 
-                fn set_system_appearance_context(&self, context: ::xrack_runtime::SystemAppearanceContext) {
-                    self.__xr_component().set_system_appearance_context(context);
-                }
+            impl ::xrack_runtime::capabilities::VirtualContent for #rust_name {
+                ::xrack_preview::__xr_forward_component_methods!(@VirtualContent self, __xr_component);
+            }
 
-                fn publish_window_status(&self, status: ::xrack_runtime::WindowStatus) {
-                    self.__xr_component().publish_window_status(status);
-                }
+            impl ::xrack_runtime::capabilities::WindowController for #rust_name {
+                ::xrack_preview::__xr_forward_component_methods!(@WindowController self, __xr_component);
+                ::xrack_preview::__xr_forward_component_methods!(@context self, __xr_component);
+            }
 
-                fn publish_application_state(&mut self, state: ::xrack_runtime::ApplicationState, notify: ::core::primitive::bool) {
-                    self.__xr_component().publish_application_state(state, notify);
+            impl ::xrack_runtime::capabilities::ComponentInspector for #rust_name {
+                fn source_generation(&self) -> ::core::primitive::u64 {
+                    ::xrack_runtime::ComponentExt::source_generation(&self.__xr_component())
                 }
-
-                fn publish_window_geometry(&self, geometry: ::xrack_runtime::WindowGeometry) {
-                    self.__xr_component().publish_window_geometry(geometry);
+                fn window_inspector(&self, scene: &::std::rc::Rc<::xrack_runtime::Node>)
+                    -> ::core::option::Option<::xrack_runtime::WindowInspector>
+                {
+                    ::xrack_runtime::ComponentExt::window_inspector(&self.__xr_component(), scene)
                 }
+            }
 
-                ::xrack_preview::__xr_forward_component_methods!(self, __xr_component);
+            impl ::xrack_runtime::capabilities::TableOperations for #rust_name {
+                ::xrack_preview::__xr_forward_component_methods!(@TableOperations self, __xr_component);
             }
         });
     }

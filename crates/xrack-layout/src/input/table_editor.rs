@@ -282,7 +282,7 @@ impl Interaction {
                     && let Some(edit) = &mut self.table_edit
                 {
                     let mut hint = Node::new(ItemKind::Tooltip, None);
-                    hint.set_property("text", text.to_owned().into());
+                    hint.write_input("text", text.to_owned());
                     edit.validation_hint = Some(hint);
                 }
                 return TableEditCommit::Kept;

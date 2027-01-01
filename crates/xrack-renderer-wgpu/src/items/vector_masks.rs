@@ -9,7 +9,7 @@ use xrack_painter::{
     Canvas, Color, DrawCommand, GlyphDrawCommands, ImageFlags, Paint, Path, Quad,
     renderer::WGPURenderer,
 };
-use xrack_runtime::{Brush, Node, Value};
+use xrack_runtime::{Brush, Node};
 
 const MAX_CANDIDATES: usize = 128;
 const MAX_CAPTURES_PER_FRAME: usize = 4;
@@ -361,11 +361,16 @@ fn mask_bounds(bounds: Rect, scale: f32) -> bool {
 
 fn mask_paint<'a>(node: &'a Node, property: &str) -> Option<Option<MaskPaint<'a>>> {
     match node.properties.get(property) {
-        Some(Value::Color(tint) | Value::Brush(Brush::Solid(tint))) => {
-            let tint = color(*tint);
+        Some(
+            xrack_runtime::PropertyRef::Color(tint)
+            | xrack_runtime::PropertyRef::Brush(&Brush::Solid(tint)),
+        ) => {
+            let tint = color(tint);
             Some((tint.a > 0.0).then_some(MaskPaint::Solid(tint)))
         }
-        Some(Value::Brush(brush @ (Brush::Linear { stops, .. } | Brush::Radial { stops }))) => {
+        Some(xrack_runtime::PropertyRef::Brush(
+            brush @ (Brush::Linear { stops, .. } | Brush::Radial { stops }),
+        )) => {
             let alpha = color(stops.first()?.color).a;
             // An overlap's accumulated coverage varies with its source alpha.
             // A varying-alpha gradient cannot use the same coverage at each pixel.

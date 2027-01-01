@@ -2,7 +2,7 @@ use drift_yard_ui::{DriftContactProbe, DriftScheduleProbe, DriftYard};
 use std::{path::PathBuf, process::Command, time::Duration};
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{
-    Component, EventResult, GamepadEvent, KeyEvent, PhysicsWorld3D, RecordList, Value, Vector3D,
+    ComponentExt, EventResult, GamepadEvent, KeyEvent, PhysicsWorld3D, RecordList, Value, Vector3D,
 };
 use xrack_testing::{Size, UiDriver};
 

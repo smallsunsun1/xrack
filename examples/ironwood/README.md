@@ -1372,18 +1372,35 @@ This machine's TCP supports IW07, IW08, and IW09. The `--map-file "$HOME/forest.
 
 ## Headless simulation
 
-Just by modifying the combat, pathfinding, AI, or item drop mechanics, the same set of Rust simulations can be run directly. These two targets eliminate the need for interface generation, model compilation, and window initialization.
+Run combat, pathfinding, AI and item drops without opening a window.
+The two hosts share the same battle simulation, command ordering and fixed step.
+
+- `simulate_core` runs built-in battles, standalone Tiled maps, native game
+  directories, portable `world.xra` files and published bundles. It can replay
+  ordinary command recordings. It has no Studio, UI compiler or GPU dependency.
+- `simulate` also resolves linked Studio workspaces, scripted actors and
+  recordings with project snapshots. The smaller host rejects those inputs
+  before stepping, so it never silently skips authored behavior.
 
 ```sh
 bazel test //examples/ironwood:simulation_test
+bazel run //examples/ironwood:simulate_core -- --soak --seed 17 --ticks 400
+bazel run //examples/ironwood:simulate_core -- --threaded-battle 64 --ticks 80
 bazel run //examples/ironwood:simulate -- --seed 514 --ticks 1200
 bazel run //examples/ironwood:simulate -- --map ford --export-map "$HOME/valley.tmj"
+bazel run //examples/ironwood:simulate_core -- --map-file "$HOME/valley.tmj" --opening march --ticks 240
 bazel run //examples/ironwood:simulate -- --map-file "$HOME/valley.tmj" --ticks 0
 bazel run //examples/ironwood:simulate -- --map-file "$HOME/valley.tmj" --bot hard --ticks 2400
 bazel run //examples/ironwood:simulate -- --replay /absolute/path/match.iw
 ```
 
-`--replay` defaults to stopping at the end of the recording. Adding `--ticks 100` can advance the time by another 5 seconds. Pauses, setting up matches, and when the match ends, the simulation stops advancing the time.
+Choose `--project /path/to/project` or `--project /path/to/world.xra` for a
+native Ironwood game. Use `--level <id>` to override the manifest entry.
+For a cooked release pass `--bundle /path/to/release`. For a delta also pass
+`--base /path/to/installed-project`. Only the selected map is read. See
+[headless project loading](../../docs/native-game-assets.md#headless-project-loading).
+
+On the full `simulate` host, `--replay` defaults to stopping at the end of the recording. Adding `--ticks 100` can advance the time by another 5 seconds. Pauses, setting up matches, and when the match ends, the simulation stops advancing the time.
 
 [Self-developed ECS](../../docs/ecs.md) stores units separately for their units, positions, states, paths, and animations. All units have a position, but only movable units have paths and animations. Actions are executed in the order they were generated, and units with later actions can see the new positions of units with earlier actions. The scene only projects visible units. Enemies hidden behind fog continue to participate in the simulation.
 

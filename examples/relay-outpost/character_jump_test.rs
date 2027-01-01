@@ -1,6 +1,6 @@
 use gap_runner_ui::GapRunner;
 use xrack_interpreter::{Instance, Program};
-use xrack_runtime::{Component, GamepadEvent, PhysicsWorld3D, Point3D, Value, Vector3D};
+use xrack_runtime::{ComponentExt, GamepadEvent, PhysicsWorld3D, Point3D, Value, Vector3D};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

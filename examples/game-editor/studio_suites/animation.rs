@@ -317,7 +317,25 @@ fn workbench_routed_methods_and_events_use_typed_targets_and_shared_drafts()
     assert!(app.get_failed() && app.get_paused(), "{}", app.get_notice());
     assert_eq!(app.get_points()[2].yaw, 36.);
     assert_eq!(app.get_points()[1].yaw, 333.);
+    // A repeated step cannot skip the failing frame or reuse either draft.
     app.invoke_action("step".into());
+    assert!(app.get_failed() && app.get_paused(), "{}", app.get_notice());
+    assert_eq!(app.get_points()[2].yaw, 36.);
+    assert_eq!(app.get_points()[1].yaw, 333.);
+    app.invoke_action("restart".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert_eq!(app.get_points()[2].yaw, 36.);
+    let mut repaired = map.scene.components(2).unwrap().clone();
+    repaired
+        .get_mut("XRack")
+        .unwrap()
+        .insert("source".into(), include_str!("../samples/events.xr").into());
+    map.set_components(2, repaired)?;
+    std::fs::write(&file, map.to_scene()?)?;
+    app.invoke_action("reload-logic".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.invoke_action("step".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
     assert_eq!(app.get_points()[2].yaw, 37.);
     assert_eq!(app.get_points()[1].yaw, 334.);
     std::fs::remove_dir_all(dir)?;

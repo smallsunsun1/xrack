@@ -78,7 +78,7 @@ builtin_item!(
     properties {
         "accepted-buttons": PointerButtons => Binding,
         "data": String => Binding,
-        "focusable": Bool => Binding,
+        "focusable": Bool => Binding default Bool(true),
         "implementation": String => Binding,
         "multi-touch": Bool => Binding,
         "press-and-hold-interval": Int => Binding,

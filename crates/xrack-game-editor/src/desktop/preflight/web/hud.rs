@@ -40,7 +40,7 @@ pub(super) fn emit(out: &mut Vec<u8>, editor: &Editor, root: &Path) -> io::Resul
         .ok_or_else(|| invalid("Missing GameHud export"))?;
     writeln!(out,"mod overlay {{ {code} }}
         pub(super) fn mount_hud(view:&mut super::StudioPlayer,events:super::Events)->::std::io::Result<Option<super::Hud>>{{
-            use ::xrack_runtime::{{Component,Value}};
+            use ::xrack_runtime::{{ComponentExt,Value}};
             use ::xrack_game_editor::play::HudAction;
             let mut hud=overlay::GameHud::new();
             let mut slots=::xrack_runtime::SceneScope::new();

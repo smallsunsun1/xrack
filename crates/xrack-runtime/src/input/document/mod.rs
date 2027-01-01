@@ -2,6 +2,8 @@ use crate::{ImageAsset, StyledLink, StyledRun, StyledText, StyledTextError, Text
 use std::{collections::VecDeque, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod blocks;
+pub use blocks::{DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentError};
 mod css;
 mod editor;
 mod export;
@@ -48,21 +50,6 @@ pub use typography::{FontFamilyName, InlineFontSize, TextBaseline, TextTransform
 
 const HISTORY_LIMIT: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct DocumentBlockId(u64);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DocumentBlockKind {
-    Paragraph(StyledText),
-    Image { source: ImageAsset, alt: String },
-}
-
-#[derive(Clone, Debug)]
-pub struct DocumentBlock {
-    pub id: DocumentBlockId,
-    pub kind: DocumentBlockKind,
-}
-
 /// A caret in a paragraph. The byte offset must be on a grapheme boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentPosition {
@@ -83,26 +70,6 @@ impl DocumentSelection {
             focus: position,
         }
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum DocumentError {
-    #[error("unknown document block")]
-    UnknownBlock,
-    #[error("position must refer to a grapheme boundary in a paragraph")]
-    InvalidPosition,
-    #[error("expected an image block")]
-    ExpectedImage,
-    #[error("a document paragraph cannot contain line breaks")]
-    MultilineParagraph,
-    #[error("document block IDs exhausted")]
-    IdOverflow,
-    #[error("unsupported or invalid document markup: {0}")]
-    Markup(&'static str),
-    #[error("could not load document image: {0}")]
-    Image(String),
-    #[error(transparent)]
-    StyledText(#[from] StyledTextError),
 }
 
 #[derive(Clone)]

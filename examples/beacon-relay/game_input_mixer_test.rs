@@ -2,7 +2,7 @@ use input_mixer_probe_ui::InputMixerProbe;
 use input_relay_ui::InputRelay;
 use xrack_interpreter::{Instance, Program};
 use xrack_renderer_wgpu::preview::{GamepadInput, PreviewScene};
-use xrack_runtime::{Component, GamepadEvent, Value, Vector3D};
+use xrack_runtime::{Component, ComponentExt, GamepadEvent, Value, Vector3D};
 use xrack_testing::{Size, UiDriver};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

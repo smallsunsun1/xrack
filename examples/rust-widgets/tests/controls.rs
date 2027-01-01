@@ -1,6 +1,6 @@
 use rust_widgets::{controls::*, dashboard};
 use std::{cell::Cell, rc::Rc};
-use xrack::{Component, layout::Size, ui::*};
+use xrack::{Component, ComponentExt, layout::Size, ui::*};
 use xrack_testing::{ContactPhase, PointerDevice, PointerStep, UiDriver};
 
 #[test]

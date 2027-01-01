@@ -9,7 +9,10 @@ use xrack_runtime::{LayoutDirection, Node};
 pub(crate) fn title_height(node: &Node, size: f32) -> f32 {
     if node.kind == ItemKind::Expander
         || node.kind == ItemKind::GroupBox
-            && (node.group_checkable() || node.text("title").is_some_and(|title| !title.is_empty()))
+            && (node.group_checkable()
+                || node
+                    .field(xrack_runtime::fields::group_box::TITLE)
+                    .is_some_and(|title| !title.is_empty()))
     {
         (size * 1.4 + 4.0).max(24.0)
     } else {
@@ -40,7 +43,9 @@ pub(crate) fn title_layout(
     if text.text_scale() <= 1.0 || !matches!(node.kind, ItemKind::GroupBox | ItemKind::Expander) {
         return None;
     }
-    let title = node.text("title").filter(|title| !title.is_empty())?;
+    let title = node
+        .field(xrack_runtime::fields::group_box::TITLE)
+        .filter(|title| !title.is_empty())?;
     let inner = Padding::read(node).inner_size(available);
     let has_body = !node.expander_collapsed() && node.children.iter().any(Node::is_visible);
     let body = if has_body { 44.0 } else { 0.0 };

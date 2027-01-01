@@ -9,7 +9,7 @@ use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene_effect::{CapturePipelineState, CaptureRenderables};
 use xrack_runtime::{
-    Node, Value, ViewportParticleEmitterStats,
+    Node, ViewportParticleEmitterStats,
     scene3d::{
         CaptureMaterial, MAX_PARTICLE_AFFECTORS, MAX_PARTICLE_EMITTERS, MAX_PARTICLES,
         MAX_SCENE_LIGHTS, Mesh3D, ParticleAffector, ParticleBlend, ParticleEmitter,
@@ -372,15 +372,15 @@ pub(super) const PARTICLE_INPUTS: [&str; 4] = [
 ];
 
 pub(super) fn particle_budget(node: &Node) -> u32 {
-    node.int("particle-budget")
+    node.field(xrack_runtime::fields::scene_view_3d::PARTICLE_BUDGET)
         .unwrap_or(i64::from(MAX_PARTICLES))
         .clamp(0, i64::from(MAX_PARTICLES)) as u32
 }
 
 pub(super) fn has_active_emitters(node: &Node) -> bool {
     matches!(
-        node.properties.get("particle-emitters"),
-        Some(Value::SceneParticleEmitters(emitters)) if emitters.iter().any(|emitter| emitter.max_particles != 0)
+        node.field(xrack_runtime::fields::scene_view_3d::PARTICLE_EMITTERS),
+        Some(emitters) if emitters.iter().any(|emitter| emitter.max_particles != 0)
     ) && particle_budget(node) != 0
 }
 
@@ -390,7 +390,8 @@ pub(super) fn needs_live_geometry(node: &Node) -> bool {
     if particle_budget(node) == 0 {
         return false;
     }
-    let Some(Value::SceneParticleEmitters(emitters)) = node.properties.get("particle-emitters")
+    let Some(xrack_runtime::PropertyRef::SceneParticleEmitters(emitters)) =
+        node.properties.get("particle-emitters")
     else {
         return false;
     };
@@ -400,7 +401,7 @@ pub(super) fn needs_live_geometry(node: &Node) -> bool {
     emitters
         .iter()
         .any(|e| e.node_rank() != 0 || e.model.is_some() || !e.follow_emitter.is_empty())
-        || matches!(node.properties.get("particle-affectors"),Some(Value::SceneParticleAffectors(a)) if !a.is_empty())
+        || matches!(node.properties.get("particle-affectors"),Some(xrack_runtime::PropertyRef::SceneParticleAffectors(a)) if !a.is_empty())
 }
 
 pub(super) struct FollowSources<'a> {
@@ -502,7 +503,8 @@ impl<'a> ParticleDraw<'a> {
         if budget == 0 || !renderables.includes_3d() {
             return None;
         }
-        let Some(Value::SceneParticleEmitters(emitters)) = node.properties.get("particle-emitters")
+        let Some(xrack_runtime::PropertyRef::SceneParticleEmitters(emitters)) =
+            node.properties.get("particle-emitters")
         else {
             return None;
         };
@@ -583,7 +585,9 @@ impl<'a> ParticleDraw<'a> {
             }
         }
         let affectors = match node.properties.get("particle-affectors") {
-            Some(Value::SceneParticleAffectors(affectors)) => affectors.as_ref(),
+            Some(xrack_runtime::PropertyRef::SceneParticleAffectors(affectors)) => {
+                affectors.as_ref()
+            }
             _ => &[],
         };
         (!active.is_empty()).then_some(Self {

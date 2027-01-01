@@ -7,7 +7,7 @@ use std::{
 };
 
 use xrack_runtime::{
-    Color, Node, RowKey, Value,
+    Color, Node, RowKey,
     material_shader::{MaterialHooks, capture_augment_has_output, link_capture_outputs},
     scene_effect::{
         Capture, CaptureAttachment, CaptureAttachmentBlend, CaptureAugment, CaptureDepthFormat,
@@ -1105,14 +1105,16 @@ impl CapturePlan {
         additional: &BTreeSet<CaptureRead>,
         sampling: (&super::multisampling::SampleSupport, bool),
     ) -> Self {
-        let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") else {
+        let Some(xrack_runtime::PropertyRef::SceneCaptures(captures)) =
+            node.properties.get("scene-captures")
+        else {
             return Self::default();
         };
         if captures.is_empty() {
             return Self::default();
         }
         let model = match node.properties.get("model") {
-            Some(Value::SceneObjects(model)) => Some(model.as_ref()),
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => Some(model.as_ref()),
             _ => None,
         };
         let limits = device.limits();
@@ -1305,7 +1307,9 @@ impl CapturePlan {
                     None,
                 )
             });
-        if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
+        if let Some(xrack_runtime::PropertyRef::SceneEffects(effects)) =
+            node.properties.get("scene-effects")
+        {
             roots.extend(effects.capture_sources().cloned());
         }
         roots.retain(|request| {
@@ -2380,7 +2384,7 @@ pub(super) fn geometry_scene(view: &Node) -> Node {
     .chain(particle_inputs(view))
     {
         if let Some(value) = view.properties.get(name) {
-            scene.properties.insert(name, value.clone());
+            scene.write_input(name, value.to_input());
         }
     }
     scene
@@ -2448,10 +2452,12 @@ pub(super) fn capture_scene(view: &Node, target: CaptureTarget, static_probes: b
     .chain(particle_inputs(view))
     {
         if let Some(value) = view.properties.get(name) {
-            scene.properties.insert(name, value.clone());
+            scene.write_input(name, value.to_input());
         }
     }
-    if let Some(Value::SceneReflections(probes)) = view.properties.get("reflection-probes") {
+    if let Some(xrack_runtime::PropertyRef::SceneReflections(probes)) =
+        view.properties.get("reflection-probes")
+    {
         let probes = if static_probes || probes.iter().any(|probe| probe.debug_view) {
             probes
                 .iter()
@@ -2465,16 +2471,13 @@ pub(super) fn capture_scene(view: &Node, target: CaptureTarget, static_probes: b
             probes.clone()
         };
         if !probes.is_empty() {
-            scene
-                .properties
-                .insert("reflection-probes", Value::SceneReflections(probes));
+            scene.write_input(
+                "reflection-probes",
+                xrack_runtime::PropertyValue::SceneReflections(probes),
+            );
         }
     }
-    scene
-        .properties
-        .insert("scene-background", Value::Color(target.background));
-    scene
-        .properties
-        .insert("environment-skybox", Value::Bool(target.skybox));
+    scene.write_input("scene-background", target.background);
+    scene.write_input("environment-skybox", target.skybox);
     scene
 }

@@ -1,5 +1,16 @@
 use super::*;
 
+impl<C: Component> xrack_layout::FrameHost for Application<C> {
+    type Ui = C;
+    fn refresh_frame(&mut self) {
+        self.sync_base_scene();
+        self.prepare_frame(self.transition_epoch.elapsed());
+    }
+    fn delivery(&mut self) -> (&mut WindowSession, &mut C, &Node) {
+        (&mut self.session, &mut self.component, self.frame.scene())
+    }
+}
+
 impl<C: Component> Application<C> {
     pub(super) fn refresh_editor(&mut self, follow_caret: bool) {
         let reveal = if follow_caret {
@@ -22,17 +33,10 @@ impl<C: Component> Application<C> {
         {
             let _focus = self.focus_requests.enter();
             let _scroll = self.scroll_requests.enter();
-            let settled = xrack_runtime::settle_scene(|pass| {
-                if pass != 0 {
-                    self.sync_base_scene();
-                    self.prepare_frame(self.transition_epoch.elapsed());
-                }
-                self.session
-                    .dispatch_component_events(&mut self.component, self.frame.scene())
-            });
-            if settled {
+            let result = xrack_layout::FrameDriver::settle(self);
+            if result.settled {
                 self.loader_events_scene = Rc::downgrade(self.frame.scene());
-            } else if self.session.has_pending_commit()
+            } else if result.pending_events
                 && let Some(state) = &self.state
             {
                 request_redraw(&state.window);

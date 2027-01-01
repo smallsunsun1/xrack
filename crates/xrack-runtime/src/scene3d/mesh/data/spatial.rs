@@ -11,25 +11,13 @@ use crate::scene3d::{
 
 impl MeshGeometry {
     fn pick_tree(&self) -> &PickTree {
-        self.pick_tree
+        self.queries
+            .pick_tree
             .get_or_init(|| Arc::new(PickTree::new(&self.vertices, &self.parts)))
     }
 }
 
 impl Mesh3D {
-    pub(crate) fn bounds(&self) -> ([f32; 3], [f32; 3]) {
-        match self {
-            Self::Box => ([-0.5; 3], [0.5; 3]),
-            Self::Sphere => ([-1.0; 3], [1.0; 3]),
-            Self::Imported(mesh) => {
-                let rest = (mesh.min, mesh.max);
-                mesh.model_blend
-                    .as_deref()
-                    .map_or(rest, |pose| pose.bounds(rest))
-            }
-        }
-    }
-
     pub(in crate::scene3d) fn pick_tree(&self) -> Option<&PickTree> {
         if self.model_blend().is_some() {
             return None;
@@ -75,7 +63,8 @@ impl Mesh3D {
             return None;
         }
         Some(
-            mesh.raster_tree
+            mesh.queries
+                .raster_tree
                 .get_or_init(|| Arc::new(RasterTree::new(&mesh.vertices, &mesh.parts))),
         )
     }

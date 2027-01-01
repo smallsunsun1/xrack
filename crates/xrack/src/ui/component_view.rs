@@ -1,7 +1,7 @@
 //! Embed an AOT component without rebuilding its items, observers or bindings.
 use super::{Bindings, Element, IntoBinding, Length, events::Listeners};
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
-use xrack_runtime::{Component, InputRoute, Node, Value};
+use xrack_runtime::{Component, InputRoute, Node, PropertyValue};
 
 pub(super) type Route = Rc<dyn Fn(&Node, &[usize], InputRoute<'_>) -> bool>;
 
@@ -53,7 +53,7 @@ impl ComponentView {
 
     fn place(mut self, name: &'static str, value: impl IntoBinding<Length>) -> Self {
         self.bindings
-            .set(&mut self.node, name, value, Value::Length);
+            .set(&mut self.node, name.into(), value, PropertyValue::Length);
         self
     }
 

@@ -14,7 +14,7 @@ use xrack_painter::{
     Canvas, ClippedDashSegment, FillRule, LineCap, LineJoin, Paint, Path, Transform2D, Verb,
     renderer::WGPURenderer,
 };
-use xrack_runtime::{ImageFit, Node, Value, VectorSegment};
+use xrack_runtime::{ImageFit, Node, VectorSegment};
 
 pub(super) const DRAWABLE_COORDINATE_LIMIT: f32 = 16_000_000.0;
 const CANVAS_CLIP_THRESHOLD: f64 = 1_000_000.0;
@@ -165,7 +165,8 @@ impl<'a> Geometry<'a> {
     pub(crate) fn for_node(node: &'a Node) -> Option<Self> {
         let commands = node.text("commands")?;
         let stroke = if node.boolean("__canvas-path", false)
-            && let Some(Value::Length(width)) = node.properties.get("stroke-width")
+            && let Some(xrack_runtime::PropertyRef::Length(width)) =
+                node.properties.get("stroke-width")
             && (width.0 as f32).is_finite()
         {
             (width.0 as f32).max(0.0)
@@ -256,9 +257,11 @@ impl<'a> Geometry<'a> {
                         .number("stroke-miter-limit")
                         .is_some_and(|limit| limit != 10.0)
                     || match self.node.properties.get("stroke-dashes") {
-                        Some(Value::IntList(values)) => !values.is_empty(),
-                        Some(Value::IntModel(values)) => !values.is_empty(),
-                        Some(Value::CanvasDashPattern(values)) => !values.is_empty(),
+                        Some(xrack_runtime::PropertyRef::IntList(values)) => !values.is_empty(),
+                        Some(xrack_runtime::PropertyRef::IntModel(values)) => !values.is_empty(),
+                        Some(xrack_runtime::PropertyRef::CanvasDashPattern(values)) => {
+                            !values.is_empty()
+                        }
                         _ => false,
                     })
     }
@@ -1073,11 +1076,11 @@ pub(super) fn stroke_paint(node: &Node, stroke: f32, mut paint: Paint) -> Paint 
         paint.set_miter_limit(limit);
     }
     let dashes: Cow<'_, [f32]> = match node.properties.get("stroke-dashes") {
-        Some(Value::CanvasDashPattern(values)) => Cow::Borrowed(values),
-        Some(Value::IntList(values)) => {
+        Some(xrack_runtime::PropertyRef::CanvasDashPattern(values)) => Cow::Borrowed(values),
+        Some(xrack_runtime::PropertyRef::IntList(values)) => {
             Cow::Owned(values.iter().map(|&value| value as f32).collect())
         }
-        Some(Value::IntModel(model)) => Cow::Owned(
+        Some(xrack_runtime::PropertyRef::IntModel(model)) => Cow::Owned(
             model
                 .snapshot()
                 .into_iter()

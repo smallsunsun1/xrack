@@ -2,7 +2,7 @@ use stepper_ui::{AliasDefaultsDemo, CallbackProbe, LinkedControlsDemo, LinkedTas
 use xrack_layout::{
     ActivationKey, Interaction, Point, Size, TextMeasurer, layout, prepare_scene_with_input,
 };
-use xrack_runtime::Component;
+use xrack_runtime::{Component, ComponentExt};
 
 struct Measure;
 

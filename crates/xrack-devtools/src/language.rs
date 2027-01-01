@@ -328,10 +328,10 @@ impl Snapshot {
                 if !path.ends_with(".xr") {
                     self.report(
                         &file,
-                        Diagnostic {
-                            span: import.span,
-                            message: format!("Only local .xr imports are supported: {path}"),
-                        },
+                        Diagnostic::new(
+                            import.span,
+                            format!("Only local .xr imports are supported: {path}"),
+                        ),
                         "import",
                     );
                     continue;
@@ -346,10 +346,7 @@ impl Snapshot {
                     }
                     Err(e) if e.code == "NOT_FOUND" => self.report(
                         &file,
-                        Diagnostic {
-                            span: import.span,
-                            message: format!("Local import not found: {path}"),
-                        },
+                        Diagnostic::new(import.span, format!("Local import not found: {path}")),
                         "import",
                     ),
                     Err(e) => return Err(e),
@@ -404,16 +401,15 @@ impl Snapshot {
         let Some((doc, files)) = self.resolve(entry)? else {
             return Ok(());
         };
-        let doc = xrack_ir::declare_handles(&doc);
         let path_for = |span: Span| {
             span.source
                 .checked_sub(1)
                 .and_then(|i| files.get(i))
                 .map_or(entry, PathBuf::as_path)
         };
-        match xrack_ir::semantic::for_each_component(&doc, |_, _| {}) {
-            Ok(()) => {
-                for warning in xrack_ir::semantic::anchor_size_warnings(&doc) {
+        match xrack_ir::FrontendSession::single_use().analyze(&doc) {
+            Ok(checked) => {
+                for warning in xrack_ir::semantic::anchor_size_warnings(checked.syntax()) {
                     self.report(path_for(warning.span), warning, "redundant-anchor-size");
                 }
             }

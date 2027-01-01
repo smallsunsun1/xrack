@@ -4,6 +4,49 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 def ui_targets():
+    xr_ui_library(
+        name = "host_behavior_ui",
+        src = "ui/hosts/behavior.xr",
+    )
+
+    rust_test(
+        name = "host_behavior_test",
+        crate_root = "ui/hosts/behavior_test.rs",
+        srcs = [
+            "ui/hosts/behavior_test.rs",
+            "ui/hosts/property_scenes.rs",
+        ],
+        compile_data = ["ui/hosts/behavior.xr"],
+        edition = "2024",
+        deps = [
+            ":host_behavior_ui",
+            "//crates/xrack",
+            "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-interpreter:xrack_interpreter",
+        ],
+    )
+
+    rust_test(
+        name = "host_property_gpu_test",
+        size = "small",
+        crate_root = "ui/hosts/property_gpu_test.rs",
+        srcs = [
+            "ui/hosts/property_gpu_test.rs",
+            "ui/hosts/property_scenes.rs",
+        ],
+        compile_data = ["ui/hosts/behavior.xr"],
+        edition = "2024",
+        tags = ["manual"],
+        deps = [
+            ":host_behavior_ui",
+            "//crates/xrack",
+            "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-interpreter:xrack_interpreter",
+            "@crates//:pollster",
+            "@crates//:wgpu",
+        ],
+    )
+
     rust_test(
         name = "slots_test",
         size = "small",
@@ -68,7 +111,7 @@ def ui_targets():
         size = "small",
         srcs = [
             "ui/interaction/ui_interaction_test.rs",
-        ],
+        ] + native.glob(["ui/interaction/cases/*.rs"]),
         crate_root = "ui/interaction/ui_interaction_test.rs",
         edition = "2024",
         deps = [
@@ -158,7 +201,8 @@ def ui_targets():
             "ui/parity/interpreter_examples.rs",
             "ui/parity/interpreter_parity_test.rs",
             "ui/parity/parity_navigation.rs",
-        ],
+        ] + native.glob(["ui/parity/cases/*.rs"]),
+        crate_root = "ui/parity/interpreter_parity_test.rs",
         compile_data = [
             "language/expressions.xr",
             "//examples/cargo-consumer:ui/counter.xr",

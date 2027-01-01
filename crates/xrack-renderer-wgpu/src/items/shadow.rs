@@ -8,7 +8,7 @@ use xrack_painter::{
     Paint, Path, renderer::WGPURenderer,
 };
 use xrack_runtime::ItemKind;
-use xrack_runtime::{Brush, Color as UiColor, Node, Value};
+use xrack_runtime::{Brush, Color as UiColor, Node, PropertyRef};
 
 // Match the Gaussian chain's device-pixel limit and bound morphology to
 // eight 24-pixel steps per axis.
@@ -552,20 +552,24 @@ fn filtered(
     }
 }
 
-fn has_coverage(value: Option<&Value>) -> bool {
+fn has_coverage(value: Option<PropertyRef<'_>>) -> bool {
     match value {
-        Some(Value::Color(color) | Value::Brush(Brush::Solid(color))) => color.0 & 0xff != 0,
-        Some(Value::Brush(Brush::Linear { stops, .. } | Brush::Radial { stops })) => {
+        Some(PropertyRef::Color(color) | PropertyRef::Brush(&Brush::Solid(color))) => {
+            color.0 & 0xff != 0
+        }
+        Some(PropertyRef::Brush(Brush::Linear { stops, .. } | Brush::Radial { stops })) => {
             stops.iter().any(|stop| stop.color.0 & 0xff != 0)
         }
         _ => false,
     }
 }
 
-fn uniform_alpha(value: Option<&Value>) -> Option<u8> {
+fn uniform_alpha(value: Option<PropertyRef<'_>>) -> Option<u8> {
     match value {
-        Some(Value::Color(color) | Value::Brush(Brush::Solid(color))) => Some(color.0 as u8),
-        Some(Value::Brush(Brush::Linear { stops, .. } | Brush::Radial { stops })) => {
+        Some(PropertyRef::Color(color) | PropertyRef::Brush(&Brush::Solid(color))) => {
+            Some(color.0 as u8)
+        }
+        Some(PropertyRef::Brush(Brush::Linear { stops, .. } | Brush::Radial { stops })) => {
             let alpha = stops.first()?.color.0 as u8;
             stops
                 .iter()

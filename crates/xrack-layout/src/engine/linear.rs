@@ -4,7 +4,7 @@ use xrack_runtime::ItemKind;
 use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{
     ControlAction, CrossAxisAlignment, DialogCommand, DialogRole, LayoutAlignment, Node, RowKey,
-    SharedNodeIdentity, Value, dialog_button_action, is_modal_overlay, is_pane,
+    SharedNodeIdentity, dialog_button_action, is_modal_overlay, is_pane,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,21 +42,21 @@ impl Axis {
         }
     }
 
-    fn properties(self) -> [&'static str; 5] {
+    fn properties(self) -> [Prop; 5] {
         match self {
             Self::Horizontal => [
-                "width",
-                "min-width",
-                "preferred-width",
-                "max-width",
-                "horizontal-stretch",
+                Prop::WIDTH,
+                Prop::MIN_WIDTH,
+                Prop::PREFERRED_WIDTH,
+                Prop::MAX_WIDTH,
+                Prop::HORIZONTAL_STRETCH,
             ],
             Self::Vertical => [
-                "height",
-                "min-height",
-                "preferred-height",
-                "max-height",
-                "vertical-stretch",
+                Prop::HEIGHT,
+                Prop::MIN_HEIGHT,
+                Prop::PREFERRED_HEIGHT,
+                Prop::MAX_HEIGHT,
+                Prop::VERTICAL_STRETCH,
             ],
         }
     }
@@ -393,11 +393,9 @@ mod intrinsic_cache_tests {
 
     fn measured_container() -> Node {
         let mut child = Node::new("Label", None);
-        child
-            .properties
-            .insert(Prop::TEXT, "same child".to_owned().into());
+        child.write_input(Prop::TEXT, "same child".to_owned());
         let mut container = Node::new("VerticalLayout", None);
-        container.children.push(child);
+        container.push_child(child);
         container
     }
 
@@ -415,9 +413,7 @@ mod intrinsic_cache_tests {
         assert_eq!(resized.x.preferred, 40.0);
         assert_eq!(text.measurements, 2);
 
-        node.children[0]
-            .properties
-            .insert(Prop::TEXT, "edit".to_owned().into());
+        node.children_mut()[0].write_input(Prop::TEXT, "edit".to_owned());
         let edited = measure(&node, reference, &mut text);
         assert_eq!(edited.x.preferred, 32.0);
         assert_eq!(text.measurements, 3);
@@ -437,9 +433,7 @@ mod intrinsic_cache_tests {
         assert_eq!(fixed.y.preferred, expanded.y.preferred);
         assert_eq!(text.measurements, 1);
 
-        node.children[0]
-            .properties
-            .insert(Prop::HEIGHT, Value::Percent(xrack_runtime::Percent(0.5)));
+        node.children_mut()[0].write_input(Prop::HEIGHT, xrack_runtime::Percent(0.5));
         let fixed = measure(&node, compact, &mut text);
         let expanded = measure(&node, tall, &mut text);
         assert_eq!(fixed.y.preferred, 40.0);
@@ -571,7 +565,7 @@ pub(crate) fn fill_size_with_fixed_cross_axis(
     let main_properties = axis.properties();
     if main_properties
         .iter()
-        .any(|name| node.properties.contains_key(name))
+        .any(|&id| node.properties.contains_key(id))
     {
         return None;
     }
@@ -593,8 +587,8 @@ pub(crate) fn fill_size_with_fixed_cross_axis(
         if geometry_primitive(child.kind)
             && !child
                 .properties
-                .keys()
-                .any(|name| main_properties.contains(name))
+                .entries()
+                .any(|(key, _)| key.id().is_some_and(|id| main_properties.contains(&id)))
         {
             maximum += f64::INFINITY;
         } else {
@@ -803,10 +797,15 @@ fn compute_measurement(
         // These primitives fill allocated space. Their children and paint
         // properties do not contribute an intrinsic size.
         let axis = AxisInfo::flexible(0.0);
-        let has_size_properties = node.properties.keys().any(|property| {
-            Axis::Horizontal.properties().contains(property)
-                || Axis::Vertical.properties().contains(property)
-        });
+        let geometry = node.geometry();
+        let has_size_properties = geometry.width != xrack_runtime::Dimension::Auto
+            || geometry.height != xrack_runtime::Dimension::Auto
+            || node.properties.entries().any(|(key, _)| {
+                key.id().is_some_and(|id| {
+                    Axis::Horizontal.properties()[1..].contains(&id)
+                        || Axis::Vertical.properties()[1..].contains(&id)
+                })
+            });
         return if has_size_properties {
             Metrics {
                 x: axis.with_properties(node, Axis::Horizontal, reference),
@@ -1028,7 +1027,7 @@ pub(crate) fn intrinsic_metrics(
 
 pub(crate) fn layout_alignment(node: &Node) -> LayoutAlignment {
     match node.properties.get(Prop::ALIGNMENT) {
-        Some(Value::LayoutAlignment(value)) => *value,
+        Some(xrack_runtime::PropertyRef::LayoutAlignment(value)) => *value,
         _ if node.kind == ItemKind::DialogButtonBox => LayoutAlignment::End,
         _ if matches!(
             node.kind,
@@ -1043,7 +1042,7 @@ pub(crate) fn layout_alignment(node: &Node) -> LayoutAlignment {
 
 pub(crate) fn cross_alignment(node: &Node, property: Prop) -> CrossAxisAlignment {
     match node.properties.get(property) {
-        Some(Value::CrossAxisAlignment(value)) => *value,
+        Some(xrack_runtime::PropertyRef::CrossAxisAlignment(value)) => *value,
         _ => CrossAxisAlignment::Auto,
     }
 }
@@ -1081,7 +1080,7 @@ fn main_info(
         && !axis
             .properties()
             .iter()
-            .any(|name| child.properties.contains_key(name))
+            .any(|&id| child.properties.contains_key(id))
     {
         if crate::item::item(child.kind).size_policy(child).intrinsic {
             AxisInfo::fixed(info.preferred)
@@ -1239,7 +1238,7 @@ pub(crate) fn children(
         if legacy
             && !cross_properties[..4]
                 .iter()
-                .any(|name| child.properties.contains_key(name))
+                .any(|&id| child.properties.contains_key(id))
         {
             cross = AxisInfo::flexible(cross.preferred);
         }

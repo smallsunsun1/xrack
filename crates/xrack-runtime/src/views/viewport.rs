@@ -1,3 +1,4 @@
+pub use crate::data::{ScrollBarStep, ScrollCommandMethod};
 use crate::{Length, ListModel, Orientation, Property, RangeAction, RowKey, Value};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -79,13 +80,6 @@ pub enum ScrollAction {
     },
 }
 
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrollBarStep {
-    Increase,
-    Decrease,
-}
-
 impl ScrollBarStep {
     pub fn action(self) -> RangeAction {
         match self {
@@ -93,68 +87,9 @@ impl ScrollBarStep {
             Self::Decrease => RangeAction::Decrease,
         }
     }
-
-    pub fn delta(self, step: f64) -> f64 {
-        match self {
-            Self::Increase => step,
-            Self::Decrease => -step,
-        }
-    }
-}
-
-/// Method names used by the XR viewport operations.
-#[derive(Clone, Copy, Debug)]
-#[doc(hidden)]
-pub enum ScrollCommandMethod {
-    To,
-    By,
-    Increase,
-    Decrease,
-    Index,
-    Column,
-    Cell,
-    SourceIndex,
-    SourceCell,
-    BusinessKey,
-    CancelFlick,
-    ReturnToBounds,
 }
 
 impl ScrollCommandMethod {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "scroll-to" => Self::To,
-            "scroll-by" => Self::By,
-            "increase" => Self::Increase,
-            "decrease" => Self::Decrease,
-            "position-view-at-index" | "position-view-at-row" => Self::Index,
-            "position-view-at-column" => Self::Column,
-            "position-view-at-cell" => Self::Cell,
-            "position-view-at-source-index" => Self::SourceIndex,
-            "position-view-at-source-cell" => Self::SourceCell,
-            "position-view-at-key" => Self::BusinessKey,
-            "cancel-flick" => Self::CancelFlick,
-            "return-to-bounds" => Self::ReturnToBounds,
-            _ => return None,
-        })
-    }
-
-    pub fn bar_step(self) -> Option<ScrollBarStep> {
-        match self {
-            Self::Increase => Some(ScrollBarStep::Increase),
-            Self::Decrease => Some(ScrollBarStep::Decrease),
-            _ => None,
-        }
-    }
-
-    pub fn uses_source_row(self) -> bool {
-        matches!(self, Self::SourceIndex | Self::SourceCell)
-    }
-
-    pub fn uses_business_key(self) -> bool {
-        matches!(self, Self::BusinessKey)
-    }
-
     pub fn command(self, operands: &[Value]) -> Option<ScrollCommand> {
         use Value::{Int, Length, ScrollAlignment};
         let action = match (self, operands) {

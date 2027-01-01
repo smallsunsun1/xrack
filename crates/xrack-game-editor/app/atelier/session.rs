@@ -197,7 +197,7 @@ impl Session {
         if let Some(tag) = &self.locale {
             let context = xrack_runtime::LocaleContext::default();
             context.set_locale(tag)?;
-            xrack_runtime::Component::set_locale_context(ui, context);
+            xrack_runtime::ComponentExt::set_locale_context(ui, context);
         }
         Ok(())
     }

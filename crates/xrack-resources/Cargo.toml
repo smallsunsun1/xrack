@@ -30,3 +30,6 @@ xrack-mlir.workspace = true
 xrack-runtime.workspace = true
 xrack-scene-import.workspace = true
 xrack-syntax.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrack_compiler_data)'] }

@@ -283,15 +283,13 @@ fn rdg_rejects_foreign_resources_and_preserves_imported_writes() -> Result<(), S
 #[test]
 #[ignore = "requires an adapter"]
 fn rdg_capture_includes_submission_and_actual_images() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_runtime::{Color, Length, Node, Value};
+    use xrack_runtime::{Color, Length, Node};
     let mut renderer = crate::rdg::tests::renderer()?;
     let mut root = Node::new("Window", None);
     let mut scene = Node::new("SceneView3D", Some("capture"));
-    scene.properties.insert("width", Length(640.).into());
-    scene.properties.insert("height", Length(360.).into());
-    scene
-        .properties
-        .insert("scene-background", Value::Color(Color(0xe08040ff)));
+    scene.write_input("width", Length(640.));
+    scene.write_input("height", Length(360.));
+    scene.write_input("scene-background", Color(0xe08040ff));
     let mut selected = Vec::new();
     let mut handles = Vec::new();
     for (name, source) in [
@@ -313,10 +311,8 @@ fn rdg_capture_includes_submission_and_actual_images() -> Result<(), Box<dyn std
         handles.push(crate::register_render_feature(name, graph)?);
         selected.push(name.to_owned());
     }
-    scene
-        .properties
-        .insert("render-extensions", Value::StringList(selected));
-    root.children.push(scene);
+    scene.write_input("render-extensions", selected);
+    root.push_child(scene);
     let samples = crate::GpuPassCapture::default();
     samples.sample(&mut renderer, 1, 1);
     let (shot, mut report) =

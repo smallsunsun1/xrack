@@ -225,7 +225,7 @@ mod tests {
             crate::InputPurpose::OneTimeCode,
         ] {
             let mut editor = Node::new("LineEdit", None);
-            editor.set_property("input-purpose", purpose.into());
+            editor.write_input("input-purpose", purpose);
             let editor = Rc::new(editor);
             let (q, rx) = query();
             inspector.request_text(&editor, q);
@@ -233,7 +233,7 @@ mod tests {
             assert_eq!(rx.try_recv().unwrap(), Err("DENIED"));
         }
         let mut secret = Node::new("LineEdit", None);
-        secret.set_property("input-type", crate::InputType::Password.into());
+        secret.write_input("input-type", crate::InputType::Password);
         let secret = Rc::new(secret);
         let (q, rx) = query();
         inspector.request_text(&secret, q);

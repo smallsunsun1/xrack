@@ -19,4 +19,4 @@ xrack-runtime.workspace = true
 xrack-testing = { path = "../xrack-testing" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrack_windows_allocator)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrack_windows_allocator)', 'cfg(feature, values("media_backend"))'] }

@@ -1,6 +1,6 @@
 use crate::ItemKind;
 use crate::PropertyId as Prop;
-use crate::{InputRoute, Node, Orientation, Property, RoutedEvent, Value, is_window_overlay};
+use crate::{InputRoute, Node, Orientation, Property, RoutedEvent, is_window_overlay};
 use std::{cell::RefCell, collections::BTreeMap, fmt, fmt::Write, rc::Rc, sync::Arc};
 
 /// Reactive pane state shared by compiled and interpreted SplitViews.
@@ -156,7 +156,7 @@ impl SplitResizeHandle {
             let decoration = visual
                 .scene
                 .try_get(|| render(visual.input.get(|| input)))?;
-            view.children[slot].children.push(decoration);
+            view.children_mut()[slot].push_child(decoration);
         }
         Ok(())
     }
@@ -228,13 +228,11 @@ impl Node {
         let orientation = self.orientation();
         let color = self.color("handle-color");
         let count = self.children.len().saturating_sub(1);
-        self.children.extend((0..count).map(|_| {
+        self.extend_children((0..count).map(|_| {
             let mut handle = Node::new("SplitHandle", None);
-            handle
-                .properties
-                .insert(Prop::ORIENTATION, Value::Orientation(orientation));
+            handle.write_input(Prop::ORIENTATION, orientation);
             if let Some(color) = color {
-                handle.properties.insert(Prop::COLOR, Value::Color(color));
+                handle.write_input(Prop::COLOR, color);
             }
             handle
         }));
@@ -390,14 +388,14 @@ mod tests {
         let calls = Cell::new([0; 3]);
         let render = || {
             let mut view = Node::new("SplitView", None);
-            view.children = (0..4).map(|_| Node::new("Rectangle", None)).collect();
+            view.set_children((0..4).map(|_| Node::new("Rectangle", None)).collect());
             view.add_split_handles();
             state.decorate(&mut view, |input| {
                 let mut next = calls.get();
                 next[input.index as usize] += 1;
                 calls.set(next);
                 let mut node = Node::new("Rectangle", None);
-                node.properties.insert("visible", (!input.pressed).into());
+                node.write_input("visible", !input.pressed);
                 node
             });
             view

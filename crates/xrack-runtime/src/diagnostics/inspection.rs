@@ -689,7 +689,7 @@ impl WindowInspector {
             .zip(state.scene.upgrade())
             .is_some_and(|((_, path), scene)| {
                 scene.at_path(path).is_some_and(|node| {
-                    matches!(node.properties.get("model"), Some(crate::Value::SceneObjects(model))
+                    matches!(node.properties.get("model"), Some(crate::PropertyRef::SceneObjects(model))
                         if model.named_row(object).is_some())
                 })
             });

@@ -7,7 +7,7 @@ use std::{
 use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
-    Node, RowKey, Value,
+    Node, RowKey,
     scene_effect::CaptureRead,
     scene3d::{
         ReflectionCapture, ReflectionProbe, ReflectionProbeId, ReflectionRefresh,
@@ -1637,12 +1637,15 @@ impl Filter {
 pub(super) fn same_inputs(a: &Node, b: &Node) -> bool {
     a.properties.len() == b.properties.len()
         && a.properties
-            .iter()
-            .zip(&b.properties)
-            .all(|((a_name, a), (b_name, b))| {
-                a_name == b_name
+            .entries()
+            .zip(b.properties.entries())
+            .all(|((a_key, a), (b_key, b))| {
+                a_key == b_key
                     && match (a, b) {
-                        (Value::SceneObjects(a), Value::SceneObjects(b)) => Arc::ptr_eq(a, b),
+                        (
+                            xrack_runtime::PropertyRef::SceneObjects(a),
+                            xrack_runtime::PropertyRef::SceneObjects(b),
+                        ) => Arc::ptr_eq(a, b),
                         _ => a == b,
                     }
             })
@@ -1656,17 +1659,24 @@ fn same_probe_scene(a: &Node, b: &Node, position: [f32; 3], layers: u64) -> bool
         || a.properties.contains_key("particle-emitters")
         || !a
             .properties
-            .iter()
-            .zip(&b.properties)
-            .all(|((an, av), (bn, bv))| an == bn && (*an == "model" || av == bv))
+            .entries()
+            .zip(b.properties.entries())
+            .all(|((an, av), (bn, bv))| {
+                an == bn && (an.id() == Some(xrack_runtime::PropertyId::MODEL) || av == bv)
+            })
     {
         return false;
     }
-    let (Some(Value::SceneObjects(old)), Some(Value::SceneObjects(new)), Some(camera)) = (
+    let (
+        Some(xrack_runtime::PropertyRef::SceneObjects(old)),
+        Some(xrack_runtime::PropertyRef::SceneObjects(new)),
+        Some(camera),
+    ) = (
         a.properties.get("model"),
         b.properties.get("model"),
         SceneCamera::reflection_face(position, 0, layers),
-    ) else {
+    )
+    else {
         return false;
     };
     let fade = SceneLodFade::from_node(a);
@@ -1734,11 +1744,11 @@ pub(super) fn capture_node(
             ),
     ) {
         if let Some(value) = view.properties.get(name) {
-            scene.properties.insert(name, value.clone());
+            scene.write_input(name, value.to_input());
         }
     }
     if super::particles::particle_budget(view) > 0
-        && let Some(Value::SceneParticleEmitters(emitters)) =
+        && let Some(xrack_runtime::PropertyRef::SceneParticleEmitters(emitters)) =
             view.properties.get("particle-emitters")
     {
         let follows = super::particles::FollowSources::new(emitters);
@@ -1767,17 +1777,17 @@ pub(super) fn capture_node(
                 .any(|emitter| casts(emitter) && emitter.model.is_none())
                 && let Some(mode) = view.text("oit-method")
             {
-                scene.properties.insert(
+                scene.write_input(
                     "order-independent-transparency",
-                    Value::Bool(matches!(mode, "weighted" | "linked-list")),
+                    matches!(mode, "weighted" | "linked-list"),
                 );
             }
             for key in ["particle-time", "particle-budget"] {
                 if let Some(value) = view.properties.get(key) {
-                    scene.properties.insert(key, value.clone());
+                    scene.write_input(key, value.to_input());
                 }
             }
-            if let Some(Value::SceneParticleAffectors(affectors)) =
+            if let Some(xrack_runtime::PropertyRef::SceneParticleAffectors(affectors)) =
                 view.properties.get("particle-affectors")
             {
                 let mut all_layers = 0;
@@ -1795,9 +1805,9 @@ pub(super) fn capture_node(
                         *groups.entry(group).or_default() |= active;
                     }
                 }
-                scene.properties.insert(
+                scene.write_input(
                     "particle-affectors",
-                    Value::SceneParticleAffectors(
+                    xrack_runtime::PropertyValue::SceneParticleAffectors(
                         affectors
                             .iter()
                             .filter(|affector| {
@@ -1812,15 +1822,14 @@ pub(super) fn capture_node(
                     ),
                 );
             }
-            scene
-                .properties
-                .insert("particle-emitters", Value::SceneParticleEmitters(reflected));
+            scene.write_input(
+                "particle-emitters",
+                xrack_runtime::PropertyValue::SceneParticleEmitters(reflected),
+            );
         }
     }
     if let Some(color) = probe.clear_color {
-        scene
-            .properties
-            .insert("scene-background", Value::Color(color));
+        scene.write_input("scene-background", color);
     }
     // Keep one texel per face when the explicit background supplies all
     // radiance. Roughness cannot change a constant, so no mip filter is needed.
@@ -1832,16 +1841,14 @@ pub(super) fn capture_node(
             scene.properties.get("model"),
             SceneCamera::reflection_face(probe.position, 0, layers),
         ) {
-            (Some(Value::SceneObjects(model)), Some(face)) => model
+            (Some(xrack_runtime::PropertyRef::SceneObjects(model)), Some(face)) => model
                 .render_geometry(&face, SceneLodFade::from_node(&scene))
                 .iter()
                 .all(|object| !object.casts_reflections || object.layers & layers == 0),
             _ => false,
         };
     if solid {
-        scene
-            .properties
-            .retain(|name, _| *name == "scene-background");
+        scene.retain_properties(|name, _| name == "scene-background");
     }
     let sections = if !solid && probe.capture_sections {
         SceneCamera::reflection_sections(view, probe.position, layers)

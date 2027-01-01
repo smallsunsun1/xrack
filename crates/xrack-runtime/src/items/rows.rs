@@ -109,7 +109,7 @@ impl TableColumns {
 pub struct TableViewState {
     pub list: ListViewState,
     pub header: Option<TableHeader>,
-    pub columns: TableColumns,
+    pub(crate) columns: TableColumns,
 }
 impl TableViewState {
     pub(super) const EMPTY: &'static Self = &Self {
@@ -197,7 +197,7 @@ impl ItemView<TreeViewState> for Rows {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableRowState {
-    pub columns: TableColumns,
+    pub(crate) columns: TableColumns,
 }
 impl TableRowState {
     pub(super) const EMPTY: &'static Self = &Self {
@@ -315,7 +315,7 @@ impl Node {
         }
     }
 
-    pub fn table_columns_mut(&mut self) -> &mut TableColumns {
+    fn table_columns_mut(&mut self) -> &mut TableColumns {
         if self.kind == ItemKind::TableRow {
             &mut self.table_row_mut().columns
         } else {

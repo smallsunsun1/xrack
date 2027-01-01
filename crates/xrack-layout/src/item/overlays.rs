@@ -1,13 +1,14 @@
 use super::{
-    DeferredLayout, HitBehavior, Item, ItemLayout, ItemPaint, MeasureContext, OverlayLayout,
+    DeferredLayout, HitBehavior, ItemLayout, ItemPaint, MeasureContext, OverlayLayout, TypedItem,
 };
 use crate::linear::{Axis, Metrics};
 use xrack_runtime::Node;
 
 pub(super) struct Overlay(pub(super) OverlayLayout);
 
-impl Item for Overlay {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Overlay {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.framed(true, Content::Empty)
     }
@@ -36,8 +37,9 @@ impl Item for Overlay {
 
 pub(super) struct Deferred(pub(super) DeferredLayout);
 
-impl Item for Deferred {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Deferred {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -56,12 +58,13 @@ impl Item for Deferred {
 
 pub(super) struct Window;
 
-impl Item for Window {
+impl TypedItem for Window {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 

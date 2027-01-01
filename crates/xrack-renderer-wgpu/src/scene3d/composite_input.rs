@@ -3,7 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
-    Node, Value,
+    Node,
     scene_effect::{CAPTURE_DEPTH_READ, CaptureAttachment, CaptureInputs, CaptureRead},
     scene3d::SceneCamera,
 };
@@ -42,7 +42,9 @@ pub(super) fn capture_reads(node: &Node) -> CaptureInputs {
             reads.depth = read;
         }
     }
-    if let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") {
+    if let Some(xrack_runtime::PropertyRef::SceneCaptures(captures)) =
+        node.properties.get("scene-captures")
+    {
         reads.resolve(captures)
     } else {
         reads

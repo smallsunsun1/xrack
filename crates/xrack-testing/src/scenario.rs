@@ -226,16 +226,21 @@ impl std::fmt::Display for Failure {
 }
 
 pub fn value_json(value: &Value) -> Option<Json> {
+    property_json(value.property_ref())
+}
+
+fn property_json(value: xrack_runtime::PropertyRef<'_>) -> Option<Json> {
+    use xrack_runtime::PropertyRef;
     match value {
-        Value::Bool(value) => Some(Json::from(*value)),
-        Value::Int(value) => Some(Json::from(*value)),
-        Value::Float(value) => serde_json::Number::from_f64(*value).map(Json::Number),
-        Value::Length(value) => serde_json::Number::from_f64(value.0).map(Json::Number),
-        Value::String(value) => Some(Json::from(value.as_str())),
-        Value::IntList(values) => Some(Json::Array(
+        PropertyRef::Bool(value) => Some(Json::from(value)),
+        PropertyRef::Int(value) => Some(Json::from(value)),
+        PropertyRef::Float(value) => serde_json::Number::from_f64(value).map(Json::Number),
+        PropertyRef::Length(value) => serde_json::Number::from_f64(value.0).map(Json::Number),
+        PropertyRef::String(value) => Some(Json::from(value.as_str())),
+        PropertyRef::IntList(values) => Some(Json::Array(
             values.iter().copied().map(Json::from).collect(),
         )),
-        Value::StringList(values) => Some(Json::Array(
+        PropertyRef::StringList(values) => Some(Json::Array(
             values.iter().map(|s| Json::from(s.as_str())).collect(),
         )),
         _ => None,
@@ -512,8 +517,11 @@ impl Scenario {
                         .iter()
                         .take(64)
                         .filter_map(|(key, value)| match value {
-                            Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Length(_) => {
-                                Some((*key, value_json(value)?))
+                            xrack_runtime::PropertyRef::Bool(_)
+                            | xrack_runtime::PropertyRef::Int(_)
+                            | xrack_runtime::PropertyRef::Float(_)
+                            | xrack_runtime::PropertyRef::Length(_) => {
+                                Some((key, property_json(value)?))
                             }
                             _ => None,
                         })
@@ -831,7 +839,11 @@ fn apply<C: Component>(
                 "visible" => Some(Json::Bool(item.layout.visible)),
                 "enabled" => Some(Json::Bool(item.layout.enabled)),
                 "text" if item.node.is_password() => None,
-                _ => item.node.properties.get(name.as_str()).and_then(value_json),
+                _ => item
+                    .node
+                    .properties
+                    .get(name.as_str())
+                    .and_then(property_json),
             }
             .ok_or_else(|| format!("{id}.{name} is missing or not available for assertions"))?;
             compare(format!("node {id}.{name}"), value, actual)?;

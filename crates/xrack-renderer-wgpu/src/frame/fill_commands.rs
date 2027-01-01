@@ -1,7 +1,7 @@
 //! Keep small, repeated fill stacks as executable painter commands. Their
 //! parent scene is usually dynamic even when most HUD rows are unchanged.
 //! Keep the clips live: the same row can be scrolled between submissions.
-use crate::{Brush, ItemKind, Paint, Prop, Rect, Renderer, Value, brush_paint, rectangle};
+use crate::{Brush, ItemKind, Paint, Prop, Rect, Renderer, brush_paint, rectangle};
 use std::{collections::HashMap, rc::Rc};
 use xrack_layout::LayoutNode;
 use xrack_runtime::{Node, SharedNodeIdentity};
@@ -71,12 +71,7 @@ impl Fill {
         })
     }
     fn draw(&self, gpu: &mut Renderer) {
-        if self.radii == [0.; 4] {
-            rectangle::fill_surface(&mut gpu.canvas, self.bounds, self.radii, self.paint.clone());
-        } else {
-            let path = gpu.surface_paths.get(self.bounds, self.radii, 0.);
-            gpu.canvas.fill_path(path, &self.paint);
-        }
+        gpu.paint_surface_layer(self.bounds, self.radii, 0., self.paint.clone());
     }
 }
 
@@ -108,7 +103,7 @@ impl Stack {
             }
             // Solids and images have their own batching and coverage rules.
             if !child.children.is_empty()
-                || !matches!(child.properties.get(Prop::BACKGROUND), Some(Value::Brush(brush)) if !matches!(brush, Brush::Solid(_)))
+                || !matches!(child.properties.get(Prop::BACKGROUND), Some(xrack_runtime::PropertyRef::Brush(brush)) if !matches!(brush, Brush::Solid(_)))
             {
                 return None;
             }

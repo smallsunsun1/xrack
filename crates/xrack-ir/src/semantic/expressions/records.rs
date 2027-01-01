@@ -7,10 +7,8 @@ pub(super) fn translation(
     owner: &str,
     span: Span,
 ) -> Result<ir::Expr> {
-    let id = serde_json::from_str::<String>(id).map_err(|error| Diagnostic {
-        span,
-        message: format!("invalid translation ID: {error}"),
-    })?;
+    let id = serde_json::from_str::<String>(id)
+        .map_err(|error| Diagnostic::new(span, format!("invalid translation ID: {error}")))?;
     if !id.starts_with(|c: char| c.is_ascii_alphabetic())
         || !id
             .bytes()
@@ -38,10 +36,8 @@ pub(super) fn translation(
         args.push(value);
     }
     Ok(ir::Expr {
-        value: serde_json::to_string(&(id, names)).map_err(|error| Diagnostic {
-            span,
-            message: error.to_string(),
-        })?,
+        value: serde_json::to_string(&(id, names))
+            .map_err(|error| Diagnostic::new(span, error.to_string()))?,
         ..ir::Expr::operation("translate", Type::String, args, span)
     })
 }
@@ -141,10 +137,7 @@ pub(super) fn record(
         scope
             .records
             .get(name)
-            .ok_or_else(|| Diagnostic {
-                span,
-                message: format!("unknown record `{name}`"),
-            })?
+            .ok_or_else(|| Diagnostic::new(span, format!("unknown record `{name}`")))?
             .fields
             .iter()
             .map(|field| (field.name.as_str(), field.ty.clone()))
@@ -178,9 +171,11 @@ pub(super) fn record(
                 let (_, ty) = schema
                     .iter()
                     .find(|(name, _)| *name == field.name)
-                    .ok_or_else(|| Diagnostic {
-                        span: field.span,
-                        message: format!("unknown record field `{}`", field.name),
+                    .ok_or_else(|| {
+                        Diagnostic::new(
+                            field.span,
+                            format!("unknown record field `{}`", field.name),
+                        )
                     })?;
                 expression_as(&field.value, scope, owner, ty.clone())
             })
@@ -221,10 +216,9 @@ pub(super) fn record(
                     return Ok(ir::Expr::operation("default_record", ty, vec![], span));
                 }
             }
-            let value = values.remove(field).ok_or_else(|| Diagnostic {
-                span,
-                message: format!("missing record field `{field}`"),
-            })?;
+            let value = values
+                .remove(field)
+                .ok_or_else(|| Diagnostic::new(span, format!("missing record field `{field}`")))?;
             expression_as(value, scope, owner, ty)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -250,10 +244,7 @@ pub(super) fn enum_value(
         .records
         .get(name)
         .filter(|record| !record.variants.is_empty())
-        .ok_or_else(|| Diagnostic {
-            span,
-            message: format!("unknown enum {name}"),
-        })?;
+        .ok_or_else(|| Diagnostic::new(span, format!("unknown enum {name}")))?;
     let (index, declaration) = enum_variant(scope, definition, variant)?;
     scope.reference(span, "", 0, definition.span, &definition.name);
     if *shape != declaration.shape || fields.len() != declaration.fields.len() {
@@ -279,9 +270,8 @@ pub(super) fn enum_value(
             .fields
             .iter()
             .find(|target| target.name == field.name)
-            .ok_or_else(|| Diagnostic {
-                span: field.span,
-                message: format!("unknown payload field {}", field.name),
+            .ok_or_else(|| {
+                Diagnostic::new(field.span, format!("unknown payload field {}", field.name))
             })?;
         if *shape == ast::EnumShape::Named {
             scope.reference(field.span, &field.name, 0, target.span, &field.name);
@@ -298,10 +288,8 @@ pub(super) fn enum_value(
         .map(|field| field.name.as_str())
         .collect::<Vec<_>>();
     Ok(ir::Expr {
-        value: serde_json::to_string(&(index, field_order)).map_err(|error| Diagnostic {
-            span,
-            message: error.to_string(),
-        })?,
+        value: serde_json::to_string(&(index, field_order))
+            .map_err(|error| Diagnostic::new(span, error.to_string()))?,
         ..ir::Expr::operation("enum_construct", Type::Record(name.into()), values, span)
     })
 }

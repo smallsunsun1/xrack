@@ -47,6 +47,7 @@ struct Turn<'a, S: ParallelSession> {
     slot: &'a mut Slot<S>,
     steps: u32,
     report: WorldReport,
+    committed: Option<FixedTime>,
     boundary: Option<(FixedTime, S::Boundary)>,
     error: Option<GameError>,
 }
@@ -54,8 +55,8 @@ struct Turn<'a, S: ParallelSession> {
 impl<S: ParallelSession> Turn<'_, S> {
     fn start(&mut self) -> Result<(), GameError> {
         let session = &mut self.slot.session;
-        session.app_mut().schedule.validate()?;
-        let next = session.clock().next_tick()?;
+        let next = session.app_mut().validate_tick()?;
+        self.committed = Some(session.clock());
         self.boundary = Some((next, session.begin_tick(next)?));
         Ok(())
     }
@@ -63,18 +64,22 @@ impl<S: ParallelSession> Turn<'_, S> {
         let Some((next, data)) = self.boundary.take() else {
             return Ok(());
         };
-        self.slot.session.end_tick(next, data)?;
-        if self.slot.session.clock() != next {
-            return Err(GameError::Host(
-                "Parallel world did not advance one fixed tick".into(),
-            ));
-        }
-        self.report.steps += 1;
-        self.steps -= 1;
-        if self.slot.session.is_paused() {
-            self.steps = 0;
-        }
-        Ok(())
+        let outcome = self.slot.session.end_tick(next, data);
+        crate::session::after_simulation(outcome, || {
+            self.slot.session.app().ensure_committed()?;
+            if self.slot.session.clock() != next {
+                return Err(GameError::Host(
+                    "Parallel world did not advance one fixed tick".into(),
+                ));
+            }
+            self.committed = None;
+            self.report.steps += 1;
+            self.steps -= 1;
+            if self.slot.session.is_paused() {
+                self.steps = 0;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -138,13 +143,12 @@ impl<S: ParallelSession> WorldSet<S> {
                 debug_assert_eq!(id, p.id);
                 let mut report = WorldReport::default();
                 let mut steps = 0;
-                let result = p.plan.and_then(|plan| {
+                let result = p.plan.map(|plan| {
                     report.dropped = plan.dropped;
                     steps = plan.steps;
                     if steps > 0 {
-                        slot.deliver(p.mail, &mut report)?;
+                        slot.deliver(p.mail, &mut report);
                     }
-                    Ok(())
                 });
                 if let Err(e) = result {
                     slot.fail(&mut report, e);
@@ -154,6 +158,7 @@ impl<S: ParallelSession> WorldSet<S> {
                     slot,
                     steps,
                     report,
+                    committed: None,
                     boundary: None,
                     error: None,
                 }
@@ -178,7 +183,10 @@ impl<S: ParallelSession> WorldSet<S> {
             for turn in &mut turns {
                 if let Some(cause) = turn.error.take().or_else(|| turn.finish().err()) {
                     turn.boundary = None;
-                    turn.slot.session.abort_tick();
+                    if let Some(previous) = turn.committed.take() {
+                        turn.slot.session.app_mut().fail_tick(previous);
+                        turn.slot.session.abort_tick();
+                    }
                     turn.slot.fail(&mut turn.report, cause);
                     turn.steps = 0;
                 }

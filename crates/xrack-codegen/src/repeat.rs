@@ -292,7 +292,7 @@ impl<'a> Generator<'a> {
                     if let Some(__xr_cell) = #child.child_at_mut(#column)
                         && __xr_cell.is_visible()
                     {
-                        __xr_cell.properties.insert("table-delegate-cell", true.into());
+                        __xr_cell.write_input("table-delegate-cell", true);
                     }
                 });
             }

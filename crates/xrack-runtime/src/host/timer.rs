@@ -1,3 +1,4 @@
+pub use crate::data::TimerCommand;
 use crate::{
     Property, component::dynamic_children::component_handle_cutoff,
     scene::canvas::CanvasFrameDeliveryScope,
@@ -11,25 +12,6 @@ use std::{
     time::Duration,
 };
 use web_time::Instant;
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TimerCommand {
-    Start,
-    Stop,
-    Restart,
-}
-
-impl TimerCommand {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "start" => Self::Start,
-            "stop" => Self::Stop,
-            "restart" => Self::Restart,
-            _ => return None,
-        })
-    }
-}
 
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

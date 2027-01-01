@@ -172,16 +172,14 @@ fn indexed_mesh_keeps_screen_and_layer_placement_and_opacity() {
     renderer.set_render_thread(true).unwrap();
     let handles = [GeometryHandle::default(), GeometryHandle::default()];
     let mut scene = Node::new(ItemKind::Window, None);
-    scene.set_property("background", Color(0x000000ff).into());
+    scene.write_input("background", Color(0x000000ff));
     for (index, handle) in handles.iter().enumerate() {
         let mut node = Node::new(ItemKind::CustomItem, None);
         node.set_geometry_handle(handle);
-        node.set_property("implementation", "test.mesh-placement".to_owned().into());
-        node.set_property(
+        node.write_input("implementation", "test.mesh-placement".to_owned());
+        node.write_input(
             "data",
-            (if index == 0 { "image" } else { "blue" })
-                .to_owned()
-                .into(),
+            (if index == 0 { "image" } else { "blue" }).to_owned(),
         );
         for (k, v) in [
             ("x", 12. + 90. * index as f64),
@@ -189,12 +187,12 @@ fn indexed_mesh_keeps_screen_and_layer_placement_and_opacity() {
             ("width", 80.),
             ("height", 40.),
         ] {
-            node.set_property(k, Length(v).into());
+            node.write_input(k, Length(v));
         }
-        scene.children.push(node);
+        scene.push_child(node);
     }
     for (scale, opacity) in [(1., 1.), (2., 0.5), (2., 1.)] {
-        scene.children[0].set_property("opacity", xrack_runtime::Value::Float(opacity));
+        scene.children_mut()[0].write_input("opacity", opacity);
         let shot = renderer
             .snapshot(
                 &scene,
@@ -220,13 +218,13 @@ fn indexed_mesh_keeps_screen_and_layer_placement_and_opacity() {
         assert_eq!(pixel(110., 31.), [0, 0, 255, 255]);
         assert_eq!(renderer.subtree_geometry_stats().mesh_uploads, 1);
     }
-    scene.children[0].set_property("x", Length(17.).into());
+    scene.children_mut()[0].write_input("x", Length(17.));
     let moved = renderer
         .snapshot(&scene, 200, 80, 1., &Interaction::default())
         .unwrap();
     assert_eq!(moved.pixel(14, 20), Some([0, 0, 0, 255]));
     assert_eq!(moved.pixel(24, 17), Some([0, 255, 0, 255]));
-    scene.children[0].set_property("transform-rotation", 180_f64.into());
+    scene.children_mut()[0].write_input("transform-rotation", 180_f64);
     let rotated = renderer
         .snapshot(&scene, 200, 80, 1., &Interaction::default())
         .unwrap();
@@ -288,16 +286,16 @@ fn patch_indexed_mesh_and_update_wgsl_without_mutating_other_frames() {
             .unwrap();
     let mut renderer = test_renderer().unwrap();
     let mut scene = Node::new(ItemKind::Window, None);
-    scene.set_property("background", Color(0x000000ff).into());
+    scene.write_input("background", Color(0x000000ff));
     let handle = GeometryHandle::default();
     let mut node = Node::new(ItemKind::CustomItem, None);
     node.set_geometry_handle(&handle);
-    node.set_property("implementation", NAME.to_owned().into());
-    node.set_property("width", Length(80.).into());
-    node.set_property("height", Length(40.).into());
-    scene.children.push(node);
+    node.write_input("implementation", NAME.to_owned());
+    node.write_input("width", Length(80.));
+    node.write_input("height", Length(40.));
+    scene.push_child(node);
     for revision in 0..5 {
-        scene.children[0].set_property("revision", Value::Int(revision));
+        scene.children_mut()[0].write_input("revision", revision);
         let shot = renderer
             .snapshot(&scene, 100, 60, 1., &Interaction::default())
             .unwrap();

@@ -74,7 +74,7 @@ impl Instance {
             unreachable!("calendar cell state")
         };
         let rendered = cells.try_render(node, |cell| self.render_calendar_cell(template, cell))?;
-        node.children.push(rendered);
+        node.push_child(rendered);
         Ok(())
     }
 

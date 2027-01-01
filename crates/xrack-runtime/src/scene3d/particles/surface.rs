@@ -8,7 +8,7 @@ use std::{
 use nalgebra::Vector3;
 
 use crate::{
-    Point3D, Value, VecModel, Vector3D,
+    Point3D, VecModel, Vector3D,
     scene3d::hierarchy::rest_mesh_objects,
     scene3d::{
         MAX_IMPORTED_VERTICES, MeshAsset, ParticlePointCloud, SceneLightScope, SceneModel,
@@ -158,10 +158,10 @@ pub(crate) struct ParticleSceneShape {
 }
 
 impl ParticleSceneShape {
-    pub(crate) fn record_exclusions(value: Option<&Value>) -> VecModel<String> {
+    pub(crate) fn record_exclusions(value: Option<crate::PropertyRef<'_>>) -> VecModel<String> {
         match value {
-            Some(Value::StringList(names)) => names.clone().into(),
-            Some(Value::StringModel(names)) => names.clone(),
+            Some(crate::PropertyRef::StringList(names)) => names.clone().into(),
+            Some(crate::PropertyRef::StringModel(names)) => names.clone(),
             _ => VecModel::default(),
         }
     }

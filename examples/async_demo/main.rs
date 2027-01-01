@@ -15,7 +15,7 @@ use xrack_platform_winit::{
     FrameProfileOptions, PresentationProfile, run_with_frame_profile, spawn_local,
 };
 use xrack_runtime::{
-    Component, WindowInspector,
+    Component, ComponentExt, WindowInspector,
     action_trace::{self, TimingKind},
     ui_trace::{Buffer, TARGET},
 };

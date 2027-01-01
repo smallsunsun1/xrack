@@ -47,6 +47,9 @@ pub(super) enum Projection {
     Plain,
     Spatial,
     List(Rc<Mount>),
+    Wheel,
+    Time,
+    StyledEditor,
     Clock(Rc<Mount>),
 }
 
@@ -56,6 +59,19 @@ impl Projection {
             ItemKind::SceneView3D => Self::Spatial,
             ItemKind::CustomItem => Self::Custom,
             ItemKind::StandardListView => Self::List(mount.clone()),
+            ItemKind::TimePicker => Self::Time,
+            kind if xrack_runtime::is_multiline_text_input(kind)
+                && mount
+                    .listeners
+                    .borrow()
+                    .writers
+                    .contains_key("styled-content") =>
+            {
+                Self::StyledEditor
+            }
+            kind if kind.behavior() == xrack_runtime::ControlBehavior::WheelSelection => {
+                Self::Wheel
+            }
             kind if is_clock(kind) => {
                 // TimerQueue breaks deadline ties by slot ID. Allocate the
                 // slot in mount order, even for deferred registrations.
@@ -73,6 +89,24 @@ impl Projection {
             Self::Spatial => app.prepare_spatial(node),
             Self::Clock(mount) => mount.register(node, window),
             Self::List(mount) => mount.project_list(node),
+            Self::Time => {
+                let time = node.time("time").unwrap_or_default();
+                xrack_runtime::TimePickerOptions::from_node(node).populate(node, time);
+            }
+            Self::StyledEditor => {
+                if let Some(text) = node.styled_text("styled-content").cloned() {
+                    node.set_editable_styled_text(text);
+                }
+            }
+            Self::Wheel => {
+                if let Some(xrack_runtime::PropertyValue::StringModel(items)) =
+                    node.remove_input("model")
+                {
+                    node.set_tumbler_items(xrack_runtime::TumblerItems::new(Rc::unwrap_or_clone(
+                        items,
+                    )));
+                }
+            }
         }
     }
 }

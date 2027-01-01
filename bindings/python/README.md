@@ -103,7 +103,17 @@ enum variants. A property declared as `[SearchRow]` appears as
 convert the generated values into XRack records. The same typed values can be
 passed to generated callback wrappers. Existing void callback handlers can
 still return a coroutine. The explicit `ui.record_model("rows")` API provides
-live row-level updates through native records.
+live row-level updates through native records. A model follows replacements of its
+owning property. Use `model.key(index)` and `model.index_of(key)` across insertions
+and `model.move_row(source, destination)`. Removing the row or replacing the
+entire list invalidates the old key.
+
+For an exported global, `Schedule.day` is available through
+`ui.get("Schedule.day")` or the generated `ui.schedule_day` property.
+Callbacks, functions, signals and models use the same qualification rules.
+The generated record codec preserves the element type of empty integer
+and date lists, including fields nested inside enum payloads. See the
+[SDK matrix](../host/README.md) for portable values and per-host features.
 
 Run `bazel test //bindings/python:typed_records_test` for the nested-record
 and enum-payload example shared with the C++ bindings.

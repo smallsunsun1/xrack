@@ -110,7 +110,7 @@ pub(super) fn bind_stage(
     let mut ui = Tidelight::new();
     let context = xrack_runtime::LocaleContext::default();
     context.set_locale(locale)?;
-    xrack_runtime::Component::set_locale_context(&ui, context);
+    xrack_runtime::ComponentExt::set_locale_context(&ui, context);
     ui.set_canvas(name);
     ui.set_mode(6);
     ui.set_realtime(realtime);

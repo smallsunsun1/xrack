@@ -315,11 +315,8 @@ impl CallbackResolver<'_, '_> {
                 event.parameters,
                 xrack_syntax::item_schema::EventParameters::SceneDelegate
             ) {
-                let delegate =
-                    scene_repeater_delegate(element.members).ok_or_else(|| Diagnostic {
-                        span,
-                        message: "invalid Repeater3D delegate".into(),
-                    })?;
+                let delegate = scene_repeater_delegate(element.members)
+                    .ok_or_else(|| Diagnostic::new(span, "invalid Repeater3D delegate".into()))?;
                 builtins::scene_repeater_event_types(delegate).to_vec()
             } else {
                 event_parameters(

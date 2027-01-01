@@ -34,10 +34,10 @@ pub fn repeat_scene(children: Vec<Node>, positioned: bool) -> Node {
     } else {
         "VerticalLayout"
     };
-    let mut scene = Node::new(kind, None);
-    scene.repeat_group = true;
-    scene.children = children;
-    scene
+    Node::builder(kind, None)
+        .repeat_group()
+        .children(children)
+        .build()
 }
 
 struct Row<Model: ListModel, State> {
@@ -536,7 +536,7 @@ mod tests {
                 false,
                 |_, ctx, _| {
                     let mut n = Node::new("Rectangle", None);
-                    n.properties.insert("x", crate::Value::Int(ctx.item()));
+                    n.write_input("x", crate::Length(ctx.item() as f64));
                     n
                 },
             )
@@ -546,7 +546,7 @@ mod tests {
             first.repeat_view().translation_sample.as_deref(),
             Some(&sample)
         );
-        assert_eq!(first.children[0].int("x"), Some(1));
+        assert_eq!(first.children[0].length("x"), Some(1.0));
         rows.set_row(0, 9);
         let changed = render();
         assert!(changed.repeat_view().translation_sample.is_none());
@@ -554,7 +554,7 @@ mod tests {
             first.repeat_view().translation_sample.as_deref(),
             Some(&sample)
         );
-        assert_eq!(changed.children[0].int("x"), Some(9));
+        assert_eq!(changed.children[0].length("x"), Some(9.0));
         rows.set_translation_sample(Some(sample.clone()));
         rows.move_row(0, 1);
         assert!(render().repeat_view().translation_sample.is_none());
@@ -578,9 +578,9 @@ mod tests {
                 |_, row, _| {
                     visits.set(visits.get() + 1);
                     let mut node = Node::new("Rectangle", None);
-                    node.set_property(
+                    node.write_input(
                         crate::PropertyId::X,
-                        crate::Value::Int(row.item() + offset.get(|| 0)),
+                        crate::Length((row.item() + offset.get(|| 0)) as f64),
                     );
                     node
                 },
@@ -591,14 +591,14 @@ mod tests {
         rows.set_row(1, 7);
         let next = render();
         assert_eq!(visits.get(), 4);
-        assert_eq!(next.children[1].int("x"), Some(7));
-        assert_eq!(first.children[1].int("x"), Some(2));
+        assert_eq!(next.children[1].length("x"), Some(7.0));
+        assert_eq!(first.children[1].length("x"), Some(2.0));
         offset.set(10);
-        assert_eq!(render().children[2].int("x"), Some(13));
+        assert_eq!(render().children[2].length("x"), Some(13.0));
         rows.move_row(0, 2);
         let moved = render();
         assert_eq!(moved.children[2].row_key, first.children[0].row_key);
-        assert_eq!(moved.children[2].int("x"), Some(11));
+        assert_eq!(moved.children[2].length("x"), Some(11.0));
         rows.clear();
         assert!(render().children.is_empty());
     }
@@ -612,7 +612,7 @@ mod tests {
             repeat.render_resolved_indices(&model, indices.iter().copied(), |index, _, _| {
                 visits.set(visits.get() + 1);
                 let mut node = Node::new("Rectangle", None);
-                node.set_property("x", crate::Value::Int(index as i64));
+                node.write_input("x", crate::Length(index as f64));
                 node
             })
         };
@@ -624,9 +624,9 @@ mod tests {
         assert_eq!(
             projected
                 .iter()
-                .filter_map(|n| n.int("x"))
+                .filter_map(|n| n.length("x"))
                 .collect::<Vec<_>>(),
-            [2, 3, 7, 3, 0]
+            [2., 3., 7., 3., 0.]
         );
         assert_eq!(visits.get(), 6);
         assert!(draw(&[8, usize::MAX]).is_empty());

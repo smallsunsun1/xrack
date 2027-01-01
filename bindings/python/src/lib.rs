@@ -17,7 +17,7 @@ use std::{
 };
 use values::{PythonValue, RecordModel, StringModel, type_name};
 use xrack_interpreter::{
-    HostValue, Program, ReloadableInstance, ValueType,
+    HostValue, Instance, Program, ReloadableInstance, ValueType,
     live::{LiveComponent, LiveUi, PreparedUi, imported_sources, source_text},
 };
 use xrack_platform_winit::DesktopWindow;
@@ -174,53 +174,37 @@ impl PyComponent {
     }
 
     fn record_model(&self, name: &str) -> PyResult<RecordModel> {
-        self.writable_type(name)?;
-        let model = self
-            .instance
-            .current()
-            .record_model(name)
-            .map_err(runtime_error)?;
-        let instance = self.instance.as_weak();
-        let property = name.to_owned();
-        Ok(RecordModel::new(model, move |row| {
-            let instance = instance
-                .upgrade()
-                .ok_or_else(|| PyRuntimeError::new_err("XRack component was closed"))?;
-            instance
-                .current()
-                .validate_record_row(&property, row)
-                .map_err(runtime_error)
-        }))
+        let (owner, member, _) = self.writable_property(name)?;
+        owner.record_model(member).map_err(runtime_error)?;
+        Ok(RecordModel::new(&self.instance, name))
     }
 
     fn get(&self, name: &str) -> PyResult<PythonValue> {
-        self.instance
-            .current()
-            .get_snapshot(name)
+        let (owner, member) = self.member(name)?;
+        owner
+            .get_snapshot(member)
             .map(PythonValue)
             .map_err(runtime_error)
     }
 
     fn string_model(&self, name: &str) -> PyResult<StringModel> {
-        self.writable_type(name)?;
-        self.instance
-            .current()
-            .string_model(name)
+        let (owner, member, _) = self.writable_property(name)?;
+        owner
+            .string_model(member)
             .map(StringModel)
             .map_err(runtime_error)
     }
 
     fn set(&self, name: &str, value: PythonValue) -> PyResult<()> {
-        let ty = self.writable_type(name)?;
-        self.instance
-            .current()
-            .set(name, value.into_for(&ty)?)
+        let (owner, member, ty) = self.writable_property(name)?;
+        owner
+            .set(member, value.into_for(&ty)?)
             .map_err(runtime_error)
     }
 
     fn reset(&self, name: &str) -> PyResult<()> {
-        self.writable_type(name)?;
-        self.instance.current().reset(name).map_err(runtime_error)
+        let (owner, member, _) = self.writable_property(name)?;
+        owner.reset(member).map_err(runtime_error)
     }
 
     fn signals(&self) -> Vec<(String, Vec<String>)> {
@@ -303,9 +287,9 @@ impl PyComponent {
             .zip(types)
             .map(|(value, ty)| value.into_for(&ty))
             .collect::<PyResult<Vec<_>>>()?;
-        self.instance
-            .current()
-            .invoke(name, &arguments)
+        let (owner, member) = self.member(name)?;
+        owner
+            .invoke(member, &arguments)
             .map(|value| value.map(PythonValue))
             .map_err(runtime_error)
     }
@@ -348,12 +332,17 @@ impl PyComponent {
 }
 
 impl PyComponent {
-    fn writable_type(&self, name: &str) -> PyResult<ValueType> {
-        let (_, ty, writable) = self
-            .instance
+    fn member<'a>(&self, name: &'a str) -> PyResult<(Instance, &'a str)> {
+        self.instance
             .current()
+            .host_member(name)
+            .map_err(runtime_error)
+    }
+    fn writable_property<'a>(&self, name: &'a str) -> PyResult<(Instance, &'a str, ValueType)> {
+        let (owner, member) = self.member(name)?;
+        let (_, ty, writable) = owner
             .properties()
-            .find(|(property, _, _)| *property == name)
+            .find(|(property, _, _)| *property == member)
             .ok_or_else(|| {
                 PyAttributeError::new_err(format!("unknown public property {name:?}"))
             })?;
@@ -362,14 +351,14 @@ impl PyComponent {
                 "property {name:?} is read-only"
             )));
         }
-        Ok(ty)
+        Ok((owner, member, ty))
     }
 
     fn signature(&self, name: &str) -> PyResult<(Vec<ValueType>, Option<ValueType>)> {
-        self.instance
-            .current()
+        let (owner, member) = self.member(name)?;
+        owner
             .callbacks()
-            .find(|(callback, _, _)| *callback == name)
+            .find(|(callback, _, _)| *callback == member)
             .map(|(_, arguments, result)| (arguments.to_vec(), result))
             .ok_or_else(|| PyAttributeError::new_err(format!("unknown callback {name:?}")))
     }
@@ -397,7 +386,7 @@ fn interface_json(py: Python<'_>, path: PathBuf) -> PyResult<String> {
     )
     .map_err(runtime_error)?;
     xrack_compiler::host_interface(&prepared.module)
-        .map(|interface| interface.to_string())
+        .and_then(|interface| interface.to_json())
         .map_err(runtime_error)
 }
 

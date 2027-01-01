@@ -1,44 +1,17 @@
 //! Reproducible sharded input bundles. Fingerprints detect changed files.
 //! Remote packages still need an authenticated distribution channel.
 use crate::AssetDatabase;
-use serde::{Deserialize, Serialize};
+pub use crate::project::CookIndex;
+use crate::project::{
+    BundleReader,
+    bundle::{INDEX, Stamp, bad, hash, read, valid},
+};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-const INDEX: &str = "bundle.json";
-const MAX: usize = 16 * 1024 * 1024;
-fn bad(s: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, s)
-}
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct Stamp(u64, u64);
-fn hash(mut input: impl Read, mut output: impl Write) -> io::Result<Stamp> {
-    let mut buf = [0; 32768];
-    let mut hash = 0xcbf29ce484222325u64;
-    let mut bytes = 0;
-    loop {
-        let n = input.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        for &b in &buf[..n] {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
-        }
-        bytes += n as u64;
-        output.write_all(&buf[..n])?;
-    }
-    Ok(Stamp(bytes, hash))
-}
-fn read(root: &Path, path: &Path) -> io::Result<File> {
-    let p = root.join(path).canonicalize()?;
-    if !p.starts_with(root) || !p.is_file() {
-        return Err(bad("input outside bundle root"));
-    }
-    File::open(p)
-}
 fn input<'a>(
     root: &Path,
     path: &Path,
@@ -48,11 +21,6 @@ fn input<'a>(
         Some(data) => Ok(Box::new(data.as_slice())),
         None => Ok(Box::new(read(root, path)?)),
     }
-}
-fn valid(p: &Path) -> bool {
-    crate::database::safe(p)
-        && p.to_str()
-            .is_some_and(|s| s.split('/').all(|c| !matches!(c, "" | "." | "..")))
 }
 // Publish a finished tree in one rename on the destination volume. Readers
 // must never discover a partially installed build, even during a slow fetch.
@@ -113,14 +81,6 @@ impl Drop for Staging {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct CookIndex {
-    version: u32,
-    profile: String,
-    files: BTreeMap<PathBuf, Stamp>,
-    deps: BTreeMap<String, BTreeSet<PathBuf>>,
-}
 impl CookIndex {
     pub fn build(db: &AssetDatabase, root: &Path, profile: &str) -> io::Result<Self> {
         Self::shard(db, root, profile, 0, 1)
@@ -205,98 +165,6 @@ impl CookIndex {
         }
         Ok(result)
     }
-    fn validate(&self) -> io::Result<()> {
-        if self.version != 1 || self.profile.trim().is_empty() || self.profile.len() > 128 {
-            return Err(bad("invalid cook index"));
-        }
-        let mut names = BTreeMap::new();
-        for path in self.files.keys() {
-            if !valid(path) {
-                return Err(bad("invalid bundle path"));
-            }
-            for name in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
-                let key = name.to_string_lossy().to_lowercase();
-                let file = name == path;
-                if names
-                    .insert(key, (name, file))
-                    .is_some_and(|old| old != (name, file))
-                {
-                    return Err(bad("conflicting bundle paths"));
-                }
-            }
-        }
-        let mut unique = BTreeSet::new();
-        for (key, paths) in &self.deps {
-            if key.trim().is_empty() || paths.is_empty() {
-                return Err(bad("invalid bundle key"));
-            }
-            for p in paths {
-                if !valid(p) || !self.files.contains_key(p) {
-                    return Err(bad("invalid bundle dependency"));
-                }
-                unique.insert(p);
-            }
-        }
-        if unique.len() != self.files.len() {
-            return Err(bad("orphan input"));
-        }
-        Ok(())
-    }
-    pub fn encode(&self) -> io::Result<Vec<u8>> {
-        self.validate()?;
-        let data = serde_json::to_vec(self)?;
-        if data.len() > MAX {
-            return Err(bad("oversized index"));
-        }
-        Ok(data)
-    }
-    pub fn decode(data: &[u8]) -> io::Result<Self> {
-        if data.len() > MAX {
-            return Err(bad("oversized index"));
-        }
-        let index: Self = serde_json::from_slice(data)?;
-        index.validate()?;
-        Ok(index)
-    }
-    pub fn read(dir: &Path) -> io::Result<Self> {
-        let mut bytes = Vec::new();
-        read(&dir.canonicalize()?, Path::new(INDEX))?
-            .take(MAX as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        Self::decode(&bytes)
-    }
-    pub fn changed_keys(&self, old: &Self) -> BTreeSet<String> {
-        self.deps
-            .keys()
-            .chain(old.deps.keys())
-            .filter(|k| {
-                self.profile != old.profile
-                    || self.deps.get(*k) != old.deps.get(*k)
-                    || self.deps.get(*k).is_some_and(|paths| {
-                        paths.iter().any(|p| self.files.get(p) != old.files.get(p))
-                    })
-            })
-            .cloned()
-            .collect()
-    }
-    pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.files.keys().map(PathBuf::as_path)
-    }
-    pub fn profile(&self) -> &str {
-        &self.profile
-    }
-    /// Verify all declared payloads in an installed tree, including files
-    /// shared between several keys. The index must come from a trusted host.
-    pub fn verify(&self, installed: &Path) -> io::Result<()> {
-        let root = installed.canonicalize()?;
-        for (path, stamp) in &self.files {
-            let input = read(&root, path)?.take(stamp.0.saturating_add(1));
-            if hash(input, io::sink())? != *stamp {
-                return Err(bad("installed input does not match index"));
-            }
-        }
-        Ok(())
-    }
     /// Stream a complete installation from an authenticated manifest. The
     /// callback opens only changed payloads. The budget includes reused bytes,
     /// because an active tree is never overwritten or hard-linked to a patch.
@@ -326,9 +194,6 @@ impl CookIndex {
             };
             Ok(Some(stream))
         })
-    }
-    pub fn file_count(&self) -> usize {
-        self.files.len()
     }
     /// Publish only changed files. The manifest describes the entire target.
     pub fn publish(&self, root: &Path, previous: Option<&Self>, out: &Path) -> io::Result<usize> {
@@ -371,20 +236,12 @@ impl CookIndex {
     }
     /// Verify and assemble a new tree. Removed entries do not carry over.
     pub fn install(bundle: &Path, base: Option<&Path>, out: &Path) -> io::Result<usize> {
-        let index = Self::read(bundle)?;
-        let root = bundle.canonicalize()?;
-        let base = base.map(Path::canonicalize).transpose()?;
-        index.copy_into(out, None, |path, _| {
-            let f = match read(&root, &Path::new("payload").join(path)) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => read(
-                    base.as_deref().ok_or_else(|| bad("missing patch base"))?,
-                    path,
-                )?,
-                other => other?,
-            };
-            Ok(Some(f))
-        })
+        let source = BundleReader::open(bundle, base)?;
+        source
+            .index()
+            .copy_into(out, None, |path, _| source.payload(path).map(Some))
     }
+
     fn copy_into<R: Read>(
         &self,
         out: &Path,
@@ -426,6 +283,7 @@ impl CookIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     #[test]
     fn shards_delta_install_and_corruption() -> io::Result<()> {
         let root = std::env::temp_dir().join(format!("cook-{}", std::process::id()));
@@ -453,6 +311,19 @@ mod tests {
         assert_eq!(second.changed_keys(&first).len(), 2);
         let patch = root.join("patch");
         assert_eq!(second.publish(&root, Some(&first), &patch)?, 1);
+        let direct = BundleReader::open(&patch, Some(&base))?;
+        assert_eq!(direct.read("a", 1)?, b"a");
+        assert_eq!(direct.read("shared", 2)?, b"v2");
+        assert!(direct.read("shared", 1).is_err());
+        assert!(direct.read("../a", 100).is_err());
+        assert!(direct.read("./a", 100).is_err());
+        assert!(direct.read("not_declared", 100).is_err());
+        assert!(BundleReader::open(&patch, None)?.read("b", 8).is_err());
+        fs::write(base.join("b"), "x")?;
+        assert!(direct.read("b", 1).is_err());
+        // A corrupt peer does not prevent reading an independent level.
+        assert_eq!(direct.read("a", 1)?, b"a");
+        fs::write(base.join("b"), "b")?;
         CookIndex::install(&patch, Some(&base), &root.join("new"))?;
         assert_eq!(fs::read(root.join("new/shared"))?, b"v2");
         let mut requested = Vec::new();

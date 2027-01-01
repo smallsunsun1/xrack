@@ -1,7 +1,7 @@
 //! Bridge ECS projection and authored scene trees without editing the UI's
 //! own extension list. Only the path to the selected viewport is copied.
 use super::*;
-use crate::runtime::{Component, ItemKind, Node, Value};
+use crate::runtime::{Component, ItemKind, Node};
 
 pub(super) fn locate(root: &Node, target: Option<&str>) -> Result<Vec<usize>, String> {
     fn walk(
@@ -58,8 +58,7 @@ pub(super) fn bind_at(root: &mut Node, path: &[usize], names: Vec<String>) -> Re
             extensions.push(name);
         }
     }
-    view.properties
-        .insert("render-extensions", Value::StringList(extensions));
+    view.write_input("render-extensions", extensions);
     Ok(())
 }
 
@@ -96,10 +95,9 @@ mod tests {
     fn automatic_mount_is_scoped_and_preserves_the_source() {
         let mut root = Node::new("Window", None);
         let mut a = Node::new("SceneView3D", Some("one"));
-        a.properties
-            .insert("render-extensions", Value::StringList(vec!["tools".into()]));
-        root.children.push(a);
-        root.children.push(Node::new("SceneView3D", Some("two")));
+        a.write_input("render-extensions", vec!["tools".to_owned()]);
+        root.push_child(a);
+        root.push_child(Node::new("SceneView3D", Some("two")));
         assert!(bind(&root, None, vec!["asset".into()]).is_err());
         assert!(bind(&root, Some("missing"), vec!["asset".into()]).is_err());
         let bound = bind(&root, Some("one"), vec!["asset".into(), "tools".into()]).unwrap();

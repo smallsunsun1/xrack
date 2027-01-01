@@ -14,11 +14,11 @@ pub(super) fn ty(t: &Type) -> TokenStream {
         Type::ColorScheme => quote!(::xrack_runtime::ColorScheme),
         Type::Length => quote!(::xrack_runtime::Length),
         Type::Color => quote!(::xrack_runtime::Color),
+        Type::IntList => quote!(::xrack_runtime::VecModel<::core::primitive::i64>),
+        Type::StringList => quote!(::xrack_runtime::VecModel<::std::string::String>),
+        Type::DateList => quote!(::xrack_runtime::VecModel<::xrack_runtime::Date>),
         // End generated host types
         Type::StyledText => quote!(::xrack_runtime::StyledText),
-        Type::IntList => quote!(::xrack_runtime::VecModel<::core::primitive::i64>),
-        Type::DateList => quote!(::xrack_runtime::VecModel<::xrack_runtime::Date>),
-        Type::StringList => quote!(::xrack_runtime::VecModel<::std::string::String>),
         Type::Record(name) => {
             let name = ident(name);
             quote!(#name)
@@ -238,9 +238,9 @@ fn float_literal(value: f64) -> TokenStream {
 }
 
 pub(super) fn literal(spelling: &str, ty: Type) -> Result<TokenStream, String> {
-    use xrack_resources::literal::Literal as XrLiteral;
+    use xrack_mlir::literal::Literal as XrLiteral;
 
-    Ok(match xrack_resources::literal::decode(&ty, spelling)? {
+    Ok(match xrack_mlir::literal::decode(&ty, spelling)? {
         XrLiteral::Int(value) => {
             let number = Literal::i64_suffixed(value);
             quote!(#number)
@@ -251,15 +251,15 @@ pub(super) fn literal(spelling: &str, ty: Type) -> Result<TokenStream, String> {
             quote!(::xrack_runtime::Length(#number))
         }
         XrLiteral::Point2D(value) => {
-            let [x, y] = [value.x.0, value.y.0].map(float_literal);
+            let [x, y] = value.map(float_literal);
             quote!(::xrack_runtime::Point2D::new(::xrack_runtime::Length(#x), ::xrack_runtime::Length(#y)))
         }
         XrLiteral::Point3D(value) => {
-            let [x, y, z] = [value.x, value.y, value.z].map(float_literal);
+            let [x, y, z] = value.map(float_literal);
             quote!(::xrack_runtime::Point3D::new(#x, #y, #z))
         }
         XrLiteral::Vector3D(value) => {
-            let [x, y, z] = [value.x, value.y, value.z].map(float_literal);
+            let [x, y, z] = value.map(float_literal);
             quote!(::xrack_runtime::Vector3D::new(#x, #y, #z))
         }
         XrLiteral::Quaternion3D(value) => {
@@ -300,15 +300,15 @@ pub(super) fn literal(spelling: &str, ty: Type) -> Result<TokenStream, String> {
             })
         }
         XrLiteral::Vector2D(value) => {
-            let [x, y] = [value.x.0, value.y.0].map(float_literal);
+            let [x, y] = value.map(float_literal);
             quote!(::xrack_runtime::Vector2D::new(::xrack_runtime::Length(#x), ::xrack_runtime::Length(#y)))
         }
         XrLiteral::Transform2D(value) => {
-            let coeffs = value.coefficients().map(float_literal);
+            let coeffs = value.map(float_literal);
             quote!(::xrack_runtime::Transform2D::from_coefficients([#(#coeffs),*]))
         }
         XrLiteral::Transform3D(value) => {
-            let coeffs = value.coefficients().map(float_literal);
+            let coeffs = value.map(float_literal);
             quote!(::xrack_runtime::Transform3D::from_coefficients([#(#coeffs),*]))
         }
         XrLiteral::Percent(value) => {
@@ -321,12 +321,12 @@ pub(super) fn literal(spelling: &str, ty: Type) -> Result<TokenStream, String> {
             let rgba = Literal::u32_suffixed(color.0);
             quote!(::xrack_runtime::Color(#rgba))
         }
-        XrLiteral::Enum { rust_variant, .. } => {
+        XrLiteral::Enum(rust_variant) => {
             let variant = format_ident!("{rust_variant}");
             let enum_type = self::ty(&ty);
             quote!(#enum_type::#variant)
         }
-        XrLiteral::Default(_) => {
+        XrLiteral::Default => {
             let ty = self::ty(&ty);
             quote!(<#ty as ::core::default::Default>::default())
         }

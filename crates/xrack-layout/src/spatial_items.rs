@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use xrack_runtime::{
-    ItemKind, Node, Point2D, Value,
+    ItemKind, Node, Point2D,
     scene_effect::{CaptureModels, viewport_models},
     scene3d::{
         SCENE_PANEL_SOURCE_PREFIX, SceneCamera, SceneInputView, SceneModel, ScenePanelBounds,
@@ -79,7 +79,7 @@ fn filtered_panels<'a>(
 ) -> Vec<SpatialItem<'a>> {
     let mut items = spatial_items_for_layers(view, layout, camera.layer_mask());
     if !items.is_empty()
-        && let Some(Value::SceneObjects(model)) = view.properties.get("model")
+        && let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
     {
         let filter = model.spatial_item_filter(camera, models);
         items.retain(|panel| filter(panel.name, panel.source_name));
@@ -139,7 +139,7 @@ pub fn spatial_items_for_layers<'a>(
     }
     let mut items = Vec::new();
     if view.boolean("__xr-spatial-ui", false)
-        && let Some(Value::SceneObjects(model)) = view.properties.get("model")
+        && let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
     {
         visit(view, layout, model, layers, &mut Vec::new(), &mut items);
     }
@@ -171,7 +171,7 @@ pub(crate) fn pick_viewport_ui<'a>(
     input: &SceneInputView,
     point: Point2D,
 ) -> Option<ViewportUi<'a>> {
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         return None;
     };
     let mut panels = input_panels(view, layout, input);
@@ -199,7 +199,7 @@ pub(crate) fn viewport_panel_bounds(view: &Node, layout: &LayoutNode) -> Vec<Sce
     if !view.boolean("__xr-spatial-ui", false) {
         return Vec::new();
     }
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         return Vec::new();
     };
     let rect = layout.bounds;

@@ -7,7 +7,7 @@ mod text_surface;
 
 use control_states_ui::{EditingStates, InteractionStates};
 use parity_support::ParityHarness;
-use xrack_runtime::{Component, ControlAction, Value};
+use xrack_runtime::{Component, ComponentExt, ControlAction, Value};
 use xrack_testing::{
     ActivationKey, EditAction, NavigationKey as Key, Size, TableEditCommit, UiDriver,
 };
@@ -318,7 +318,7 @@ fn interactive_controls_cancel_pending_input_and_recover_on_restore() {
         };
         for property in ["enabled", "visible"] {
             let mut inactive = scene.clone();
-            inactive.children[0].set_property(property, false.into());
+            inactive.children_mut()[0].write_input(property, false);
             let other = layout(&inactive, size, &mut FixedText);
             input.focus_target(&scene, &frame, target.clone());
             if target.focusable {
@@ -628,7 +628,7 @@ fn pointer_contacts_do_not_survive_an_inactive_ancestor() {
                 assert!(input.scroll_bar_press(&scene, &frame).is_some());
                 assert!(input.scroll_bar_captured());
                 let mut inactive = scene.clone();
-                inactive.children[0].set_property(property, false.into());
+                inactive.children_mut()[0].write_input(property, false);
                 input.reconcile(&inactive, &layout(&inactive, size, &mut FixedText));
                 // Capture swallows the eventual release, even if the bar returns.
                 assert!(
@@ -658,7 +658,7 @@ fn pointer_contacts_do_not_survive_an_inactive_ancestor() {
             input.pointer_press_in_scene(&scene, &frame);
             assert!(input.is_pressed(path), "{kind}");
             let mut inactive = scene.clone();
-            inactive.children[0].set_property(property, false.into());
+            inactive.children_mut()[0].write_input(property, false);
             let other = layout(&inactive, size, &mut FixedText);
             input.reconcile(&inactive, &other);
             assert!(!input.is_pressed(path), "{kind} {property}");

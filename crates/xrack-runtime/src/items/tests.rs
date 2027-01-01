@@ -1,7 +1,7 @@
 use crate::{
     Animation, Easing, EmbeddedFonts, FocusHandle, ItemKind, ItemViewState, ListMetrics,
-    MediaFrame, Node, NodeChanges, SceneFeature, SelectionTarget, StackState, TableCellEditor,
-    TableColumnOrder, TableHeader, TableSelection, TableSort,
+    MediaFrame, Node, NodeChanges, PaintComparison, SceneFeature, SelectionTarget, StackState,
+    TableCellEditor, TableColumnOrder, TableHeader, TableSelection, TableSort,
 };
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
@@ -43,7 +43,9 @@ fn table_and_tree_compose_list_geometry_without_changing_variant() {
         node.set_model_stamp(Some((123, 8)));
         let delta = old.changes_to(&node);
         assert!(delta.input && !delta.measure && !delta.paint);
-        assert!(old.same_frame_inputs(&node) && old.same_own_paint_inputs(&node));
+        assert!(
+            old.same_frame_inputs(&node) && old.same_paint_inputs(&node, PaintComparison::Item)
+        );
         assert_eq!(old.model_stamp(), Some((123, 7)));
         node.list_view_mut().metrics = None;
         assert!(!node.contains_scene_feature(SceneFeature::VirtualList));
@@ -70,7 +72,7 @@ fn selection_and_sort_indicators_keep_track_geometry() {
         }
     );
     assert!(old.same_frame_inputs(&node));
-    assert!(!old.same_own_paint_inputs(&node));
+    assert!(!old.same_paint_inputs(&node, PaintComparison::Item));
     assert!(Rc::ptr_eq(
         &node.table_view().header.as_ref().unwrap().columns,
         &old.table_view().header.as_ref().unwrap().columns
@@ -81,7 +83,7 @@ fn selection_and_sort_indicators_keep_track_geometry() {
         descending: false,
     });
     assert!(selected.same_frame_inputs(&node));
-    assert!(!selected.same_own_paint_inputs(&node));
+    assert!(!selected.same_paint_inputs(&node, PaintComparison::Item));
     assert!(
         selected
             .table_view()
@@ -116,7 +118,7 @@ fn selection_and_sort_indicators_keep_track_geometry() {
     );
     assert!(!sorted.same_frame_inputs(&node));
     let resized = node.clone();
-    node.table_columns_mut().order = TableColumnOrder::default().moved(4, 0, 2).unwrap().1;
+    node.set_table_column_order(&TableColumnOrder::default().moved(4, 0, 2).unwrap().1);
     assert!(!resized.same_frame_inputs(&node));
 }
 
@@ -137,9 +139,17 @@ fn independent_states_stay_independent_on_both_sides_of_a_clone() {
     assert_eq!(animated.list_view().frozen_row_count, 0);
     static FONTS: EmbeddedFonts = EmbeddedFonts::new(&[]);
     let before = table.clone();
-    table.set_embedded_fonts(&FONTS);
+    table.set_embedded_fonts(Some(&FONTS));
     assert!(before.changes_to(&table).measure);
     assert!(before.metadata.item.shared_with(&table.metadata.item));
+    let with_fonts = table.clone();
+    table.set_embedded_fonts(Some(&FONTS));
+    assert!(with_fonts.shares_storage_with(&table));
+    table.set_embedded_fonts(None);
+    assert!(with_fonts.changes_to(&table).measure);
+    assert!(with_fonts.common.fonts.is_some());
+    assert_eq!(table.common, before.common);
+    assert!(table.metadata.item.shared_with(&with_fonts.metadata.item));
     assert!(matches!(table.item_view_state(), ItemViewState::Table(_)));
 }
 
@@ -177,7 +187,7 @@ fn view_owners_apply_distinct_update_rules() {
             ..Default::default()
         }
     );
-    assert!(!old.same_own_paint_inputs(&media));
+    assert!(!old.same_paint_inputs(&media, PaintComparison::Item));
 }
 
 #[test]
@@ -285,7 +295,7 @@ fn table_row_heights_and_position_animation_change_placement_but_timing_does_not
     let moving = view.clone();
     view.set_animation("y", Animation::new(90, 1, Easing::default()));
     assert!(moving.same_frame_inputs(&view));
-    assert!(!moving.same_own_paint_inputs(&view));
+    assert!(!moving.same_paint_inputs(&view, PaintComparison::Item));
     assert_eq!(
         view.list_view().row_heights.as_ref().unwrap().height(3),
         55.
@@ -294,22 +304,23 @@ fn table_row_heights_and_position_animation_change_placement_but_timing_does_not
 
 #[test]
 fn interaction_only_edits_preserve_geometry_and_cached_pixels() {
-    for kind in [ItemKind::ComboBox, ItemKind::TabBar, ItemKind::SwipeView] {
+    for kind in [ItemKind::TabBar, ItemKind::SwipeView] {
         let mut node = Node::new(kind, None);
         let previous = node.clone();
         node.set_model_stamp(Some((1, 2)));
         assert!(previous.changes_to(&node).input);
         assert!(previous.same_frame_inputs(&node));
-        assert!(previous.same_own_paint_inputs(&node));
-        assert!(matches!(
-            (kind, node.item_view_state()),
-            (ItemKind::ComboBox, ItemViewState::Combo(_))
-                | (
-                    ItemKind::TabBar | ItemKind::SwipeView,
-                    ItemViewState::Stack(_)
-                )
-        ));
+        assert!(previous.same_paint_inputs(&node, PaintComparison::Item));
+        assert!(matches!(node.item_view_state(), ItemViewState::Stack(_)));
     }
+    let mut combo = Node::new(ItemKind::ComboBox, None);
+    combo.set_string_combo_model(crate::VecModel::from(vec![String::from("A")]));
+    let previous = combo.clone();
+    combo.set_string_combo_model(crate::VecModel::from(vec![String::from("A")]));
+    assert!(previous.changes_to(&combo).input);
+    assert!(previous.same_frame_inputs(&combo));
+    assert!(previous.same_paint_inputs(&combo, PaintComparison::Item));
+    assert!(matches!(combo.item_view_state(), ItemViewState::Empty));
     let mut radio = Node::new(ItemKind::RadioGroup, None);
     let previous = radio.clone();
     radio.record_radio_option_block();
@@ -328,7 +339,7 @@ fn interaction_only_edits_preserve_geometry_and_cached_pixels() {
     button.button_view_mut().action = Some(crate::ActionKey::default());
     let change = presented.changes_to(&button);
     assert!(change.input && change.accessibility && !change.paint && !change.measure);
-    assert!(presented.same_own_paint_inputs(&button));
+    assert!(presented.same_paint_inputs(&button, PaintComparison::Item));
 }
 
 #[test]

@@ -3,14 +3,14 @@ use xrack_mlir::OperationKind;
 mod animated_image;
 mod assets;
 mod environment;
-pub mod field;
 mod imports;
 pub mod layered;
 pub use imports::{ImportCache, MeshPlan};
 mod instance_table;
+#[cfg(not(xrack_compiler_data))]
 pub mod lightmap_bake;
+#[cfg(not(xrack_compiler_data))]
 mod lightmap_samples;
-pub mod literal;
 mod localization;
 mod material_shader;
 #[doc(hidden)]
@@ -45,7 +45,9 @@ pub use tile_atlas::pack_tile_atlas;
 pub use tiled_xml::{normalize_tiled_xml, remap_tiled_xml};
 use xrack_mlir::{Module, OperationRef};
 use xrack_runtime::{Image, ImageAsset, ImageFormat, NineSlice, StyledText, VectorSegment};
-pub use xrack_scene_import::{install_mesh_importer, pack_mesh_image};
+#[cfg(not(xrack_compiler_data))]
+pub use xrack_scene_import::install_mesh_importer;
+pub use xrack_scene_import::pack_mesh_image;
 
 pub enum EmbeddedImage {
     Static {

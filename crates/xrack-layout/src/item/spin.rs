@@ -1,4 +1,4 @@
-use super::{ArrangeContext, Item, MeasureContext};
+use super::{ArrangeContext, MeasureContext, TypedItem};
 use crate::grid::Placement;
 use crate::{LayoutNode, Point, Rect, Size, place_in_direction};
 use xrack_runtime::ItemKind;
@@ -37,8 +37,14 @@ impl SpinGeometry {
         let mut size = Size::new(Self::DEFAULT_WIDTH, 0.0);
         for kind in ["SpinUpIndicator", "SpinDownIndicator"] {
             if let Some(part) = node.control_part(kind) {
-                size.width = size.width.max(part.length("width").unwrap_or(0.0));
-                size.height = size.height.max(2.0 * part.length("height").unwrap_or(0.0));
+                size.width = size
+                    .width
+                    .max(part.length(xrack_runtime::PropertyId::WIDTH).unwrap_or(0.0));
+                size.height = size.height.max(
+                    2.0 * part
+                        .length(xrack_runtime::PropertyId::HEIGHT)
+                        .unwrap_or(0.0),
+                );
             }
         }
         size
@@ -74,8 +80,9 @@ impl SpinGeometry {
 
 pub(super) struct SpinBox(pub(super) f32);
 
-impl Item for SpinBox {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for SpinBox {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Editor;
         cx.editor(Editor::Spin)
     }

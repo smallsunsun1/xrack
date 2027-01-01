@@ -10,6 +10,9 @@ description = "Runtime types, properties, models, and controls for generated XRa
 [features]
 web-3d = []
 
+[build-dependencies]
+xrack-syntax.workspace = true
+
 [dependencies]
 xrack-core.workspace = true
 xrack-syntax.workspace = true
@@ -44,3 +47,6 @@ unicode-segmentation.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = "=0.3.107"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrack_compiler_data)'] }

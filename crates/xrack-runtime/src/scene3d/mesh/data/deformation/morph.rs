@@ -189,7 +189,7 @@ mod tests {
         let Mesh3D::Imported(data) = &mesh else {
             panic!("expected prepared mesh");
         };
-        assert!(data.pick_tree.get().is_none());
+        assert!(data.queries.pick_tree.get().is_none());
         let object = SceneObject::from_mesh(
             "panel".into(),
             mesh.clone(),
@@ -203,7 +203,7 @@ mod tests {
         .unwrap();
         let ray = Ray3D::new([0.25, 0.25, 1.0], [0.0, 0.0, -1.0]).unwrap();
         let surface = object.surface_hit(ray, 0.0, 2.0, false).unwrap();
-        assert!(data.pick_tree.get().is_some());
+        assert!(data.queries.pick_tree.get().is_some());
         assert_eq!(object.describe_hit(ray, surface).uv, [0.25, 0.0]);
     }
 

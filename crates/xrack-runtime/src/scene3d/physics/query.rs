@@ -20,16 +20,7 @@ use super::{
 };
 use crate::{Point3D, Vector3D};
 
-/// One query contact on a rigid body. A body handle of zero denotes a miss.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PhysicsHit3D {
-    pub body: i64,
-    pub distance: f64,
-    pub position: Point3D,
-    pub normal: Vector3D,
-    pub sensor: bool,
-}
-
+use crate::PhysicsHit3D;
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct PhysicsSightSample3D {

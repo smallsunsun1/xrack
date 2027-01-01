@@ -1,7 +1,8 @@
 //! Build a new snapshot or edit a retained one. Only the latter has
 //! observers, compiled child plans and populated lazy caches.
+use super::properties::{Location, PropertyError};
 use super::*;
-type Key = PropertyKey<'static>;
+type Key<'a> = PropertyKey<'a>;
 
 /// Construct an unpublished snapshot. No Rc detachment or invalidation
 /// is necessary until the node has been built.
@@ -10,16 +11,17 @@ pub struct NodeBuilder(NodeData);
 
 impl NodeBuilder {
     pub fn new(kind: impl Into<ItemKind>, id: Option<&'static str>) -> Self {
+        let kind = kind.into();
         Self(NodeData {
             children: Vec::new(),
             item: ItemData {
-                kind: kind.into(),
+                kind,
                 application_window: false,
                 repeat_group: false,
                 element: id.map(ElementId::Static),
                 natural_order: false,
                 update_plan: UpdatePlan::NONE,
-                properties: NodeProperties::default(),
+                properties: NodeProperties::for_kind(kind),
                 row_key: None,
                 row_scope: 0,
                 plans: NodePlans::default(),
@@ -29,8 +31,36 @@ impl NodeBuilder {
         })
     }
 
-    pub fn property(mut self, key: impl Into<Key>, value: Value) -> Self {
-        self.0.properties.insert(key, value);
+    pub fn input<'a>(mut self, key: impl Into<Key<'a>>, value: impl Into<PropertyValue>) -> Self {
+        self.install(key.into(), Some(value.into()), false);
+        self
+    }
+    pub(crate) fn input_kind(&self) -> ItemKind {
+        self.0.kind
+    }
+
+    /// Keep the materialized owner with a reusable group of literals.
+    #[doc(hidden)]
+    pub fn into_inputs(self) -> PreparedInputs {
+        PreparedInputs {
+            kind: self.0.kind,
+            properties: self.0.item.properties,
+        }
+    }
+
+    /// Share the initial fields of the same kind, or copy compatible inputs
+    /// across kinds. This never copies identity, observations or children.
+    pub fn inputs_from(mut self, source: &Node) -> Self {
+        let mut inputs = source.properties.clone();
+        if self.0.kind != source.kind {
+            inputs.change_kind(source.kind, self.0.kind)
+        }
+        self.0.properties = inputs;
+        self
+    }
+
+    pub(crate) fn repeat_group(mut self) -> Self {
+        self.0.repeat_group = true;
         self
     }
 
@@ -40,7 +70,11 @@ impl NodeBuilder {
     }
 
     pub fn children(mut self, children: impl IntoIterator<Item = Node>) -> Self {
-        self.0.children.extend(children);
+        if self.0.children.is_empty() {
+            self.0.children = children.into_iter().collect();
+        } else {
+            self.0.children.extend(children);
+        }
         self
     }
 
@@ -70,6 +104,38 @@ impl Node {
             stage: Stage::Direct,
             buffer: &mut EditBuffer::default(),
         })
+    }
+
+    #[doc(hidden)]
+    pub fn set_application_window(&mut self, enabled: bool) {
+        if self.application_window != enabled {
+            self.storage_mut().data.application_window = enabled;
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_row_scope(&mut self, scope: u64) {
+        if self.row_scope != scope {
+            self.storage_mut().data.row_scope = scope;
+        }
+    }
+
+    // A ComboBox may use the authored surface as a popup window. Any
+    // compiled plans and item state belong to the old kind.
+    pub(crate) fn set_kind(&mut self, kind: ItemKind) {
+        if self.kind != kind {
+            let storage = self.structural_edit();
+            storage.snapshot.cache = NodeCache::default();
+            storage.snapshot.render_plan = None;
+            storage.snapshot.instance_fill = false;
+            storage.data.update_plan = UpdatePlan::NONE;
+            storage.data.plans = NodePlans::default();
+            storage.data.metadata.item = ItemViewState::default();
+            storage.data.repeat_group = false;
+            let old = storage.data.kind;
+            storage.data.properties.change_kind(old, kind);
+            storage.data.kind = kind;
+        }
     }
 
     fn structural_edit(&mut self) -> &mut NodeStorage {
@@ -128,6 +194,65 @@ impl Node {
         Some(start..self.children.len())
     }
 
+    /// Replace a dense child list. A projected row can only replace its
+    /// materialized cells together with its column window.
+    pub fn set_children(&mut self, children: Vec<Node>) -> bool {
+        if self.table_columns().window.is_projected() {
+            return false;
+        }
+        if !self.children.is_empty() || !children.is_empty() {
+            self.replace_dense_children(children);
+        }
+        true
+    }
+
+    pub fn insert_child(&mut self, index: usize, mut child: Node) -> bool {
+        if index > self.children.len() || self.table_columns().window.is_projected() {
+            return false;
+        }
+        let storage = self.structural_edit();
+        if storage.snapshot.frozen {
+            child.freeze();
+        }
+        storage.data.children.insert(index, child);
+        true
+    }
+
+    pub fn truncate_children(&mut self, len: usize) -> bool {
+        if self.table_columns().window.is_projected() {
+            return false;
+        }
+        if len < self.children.len() {
+            self.structural_edit().data.children.truncate(len);
+        }
+        true
+    }
+
+    pub fn retain_children(&mut self, keep: impl FnMut(&Node) -> bool) -> bool {
+        if self.table_columns().window.is_projected() {
+            return false;
+        }
+        if !self.children.is_empty() {
+            self.structural_edit().data.children.retain(keep);
+        }
+        true
+    }
+
+    /// Move the children out of a dense list. Projected rows stay intact.
+    pub fn take_children(&mut self) -> Option<Vec<Node>> {
+        if self.table_columns().window.is_projected() {
+            return None;
+        }
+        if self.children.is_empty() {
+            return Some(Vec::new());
+        }
+        Some(std::mem::take(&mut self.structural_edit().data.children))
+    }
+
+    pub fn pop_child(&mut self) -> Option<Node> {
+        self.remove_child(self.children.len().checked_sub(1)?)
+    }
+
     /// Remove a dense child. A sparse row has no independently mutable columns.
     pub fn remove_child(&mut self, index: usize) -> Option<Node> {
         if self.table_columns().window.is_projected() || index >= self.children.len() {
@@ -136,10 +261,14 @@ impl Node {
         Some(self.structural_edit().data.children.remove(index))
     }
 
-    pub(crate) fn replace_table_cells(&mut self, columns: TableColumnWindow, mut cells: Vec<Node>) {
+    pub(crate) fn replace_table_cells(&mut self, columns: TableColumnWindow, cells: Vec<Node>) {
         if self.table_columns().window != columns {
             self.table_row_mut().columns.window = columns;
         }
+        self.replace_dense_children(cells);
+    }
+
+    fn replace_dense_children(&mut self, mut cells: Vec<Node>) {
         let storage = self.structural_edit();
         if storage.snapshot.frozen {
             for cell in &mut cells {
@@ -170,8 +299,7 @@ enum Stage {
 }
 
 enum Write {
-    Property(Key, Value),
-    Remove(Key),
+    Property(InputWrite),
     Focus(FocusTarget),
     Keys(u8),
     Append(Node),
@@ -217,11 +345,11 @@ impl EditBuffer {
             storage.child_edited(slot, before, placement);
         } else if let Some(write) = self.write.take() {
             match write {
-                Write::Property(key, value) => {
-                    node.storage_mut().write_property(key, value);
-                }
-                Write::Remove(key) => {
-                    node.remove_property(key);
+                Write::Property(write) => {
+                    let key = write.key.clone();
+                    if node.storage_mut().write_property(write).is_err() {
+                        PropertyError::invalid(node.kind, key.borrowed()).report();
+                    }
                 }
                 Write::Focus(target) => {
                     node.bindings_mut().focus_target = Some(target);
@@ -310,33 +438,8 @@ impl NodeEdit<'_> {
         }
     }
 
-    pub fn set_property(&mut self, key: impl Into<Key>, value: Value) -> Option<Value> {
-        self.flush();
-        let key = key.into();
-        if self.node.0.unchanged_value(key, &value) {
-            return Some(value);
-        }
-        self.record(key);
-        if self.stage == Stage::Deferred {
-            self.defer(Write::Property(key, value));
-            self.node.properties.get(key).cloned()
-        } else {
-            self.node.storage_mut().write_property(key, value)
-        }
-    }
-
-    pub fn remove_property(&mut self, key: impl Into<Key>) -> Option<Value> {
-        self.flush();
-        let key = key.into();
-        let removed = if self.stage == Stage::Deferred {
-            let value = self.node.properties.get(key)?.clone();
-            self.defer(Write::Remove(key));
-            value
-        } else {
-            self.node.remove_property(key)?
-        };
-        self.record(key);
-        Some(removed)
+    pub(crate) fn input_kind(&self) -> ItemKind {
+        self.node.kind
     }
 
     pub fn push_child(&mut self, child: Node) -> Option<usize> {
@@ -407,98 +510,266 @@ impl NodeEdit<'_> {
     }
 }
 
-impl NodeStorage {
-    // Preserve copy-on-write identity only for self-contained values.
-    // Models, resources and user handles must replace their backing storage.
-    fn unchanged_value(&self, key: Key, value: &Value) -> bool {
-        let Some(old) = self.data.properties.get(key) else {
-            return false;
-        };
-        let bits = |xyz: [f64; 3]| xyz.map(f64::to_bits);
-        match (old, value) {
-            (Value::Point3D(a), Value::Point3D(b)) => {
-                bits([a.x, a.y, a.z]) == bits([b.x, b.y, b.z])
-            }
-            (Value::Vector3D(a), Value::Vector3D(b)) => {
-                bits([a.x, a.y, a.z]) == bits([b.x, b.y, b.z])
-            }
-            (Value::Quaternion3D(a), Value::Quaternion3D(b)) => {
-                a.components().map(f64::to_bits) == b.components().map(f64::to_bits)
-            }
-            (
-                _,
-                Value::Int(_)
-                | Value::Bool(_)
-                | Value::Float(_)
-                | Value::Length(_)
-                | Value::Percent(_)
-                | Value::Color(_)
-                | Value::String(_),
-            ) => old.same_property_value(value),
-            _ => false,
-        }
-    }
+/// Addresses within a compact input set are valid until the next write.
+/// A pending operation is flushed before resolving another address.
+pub(super) struct InputWrite {
+    location: Location,
+    key: OwnedPropertyKey,
+    value: Option<PropertyValue>,
+}
+
+#[derive(Default)]
+pub(super) struct InputChange {
+    pub(super) changed: bool,
+    previous: Option<PropertyValue>,
+}
+
+// Keep errors out of the hot result. Resolve names and allocate a diagnostic
+// only when the field rejected a write.
+pub(super) struct InvalidInput;
+
+type Applied = Result<Option<PropertyValue>, InvalidInput>;
+
+pub(super) trait InputSink {
+    fn owner(&self) -> ItemKind;
+    fn inputs(&mut self) -> &NodeProperties;
+    fn commit(&mut self, write: InputWrite, keep_previous: bool) -> Applied;
 
     #[inline]
-    fn write_property(&mut self, key: Key, value: Value) -> Option<Value> {
-        let relative = matches!(value, Value::Percent(_));
-        let previous = self.data.properties.insert(key, value);
-        self.snapshot.cache.invalidate_property(
-            self.data.kind,
-            key,
-            relative != matches!(previous, Some(Value::Percent(_))),
-        );
-        previous
+    fn change_input(
+        &mut self,
+        key: Key,
+        value: Option<PropertyValue>,
+        keep_previous: bool,
+    ) -> Result<InputChange, InvalidInput> {
+        let fields = self.inputs();
+        let location = fields.locate(key);
+        if let Some(next) = &value {
+            if !fields.accepts(location, next) {
+                return Err(InvalidInput);
+            }
+            if fields
+                .at(location)
+                .is_some_and(|old| old.can_retain(next.as_ref()))
+            {
+                return Ok(InputChange {
+                    changed: false,
+                    previous: value,
+                });
+            }
+        } else if fields.at(location).is_none() {
+            return Ok(InputChange::default());
+        }
+        let key = fields.write_name(location, key);
+        let previous = self.commit(
+            InputWrite {
+                location,
+                key,
+                value,
+            },
+            keep_previous,
+        )?;
+        Ok(InputChange {
+            changed: true,
+            previous,
+        })
+    }
+
+    fn checked_input(
+        &mut self,
+        key: Key,
+        value: Option<PropertyValue>,
+    ) -> Result<bool, PropertyError> {
+        self.change_input(key, value, false)
+            .map(|change| change.changed)
+            .map_err(|_| PropertyError::invalid(self.owner(), key))
+    }
+
+    // Only for already prepared scene data. Dynamic writes go through the
+    // checked API, where the caller receives the original error.
+    #[inline]
+    fn install(
+        &mut self,
+        key: Key,
+        value: Option<PropertyValue>,
+        keep_previous: bool,
+    ) -> InputChange {
+        match self.change_input(key, value, keep_previous) {
+            Ok(change) => change,
+            Err(_) => {
+                PropertyError::invalid(self.owner(), key).report();
+                InputChange::default()
+            }
+        }
     }
 }
 
-impl Node {
-    /// Changes only the named property. The child's placement in its parent
-    /// cannot invalidate the compiled layout or paint order of its own children.
-    #[inline]
-    pub fn set_property(&mut self, key: impl Into<Key>, value: Value) -> Option<Value> {
-        let key = key.into();
-        if (Rc::strong_count(&self.0) > 1 || Rc::weak_count(&self.0) != 0)
-            && self.0.unchanged_value(key, &value)
-        {
-            return Some(value);
-        }
-        self.storage_mut().write_property(key, value)
-    }
-
-    /// Apply writes in source order with at most one copy-on-write detachment.
-    pub fn set_properties<K: Into<Key>>(&mut self, values: impl IntoIterator<Item = (K, Value)>) {
-        let mut values = values.into_iter();
-        let shared = Rc::strong_count(&self.0) > 1 || Rc::weak_count(&self.0) != 0;
-        // Scan only the unchanged prefix. After the first real edit keep
-        // source order, including repeated writes to the same key.
-        for (key, value) in values.by_ref() {
-            let key = key.into();
-            if shared && self.0.unchanged_value(key, &value) {
-                continue;
-            }
-            let storage = self.storage_mut();
-            storage.write_property(key, value);
-            for (key, value) in values {
-                storage.write_property(key.into(), value);
-            }
-            break;
-        }
-    }
-
-    pub fn remove_property(&mut self, key: impl Into<Key>) -> Option<Value> {
-        let key = key.into();
-        if !self.properties.contains_key(key) {
-            return None;
-        }
-        let storage = self.storage_mut();
-        let removed = storage.data.properties.remove(key)?;
-        storage.snapshot.cache.invalidate_property(
-            storage.data.kind,
+impl NodeStorage {
+    fn write_property(&mut self, write: InputWrite) -> Applied {
+        let InputWrite {
+            location,
             key,
-            matches!(removed, Value::Percent(_)),
+            value,
+        } = write;
+        let relative = matches!(value, Some(PropertyValue::Percent(_)));
+        let previous = self
+            .data
+            .properties
+            .exchange_at(location, &key, value)
+            .map_err(|_| InvalidInput)?;
+        self.snapshot.cache.invalidate_property(
+            self.data.kind,
+            key.borrowed(),
+            relative != matches!(previous, Some(PropertyValue::Percent(_))),
         );
-        Some(removed)
+        Ok(previous)
+    }
+}
+
+impl InputSink for NodeBuilder {
+    fn owner(&self) -> ItemKind {
+        self.input_kind()
+    }
+    fn inputs(&mut self) -> &NodeProperties {
+        &self.0.properties
+    }
+    fn commit(&mut self, write: InputWrite, _: bool) -> Applied {
+        self.0
+            .properties
+            .exchange_at(write.location, &write.key, write.value)
+            .map_err(|_| InvalidInput)
+    }
+}
+
+impl InputSink for Node {
+    fn owner(&self) -> ItemKind {
+        self.kind
+    }
+    fn inputs(&mut self) -> &NodeProperties {
+        &self.properties
+    }
+    fn commit(&mut self, write: InputWrite, _: bool) -> Applied {
+        self.storage_mut().write_property(write)
+    }
+}
+
+impl InputSink for NodeEdit<'_> {
+    fn owner(&self) -> ItemKind {
+        self.input_kind()
+    }
+    fn inputs(&mut self) -> &NodeProperties {
+        self.flush();
+        &self.node.properties
+    }
+    fn commit(&mut self, write: InputWrite, keep_previous: bool) -> Applied {
+        self.record(write.key.borrowed());
+        if self.stage != Stage::Deferred {
+            return self.node.storage_mut().write_property(write);
+        }
+        let previous = if keep_previous {
+            self.node
+                .properties
+                .owned_at(write.location, write.key.borrowed())
+        } else {
+            None
+        };
+        self.defer(Write::Property(write));
+        Ok(previous)
+    }
+}
+
+macro_rules! input_methods {
+    ($target:ty) => {
+        impl $target {
+            /// Write a prepared input and report whether the snapshot changed.
+            /// Use try_set_property for external dynamic values.
+            #[inline]
+            pub fn write_input<'a>(
+                &mut self,
+                key: impl Into<Key<'a>>,
+                value: impl Into<PropertyValue>,
+            ) -> bool {
+                self.install(key.into(), Some(value.into()), false).changed
+            }
+            /// Explicitly request ownership of the previous value.
+            pub fn replace_input<'a>(
+                &mut self,
+                key: impl Into<Key<'a>>,
+                value: impl Into<PropertyValue>,
+            ) -> Option<PropertyValue> {
+                self.install(key.into(), Some(value.into()), true).previous
+            }
+            pub fn remove_input<'a>(&mut self, key: impl Into<Key<'a>>) -> Option<PropertyValue> {
+                self.install(key.into(), None, true).previous
+            }
+            /// Resolve missing defaults lazily, including inside a deferred edit.
+            pub fn write_default_input<'a, T: Into<PropertyValue>>(
+                &mut self,
+                key: impl Into<Key<'a>>,
+                make: impl FnOnce() -> T,
+            ) {
+                let key = key.into();
+                if !self.inputs().contains_key(key) {
+                    self.write_input(key, make());
+                }
+            }
+            /// Apply writes in source order, including repeated keys.
+            pub fn write_inputs<'a, K: Into<Key<'a>>>(
+                &mut self,
+                inputs: impl IntoIterator<Item = (K, PropertyValue)>,
+            ) {
+                for (key, value) in inputs {
+                    self.write_input(key, value);
+                }
+            }
+        }
+    };
+}
+input_methods!(Node);
+input_methods!(NodeEdit<'_>);
+
+impl Node {
+    pub(crate) fn restore_input<T: Into<PropertyValue>>(
+        &mut self,
+        key: PropertyId,
+        value: Option<T>,
+    ) {
+        self.install(key.into(), value.map(Into::into), false);
+    }
+
+    pub fn retain_properties(&mut self, mut keep: impl FnMut(&str, PropertyRef<'_>) -> bool) {
+        let removed: Vec<_> = self
+            .properties
+            .entries()
+            .filter_map(|(k, v)| (!keep(k.name(), v)).then(|| k.owned()))
+            .collect();
+        for key in removed {
+            self.remove_input(key.borrowed());
+        }
+    }
+
+    /// Prepared literals for the same item kind can share entire field blocks.
+    #[doc(hidden)]
+    pub fn apply_literals(&mut self, literals: &PreparedInputs) -> Result<(), ItemMismatch> {
+        if literals.kind != self.kind {
+            return Err(ItemMismatch {
+                expected: literals.kind,
+                actual: self.kind,
+            });
+        }
+        if literals.is_empty() {
+            return Ok(());
+        }
+        if self.properties.is_empty() {
+            let storage = self.storage_mut();
+            storage.snapshot.cache = NodeCache::default();
+            storage.data.properties = literals.properties.clone();
+        } else {
+            for (key, value) in literals.entries() {
+                self.write_input(key, value.to_input());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -509,7 +780,7 @@ mod tests {
     #[test]
     fn nested_edits_keep_unrelated_snapshots_and_refresh_ancestor_features() {
         let mut grid = Node::builder(ItemKind::GridLayout, None)
-            .property(PropertyId::Z, 2.0.into())
+            .input(PropertyId::Z, 2.0)
             .child(
                 Node::builder(ItemKind::Row, None)
                     .child(Node::new(ItemKind::StyledText, None))
@@ -524,19 +795,19 @@ mod tests {
         let old = grid.clone();
         grid.edit(|edit| {
             assert!(edit.child(2, |_| unreachable!()).is_none());
-            edit.child(0, |row| row.child(0, |text| text.remove_property("text")));
+            edit.child(0, |row| row.child(0, |text| text.remove_input("text")));
         });
         assert!(old.shares_storage_with(&grid));
         let document = StyledText::from_markdown("[link](https://example.org)").unwrap();
         grid.edit(|edit| {
             edit.child(0, |row| {
                 row.child(0, |text| {
-                    text.set_property("text", Value::StyledText(document));
-                    text.set_property("visible", false.into());
+                    text.write_input("text", document);
+                    text.write_input("visible", false);
                 })
             });
         });
-        assert_eq!(grid.0.snapshot.cache.stacking_order.get(), Some(&2.));
+        assert_eq!(grid.z(), 2.);
         assert!(grid.contains_scene_feature(SceneFeature::TextLinks));
         assert!(!old.contains_scene_feature(SceneFeature::TextLinks));
         assert!(grid.children[1].shares_storage_with(&old.children[1]));
@@ -546,10 +817,10 @@ mod tests {
 
     #[test]
     fn child_edits_use_logical_columns_and_skip_unmodified_paths() {
-        let mut row = Node::builder(ItemKind::TableRow, None)
-            .child(Node::new(ItemKind::Rectangle, None))
-            .build();
-        row.table_columns_mut().window = TableColumnWindow::new([false, true]);
+        let mut row = Node::new(ItemKind::TableRow, None);
+        row.project_table_cells(TableColumnWindow::new([false, true]), 2, |_| {
+            Node::new(ItemKind::Rectangle, None)
+        });
         row.set_natural_paint_order();
         assert!(!row.contains_scene_feature(SceneFeature::WindowEffects));
         let old = row.clone();
@@ -562,7 +833,7 @@ mod tests {
         assert_eq!(row.children[0].key_handlers(), 2);
         assert!(row.0.snapshot.cache.scene_features.get().is_some());
         assert!(row.has_natural_paint_order());
-        row.edit(|edit| edit.child(1, |cell| cell.set_property("z", 3.0.into())));
+        row.edit(|edit| edit.child(1, |cell| cell.write_input("z", 3.0)));
         assert!(!row.has_natural_paint_order());
         assert_eq!(old.children[0].z(), 0.);
     }

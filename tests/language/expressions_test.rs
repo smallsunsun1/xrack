@@ -6,7 +6,8 @@ use expressions_ui::{
 use std::{cell::Cell, rc::Rc};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    Color, Component, ControlAction, Length, Value, VecModel, combo_index, group_index,
+    Color, Component, ComponentExt, ControlAction, Length, Value, VecModel, combo_index,
+    group_index,
 };
 
 #[test]
@@ -19,14 +20,12 @@ fn anonymous_static_scenes_and_gradient_stops_share_storage() {
     assert!(first.children[0].shares_storage_with(&first.children[1]));
     assert!(first.children[0].shares_storage_with(&second.children[1]));
     let mut edited = first.children[0].clone();
-    edited
-        .properties
-        .insert("text", "changed".to_owned().into());
+    edited.write_input("text", "changed".to_owned());
     assert_eq!(second.children[1].text("text"), Some("Same"));
     assert!(!edited.shares_storage_with(&second.children[1]));
     fn stops(node: &xrack_runtime::Node) -> &Arc<[xrack_runtime::GradientStop]> {
         match node.properties.get("background").unwrap() {
-            Value::Brush(Brush::Linear { stops, .. }) => stops,
+            xrack_runtime::PropertyRef::Brush(Brush::Linear { stops, .. }) => stops,
             _ => panic!("expected linear gradient"),
         }
     }
@@ -245,9 +244,7 @@ fn scene_plans_share_static_nodes_and_keep_hoisted_branches_lazy() {
     );
 
     let mut detached = recolored.find("panel").unwrap().clone();
-    detached.children[0]
-        .properties
-        .insert("text", Value::String("detached".into()));
+    detached.children_mut()[0].write_input("text", "detached");
     assert!(!detached.shares_storage_with(recolored.find("panel").unwrap()));
     assert!(detached.children[1].shares_storage_with(recolored.at_path(&[1, 1]).unwrap()));
     assert_eq!(
@@ -278,8 +275,15 @@ fn generated_gradients_reuse_fixed_stops_and_update_live_stops() {
 
     let mut ui = GradientPlans::new();
     let before = ui.render();
-    let brush =
-        |scene: &xrack_runtime::Node, id| scene.find(id).unwrap().properties["background"].clone();
+    let brush = |scene: &xrack_runtime::Node, id| {
+        scene
+            .find(id)
+            .unwrap()
+            .properties
+            .get("background")
+            .and_then(xrack_runtime::PropertyRef::to_value)
+            .unwrap()
+    };
     let Value::Brush(Brush::Linear {
         stops: original, ..
     }) = brush(&before, "fixed")
@@ -329,16 +333,17 @@ fn generated_static_grid_matches_dynamic_placement_and_invalidates_on_edits() {
     let viewport = Size::new(160.0, 200.0);
     let expected = layout(&scene, viewport, &mut Measure);
     let mut fallback = scene.clone();
-    fallback.children[0]
-        .properties
-        .insert("visible", Value::Bool(true));
+    let grid = &mut fallback.children_mut()[0];
+    grid.write_input("visible", true);
+    assert_eq!(grid.static_grid(), Some(plan));
+    // Replacing the children forces dynamic placement with the same content.
+    let cells = grid.take_children().unwrap();
+    assert!(grid.set_children(cells));
     assert!(fallback.children[0].static_grid().is_none());
     assert_eq!(layout(&fallback, viewport, &mut Measure), expected);
 
     let mut edited = scene.clone();
-    edited.children[0].children[0]
-        .properties
-        .insert("rowspan", Value::Int(1));
+    edited.children_mut()[0].children_mut()[0].write_input("rowspan", 1_i64);
     assert!(edited.children[0].static_grid().is_none());
     let changed = layout(&edited, viewport, &mut Measure);
     assert_ne!(
@@ -442,7 +447,14 @@ fn generated_rust_preserves_expression_types_and_semantics() {
     assert_eq!(ui.get_greeting(), "hello 你好\n\"UI\"");
     assert_eq!(ui.get_selected(), ui.get_greeting());
     assert_eq!(ui.get_numbers(), "n=3, f=3.5, ok=true");
-    assert_eq!(ui.render().properties["width"], Value::Length(Length(16.0)));
+    assert_eq!(
+        ui.render()
+            .properties
+            .get("width")
+            .and_then(xrack_runtime::PropertyRef::to_value)
+            .unwrap(),
+        Value::Length(Length(16.0))
+    );
     ui.invoke_update(1);
     assert_eq!(ui.get_promoted(), 1.5);
     assert!(!ui.get_comparison());

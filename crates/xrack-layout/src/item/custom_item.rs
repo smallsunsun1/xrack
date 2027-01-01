@@ -1,4 +1,6 @@
-use super::{ArrangeContext, HitBehavior, Item, ItemPaint, ItemRef, MeasureContext, SizePolicy};
+use super::{
+    ArrangeContext, HitBehavior, ItemPaint, ItemRef, MeasureContext, SizePolicy, TypedItem,
+};
 use crate::{LayoutNode, Point, Rect, Size, grid::Placement};
 use std::{collections::BTreeMap, rc::Rc};
 use xrack_runtime::{
@@ -46,12 +48,13 @@ pub fn custom_item_context<'a>(node: &'a Node, layout: &LayoutNode) -> CustomIte
     )
 }
 
-impl Item for Native {
+impl TypedItem for Native {
+    type Properties = xrack_runtime::CustomItemProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(Content::Native)
     }
@@ -132,7 +135,7 @@ impl Item for Native {
     }
 
     fn focusable(&self, node: &Node) -> bool {
-        node.boolean("focusable", true)
+        node.custom_item_properties().is_some_and(|p| p.focusable)
             && node
                 .custom_item()
                 .is_some_and(|item| item.focusable(node.custom_item_data()))

@@ -59,11 +59,13 @@ fn render_feature_declared_dispatch_owns_bindings_culls_and_splits_aliases() -> 
     });
     let _registered = register_render_plugin("test/managed-prepare", Test(read.clone()))?;
     let mut root = scene(16, false);
-    root.children[0].set_properties([
-        ("cache-rendering", Value::Bool(false)),
+    root.children_mut()[0].write_inputs([
+        ("cache-rendering", xrack_runtime::PropertyValue::Bool(false)),
         (
             "render-extensions",
-            Value::StringList(vec!["test/managed-prepare".into()]),
+            xrack_runtime::PropertyValue::StringList(std::rc::Rc::new(vec![
+                "test/managed-prepare".into(),
+            ])),
         ),
     ]);
     for _ in 0..2 {
@@ -145,14 +147,16 @@ fn render_feature_ray_history_is_local_to_live_inputs() -> Result<()> {
     let unrelated = crate::register_scene_extension("test/other-view", Source)?;
     let mut r = setup()?;
     let mut root = scene(32, false);
-    root.children[0].set_properties([
+    root.children_mut()[0].write_inputs([
         (
             "render-extensions",
-            Value::StringList(vec!["test/live-input".into()]),
+            xrack_runtime::PropertyValue::StringList(std::rc::Rc::new(vec![
+                "test/live-input".into(),
+            ])),
         ),
-        ("cache-rendering", Value::Bool(false)),
-        ("multisampling", Value::Bool(false)),
-        ("ray-tracing", Value::Bool(true)),
+        ("cache-rendering", xrack_runtime::PropertyValue::Bool(false)),
+        ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(true)),
     ]);
     let input = Interaction::default();
     let mut first = None;
@@ -164,7 +168,7 @@ fn render_feature_ray_history_is_local_to_live_inputs() -> Result<()> {
             2 => unrelated.invalidate(),
             3 => selected.invalidate(),
             5 => {
-                root.children[0].set_property("render-extension-revision", Value::Int(7));
+                root.children_mut()[0].write_input("render-extension-revision", 7_i64);
             }
             7 => {
                 r.trim_render_caches();

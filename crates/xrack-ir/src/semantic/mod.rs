@@ -19,7 +19,8 @@ mod component;
 mod controls;
 mod dependencies;
 mod incremental;
-pub use incremental::AnalysisCache;
+pub(crate) use incremental::AnalysisCache;
+pub use incremental::CheckedComponent;
 mod dynamic;
 mod effects;
 mod element;
@@ -165,10 +166,7 @@ pub(crate) const LOADER_SCENE_CALL: &str = "$loader-scene";
 pub(crate) const LOADER_EXTERNAL_SCENE_CALL: &str = "$loader-external-scene";
 
 fn fail<T>(span: Span, message: impl Into<String>) -> Result<T> {
-    Err(Diagnostic {
-        span,
-        message: message.into(),
-    })
+    Err(Diagnostic::new(span, message.into()))
 }
 
 pub fn rust_name(name: &str) -> String {
@@ -295,7 +293,7 @@ pub fn resolve_symbols(
 ) -> std::result::Result<Vec<SymbolReference>, Vec<Diagnostic>> {
     let references = SymbolReferences::default();
     let doc = crate::declare_handles(doc);
-    analyze_components(&doc, Some(references.clone()), None, |_, _, _| {})?;
+    analyze_components(&doc, Some(references.clone()), None)?;
     Ok(std::rc::Rc::unwrap_or_clone(references).into_inner())
 }
 
@@ -304,29 +302,31 @@ pub fn for_each_component(
     doc: &ast::Document,
     mut emit: impl FnMut(&ast::Component, Vec<LoweredMember>),
 ) -> std::result::Result<(), Vec<Diagnostic>> {
-    analyze_components(doc, None, None, |c, m, _| emit(c, m))
+    for checked in analyze_components(doc, None, None)? {
+        let (component, members) = checked.into_parts();
+        emit(&component, members);
+    }
+    Ok(())
 }
 
-/// Preserve global validation even when a previously checked body is reused.
-pub fn for_each_component_cached(
+/// Keep lowered bodies immutable until all composition checks have passed.
+pub(crate) fn check_components(
     doc: &ast::Document,
     cache: Option<&mut AnalysisCache>,
-    emit: impl FnMut(&ast::Component, Vec<LoweredMember>, bool),
-) -> std::result::Result<(), Vec<Diagnostic>> {
-    analyze_components(doc, None, cache, emit)
+) -> std::result::Result<Vec<CheckedComponent>, Vec<Diagnostic>> {
+    analyze_components(doc, None, cache)
 }
 
 fn analyze_components(
     doc: &ast::Document,
     references: Option<SymbolReferences>,
     cache: Option<&mut AnalysisCache>,
-    mut emit: impl FnMut(&ast::Component, Vec<LoweredMember>, bool),
-) -> std::result::Result<(), Vec<Diagnostic>> {
+) -> std::result::Result<Vec<CheckedComponent>, Vec<Diagnostic>> {
     if !doc.imports.is_empty() {
-        return Err(vec![Diagnostic {
-            span: doc.imports[0].span,
-            message: "resolve imports before semantic analysis".into(),
-        }]);
+        return Err(vec![Diagnostic::new(
+            doc.imports[0].span,
+            "resolve imports before semantic analysis".into(),
+        )]);
     }
     let records = validate_records(doc).map_err(|error| vec![error])?;
     let definitions: BTreeMap<_, _> = doc
@@ -387,10 +387,10 @@ fn analyze_components(
     }
     for c in &components {
         if !names.insert(rust_name(&c.name)) {
-            errors.push(Diagnostic {
-                span: c.span,
-                message: format!("duplicate component `{}`", c.name),
-            });
+            errors.push(Diagnostic::new(
+                c.span,
+                format!("duplicate component `{}`", c.name),
+            ));
         } else {
             definitions.insert(c.name.as_str(), c);
         }
@@ -419,20 +419,25 @@ fn analyze_components(
         .as_ref()
         .map(|memo| memo.candidates(doc, &placed, &scopes))
         .unwrap_or_default();
-    let mut validated = Vec::new();
+    enum Body {
+        Fresh(Vec<LoweredMember>),
+        Reused(CheckedComponent),
+    }
+    let mut bodies = Vec::with_capacity(placed.len());
     for placed in &placed {
         let c = &placed.component;
         let Some(mut scope) = scopes.remove(c.name.as_str()) else {
-            errors.push(Diagnostic {
-                span: c.span,
-                message: format!("missing scope for component {}", c.name),
-            });
+            errors.push(Diagnostic::new(
+                c.span,
+                format!("missing scope for component {}", c.name),
+            ));
             continue;
         };
         if let Some(memo) = &cache
             && reusable.contains(&c.name)
+            && let Some(checked) = memo.get(&c.name)
         {
-            validated.push((c, memo.get(&c.name)));
+            bodies.push(Body::Reused(checked));
             continue;
         }
         scope.callback_catalog = Some(callbacks.clone());
@@ -444,21 +449,27 @@ fn analyze_components(
             }
         }
         match component(c, scope) {
-            Ok(members) => validated.push((c, members)),
+            Ok(members) => bodies.push(Body::Fresh(members)),
             Err(e) => errors.push(e),
         }
     }
     if !errors.is_empty() {
         return Err(errors);
     }
+    drop(scopes);
+    let validated: Vec<_> = placed
+        .into_iter()
+        .zip(bodies)
+        .map(|(syntax, body)| match body {
+            Body::Fresh(members) => CheckedComponent::new(syntax, members),
+            Body::Reused(checked) => checked,
+        })
+        .collect();
     check_composition(&validated, &doc.source_files).map_err(|error| vec![error])?;
     if let Some(memo) = cache {
-        memo.publish(doc, &placed, &validated, reusable.clone());
+        memo.publish(doc, &validated, reusable);
     }
-    for (c, members) in validated {
-        emit(c, members, reusable.contains(&c.name));
-    }
-    Ok(())
+    Ok(validated)
 }
 
 #[derive(Clone)]
@@ -571,10 +582,8 @@ impl ActionGroups {
                         "Action value requires a nonempty string literal",
                     );
                 };
-                let value: String = serde_json::from_str(value).map_err(|error| Diagnostic {
-                    span: binding.span,
-                    message: error.to_string(),
-                })?;
+                let value: String = serde_json::from_str(value)
+                    .map_err(|error| Diagnostic::new(binding.span, error.to_string()))?;
                 if binding.two_way || value.is_empty() {
                     return fail(
                         binding.span,

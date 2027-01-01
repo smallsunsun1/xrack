@@ -1,10 +1,17 @@
 //! Generate the Rust surface from the very same declarations as the XR compiler.
 //! This host tool only needs xrack-syntax. No external program or network access.
-use std::{collections::BTreeSet, env, fmt::Write, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    fmt::Write,
+    fs,
+    path::PathBuf,
+};
 use xrack_syntax::{
     ast::Type,
     builtins::ItemKind,
-    item_schema::{Access, EventDecl, EventParameters, EventRoute, PropertyType},
+    item_schema::{Access, EventDecl, EventParameters, EventRoute, PropertyType, fields},
+    property::PropertyId,
 };
 
 fn ident(name: &str) -> String {
@@ -31,63 +38,27 @@ fn native(ty: &Type) -> String {
         Type::PhysicsContact3DList => {
             "::xrack_runtime::VecModel<::xrack_runtime::PhysicsContact3D>".into()
         }
-        _ => format!("::xrack_runtime::{ty:?}"),
+        _ => format!("::xrack_runtime::{}", ty.variant_name()),
     }
 }
 
-fn prepared_scene_property(name: &str) -> Option<(&'static str, &'static str)> {
+fn prepared_scene_property(name: &str) -> Option<&'static str> {
     Some(match name {
-        "fog-volumes" => ("[::xrack_runtime::scene3d::FogVolume3D]", "SceneFogVolumes"),
-        "lights" => ("::xrack_runtime::scene3d::SceneLightModel", "SceneLights"),
-        "reflection-probes" => (
-            "[::xrack_runtime::scene3d::ReflectionProbe]",
-            "SceneReflections",
-        ),
-        "section-planes" => (
-            "::xrack_runtime::scene3d::SectionPlanes",
-            "SceneSectionPlanes",
-        ),
-        "particle-emitters" => (
-            "[::xrack_runtime::scene3d::ParticleEmitter]",
-            "SceneParticleEmitters",
-        ),
-        "particle-affectors" => (
-            "[::xrack_runtime::scene3d::ParticleAffector]",
-            "SceneParticleAffectors",
-        ),
-        "particle-instance-models" => (
-            "[::xrack_runtime::scene3d::ParticleInstanceModel]",
-            "SceneParticleInstanceModels",
-        ),
-        "scene-captures" => (
-            "::xrack_runtime::scene3d::effect::Captures",
-            "SceneCaptures",
-        ),
-        "scene-effects" => ("::xrack_runtime::scene3d::effect::Chain", "SceneEffects"),
-        "preload-textures" => (
-            "::xrack_runtime::scene3d::effect::PreloadTextures",
-            "ScenePreloadTextures",
-        ),
-        "material-slots" => (
-            "[::xrack_runtime::scene3d::SceneMaterialBinding]",
-            "SpatialMaterialSlots",
-        ),
-        "animation-layers" => (
-            "[::xrack_runtime::scene3d::MeshAnimationLayer]",
-            "SpatialAnimationLayers",
-        ),
-        "animation-node-overrides" => (
-            "[::xrack_runtime::scene3d::MeshAnimationNodeOverride]",
-            "SpatialAnimationOverrides",
-        ),
-        "imported-camera-overrides" => (
-            "[::xrack_runtime::scene3d::ImportedCameraOverride]",
-            "SpatialImportedCameras",
-        ),
-        "imported-light-overrides" => (
-            "[::xrack_runtime::scene3d::ImportedLightOverride]",
-            "SpatialImportedLights",
-        ),
+        "fog-volumes" => "[::xrack_runtime::scene3d::FogVolume3D]",
+        "lights" => "::xrack_runtime::scene3d::SceneLightModel",
+        "reflection-probes" => "[::xrack_runtime::scene3d::ReflectionProbe]",
+        "section-planes" => "::xrack_runtime::scene3d::SectionPlanes",
+        "particle-emitters" => "[::xrack_runtime::scene3d::ParticleEmitter]",
+        "particle-affectors" => "[::xrack_runtime::scene3d::ParticleAffector]",
+        "particle-instance-models" => "[::xrack_runtime::scene3d::ParticleInstanceModel]",
+        "scene-captures" => "::xrack_runtime::scene3d::effect::Captures",
+        "scene-effects" => "::xrack_runtime::scene3d::effect::Chain",
+        "preload-textures" => "::xrack_runtime::scene3d::effect::PreloadTextures",
+        "material-slots" => "[::xrack_runtime::scene3d::SceneMaterialBinding]",
+        "animation-layers" => "[::xrack_runtime::scene3d::MeshAnimationLayer]",
+        "animation-node-overrides" => "[::xrack_runtime::scene3d::MeshAnimationNodeOverride]",
+        "imported-camera-overrides" => "[::xrack_runtime::scene3d::ImportedCameraOverride]",
+        "imported-light-overrides" => "[::xrack_runtime::scene3d::ImportedLightOverride]",
         _ => return None,
     })
 }
@@ -96,6 +67,7 @@ fn property(
     inputs: &mut BTreeSet<String>,
     out: &mut String,
     kind: ItemKind,
+    field: &str,
     p: &xrack_syntax::item_schema::PropertyDecl,
 ) -> std::fmt::Result {
     let ty = if p.rule == PropertyType::SceneModel {
@@ -115,63 +87,71 @@ fn property(
     // Record-backed XR inputs have prepared, shared runtime representations.
     // Rust callers can supply them directly without serializing a record list.
     let prepared;
-    let (arg, encode, convert) = if kind == ItemKind::StandardListView && name == "model" {
+    let live_list = name == "model"
+        && (kind == ItemKind::StandardListView
+            || kind.behavior() == xrack_syntax::item_schema::ControlBehavior::WheelSelection);
+    let (arg, writer, convert) = if live_list {
         (
             "::xrack_runtime::VecModel<::std::string::String>",
-            "Value::StringModel",
+            "|m| ::xrack_runtime::PropertyValue::StringModel(::std::rc::Rc::new(m))",
             true,
         )
     } else if matches!(ty, Type::Record(_) | Type::RecordList(_))
-        && let Some((inner, variant)) = prepared_scene_property(name)
+        && let Some(inner) = prepared_scene_property(name)
     {
-        prepared = (
-            format!("::std::sync::Arc<{inner}>"),
-            format!("Value::{variant}"),
-        );
-        (prepared.0.as_str(), prepared.1.as_str(), true)
+        prepared = format!("::std::sync::Arc<{inner}>");
+        (
+            prepared.as_str(),
+            "::xrack_runtime::PropertyValue::from",
+            true,
+        )
     } else {
         match &ty {
-            Type::String => (native.as_str(), "Value::String", true),
+            Type::String => (
+                native.as_str(),
+                "::xrack_runtime::PropertyValue::from",
+                true,
+            ),
             Type::RecordList(_) if name == "skin-joints" => (
                 "::std::sync::Arc<[::xrack_runtime::scene3d::SceneSkinJoint]>",
-                "|v| Value::SpatialSkinJoints(Some(v))",
+                "|v| ::xrack_runtime::PropertyValue::from(Some(v))",
                 true,
             ),
             Type::RecordList(_) if name == "emission-track" => (
                 "::xrack_runtime::scene3d::ParticleEmissionTrack",
-                "|v| Value::SceneParticleTrack(Some(v))",
+                "|v| ::xrack_runtime::PropertyValue::from(Some(v))",
                 false,
             ),
             Type::RecordList(_) if name == "path-points" => (
                 "::xrack_runtime::scene3d::ScenePathPoints",
-                "Value::ScenePathPoints",
+                "::xrack_runtime::PropertyValue::from",
                 false,
             ),
             Type::Record(_) if name == "random-instances" => (
                 "::xrack_runtime::scene3d::SceneRandomInstances",
-                "|v| Value::InstanceTable3D(::xrack_runtime::InstanceTable3D::from_random(v))",
+                "|v| ::xrack_runtime::PropertyValue::from(::xrack_runtime::InstanceTable3D::from_random(v))",
                 false,
             ),
             Type::Record(_) if name == "render-models" => (
                 "::xrack_runtime::scene3d::effect::CaptureModels",
-                "Value::SceneRenderModels",
+                "::xrack_runtime::PropertyValue::from",
                 false,
             ),
             Type::Record(_) if name == "material" => (
                 "::std::sync::Arc<::xrack_runtime::scene3d::SceneMaterial>",
-                "|v| Value::SpatialMaterial(Some(v))",
+                "|v| ::xrack_runtime::PropertyValue::from(Some(v))",
                 false,
             ),
             Type::Record(_) if name == "geometry" => (
                 "::xrack_runtime::scene3d::SpatialGeometry",
-                "|v| Value::SpatialGeometry(Some(v))",
+                "|v| ::xrack_runtime::PropertyValue::from(Some(v))",
                 false,
             ),
-            Type::Record(_) => (native.as_str(), "Value::Record", false),
-            Type::RecordList(_) => (native.as_str(), "Value::RecordList", false),
-            Type::IntList => (native.as_str(), "Value::IntList", false),
-            Type::DateList => (native.as_str(), "Value::DateList", false),
-            _ => (native.as_str(), "Value::from", false),
+            _ => (
+                native.as_str(),
+                "::xrack_runtime::PropertyValue::from",
+                false,
+            ),
         }
     };
     inputs.insert(if ty == Type::Brush {
@@ -181,9 +161,14 @@ fn property(
     } else {
         format!("property_input!({arg});")
     });
+    let body = if p.typed_scene_input() && !live_list {
+        format!("self.bind_field({field},value)")
+    } else {
+        format!("self.set({field}.key(),value,{writer})")
+    };
     writeln!(
         out,
-        "pub fn {method}(self, value: impl IntoBinding<{arg}>) -> Self {{ self.set({name:?}, value, {encode}) }}"
+        "pub fn {method}(self, value: impl IntoBinding<{arg}>) -> Self {{ {body} }}"
     )?;
     // Generate links only for writes delivered by the Rust input adapter.
     if p.access == Access::TwoWay
@@ -198,13 +183,27 @@ fn property(
                 | "lower-value"
                 | "upper-value"
                 | "current-index"
+                | "current-value"
+                | "styled-content"
+                | "date"
+                | "display-month"
+                | "time"
+                | "open-side"
                 | "expanded"
                 | "running"
                 | "position"
         )
         && matches!(
             ty,
-            Type::Bool | Type::Int | Type::Float | Type::String | Type::CheckState
+            Type::Bool
+                | Type::Int
+                | Type::Float
+                | Type::String
+                | Type::CheckState
+                | Type::StyledText
+                | Type::Date
+                | Type::Time
+                | Type::SwipeSide
         )
     {
         writeln!(out, "pub fn link_{method}(self, state: &State<{native}>) -> Self {{
@@ -239,6 +238,10 @@ fn event(out: &mut String, e: &EventDecl) -> std::fmt::Result {
                 | "application-state-changed"
                 | "gamepad-changed"
                 | "edited"
+                | "styled-edited"
+                | "month-changed"
+                | "activated"
+                | "full-swiped"
                 | "accepted"
                 | "editing-finished"
                 | "toggled"
@@ -300,6 +303,7 @@ fn event(out: &mut String, e: &EventDecl) -> std::fmt::Result {
         .map(|(i, ty)| match ty {
             Type::String
             | Type::StringList
+            | Type::StyledText
             | Type::Font
             | Type::KeyEvent
             | Type::PhysicsContact3DList => format!("p{i}.clone()"),
@@ -327,29 +331,97 @@ fn event(out: &mut String, e: &EventDecl) -> std::fmt::Result {
     )
 }
 
+// An inherent method can be shared when every declaration of that
+// method has the same signature and conversion. Equal source is a stricter
+// test than equality of Rust types (consider a link or a model projection).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Method {
+    Property(&'static str),
+    Event(&'static str),
+}
+
+#[derive(Default)]
+struct Methods(BTreeMap<Method, BTreeMap<String, Vec<ItemKind>>>);
+
+impl Methods {
+    fn add(&mut self, kind: ItemKind, method: Method, source: String) {
+        if !source.is_empty() {
+            self.0
+                .entry(method)
+                .or_default()
+                .entry(source)
+                .or_default()
+                .push(kind);
+        }
+    }
+
+    fn emit(self, out: &mut String) -> std::fmt::Result {
+        let mut by_owner = BTreeMap::<Vec<ItemKind>, String>::new();
+        for signatures in self.0.into_values() {
+            let share = signatures.len() == 1;
+            for (code, mut kinds) in signatures {
+                kinds.sort_unstable();
+                if share {
+                    by_owner.entry(kinds).or_default().push_str(&code);
+                } else {
+                    // Distinct inherent impl bounds can overlap in Rust.
+                    // Keep conflicting names such as value on concrete types.
+                    for kind in kinds {
+                        by_owner.entry(vec![kind]).or_default().push_str(&code);
+                    }
+                }
+            }
+        }
+        let mut groups = String::new();
+        for (i, (kinds, methods)) in by_owner.into_iter().enumerate() {
+            if let [kind] = kinds.as_slice() {
+                writeln!(out, "impl Widget<kinds::{kind}>{{ {methods} }}")?;
+            } else {
+                writeln!(groups, "pub trait Group{i}:super::Kind{{}}")?;
+                for kind in kinds {
+                    writeln!(groups, "impl Group{i} for super::kinds::{kind}{{}}")?;
+                }
+                writeln!(out, "impl<K:receivers::Group{i}> Widget<K>{{ {methods} }}")?;
+            }
+        }
+        writeln!(out, "#[doc(hidden)] mod receivers{{ {groups} }}")
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     let mut out = String::new();
     let mut count = 0;
     let mut setters = 0;
     let mut inputs = BTreeSet::new();
-    for kind in ItemKind::language_items() {
-        let ty = kind.name();
-        writeln!(out, "pub type {ty} = Widget<kinds::{ty}>;")?;
-        writeln!(out, "impl Widget<kinds::{ty}> {{")?;
-        let mut seen = BTreeSet::new();
-        for p in kind.declaration().properties() {
-            if p.bindable() && p.is_visual_binding() && seen.insert(p.name) {
-                property(&mut inputs, &mut out, kind, p)?;
+    let mut methods = Methods::default();
+    for group in fields::groups() {
+        let module = fields::module_name(group.owners[0]);
+        for field in group.fields {
+            if !field.bindable() || !field.is_visual_binding() {
+                continue;
+            }
+            let id = PropertyId::parse(field.name).ok_or(field.name)?;
+            let constant = fields::field_name(id);
+            let key = format!("::xrack_runtime::fields::{module}::{constant}");
+            for &kind in &group.owners {
+                let mut code = String::new();
+                property(&mut inputs, &mut code, kind, &key, field)?;
+                methods.add(kind, Method::Property(field.name), code);
                 setters += 1;
             }
         }
+    }
+    for kind in ItemKind::language_items() {
+        writeln!(out, "pub type {kind} = Widget<kinds::{kind}>;")?;
         for e in kind.declaration().events {
-            event(&mut out, e)?;
+            let mut code = String::new();
+            event(&mut code, e)?;
+            methods.add(kind, Method::Event(e.name), code);
         }
-        writeln!(out, "}}")?;
         count += 1;
     }
+    methods.emit(&mut out)?;
     writeln!(
         out,
         "pub const WIDGET_COUNT: usize = {count}; pub const SETTER_COUNT: usize = {setters};"

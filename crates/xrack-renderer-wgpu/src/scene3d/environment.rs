@@ -11,7 +11,7 @@ use xrack_runtime::scene3d::{
     ReflectionProbe, ReflectionSource, SceneObject, SceneVisibility, SkyProgram,
     SkyProgramSettings, SkySettings, SkyShader,
 };
-use xrack_runtime::{Node, RowKey, Value, scene_effect::BufferInput};
+use xrack_runtime::{Node, RowKey, scene_effect::BufferInput};
 
 use super::{
     append_floats, buffer,
@@ -45,7 +45,9 @@ enum SkyboxSource<'a> {
 
 impl<'a> SkyboxSource<'a> {
     fn dedicated(node: &'a Node) -> Option<Self> {
-        if let Some(Value::SceneCubemap(Some(cube))) = node.properties.get("skybox-texture") {
+        if let Some(xrack_runtime::PropertyRef::SceneCubemap(Some(cube))) =
+            node.properties.get("skybox-texture")
+        {
             return Some(Self::Cubemap(cube));
         }
         EnvironmentSource::from_node(node, "skybox-sky", "skybox-source").map(Self::Environment)
@@ -1250,37 +1252,29 @@ fn stage_program_node(
                 && sky.settings.program.skybox_mode.screen_divisor().is_none()
         });
         let program = previous.map_or(&latest.program, |sky| &sky.settings.program);
-        staged
-            .properties
-            .insert("skybox-sky", Value::SceneSky(Arc::clone(program)));
+        staged.write_input(
+            "skybox-sky",
+            xrack_runtime::PropertyValue::SceneSky(Arc::clone(program)),
+        );
         if previous.is_none() {
-            staged.properties.insert("skybox-blur", Value::Float(0.0));
+            staged.write_input("skybox-blur", 0.0);
         }
         for (name, value) in ["skybox-yaw", "skybox-pitch", "skybox-roll"]
             .into_iter()
             .zip(desired.orientation.radians())
         {
-            staged
-                .properties
-                .entry(name)
-                .or_insert_with(|| Value::Float(f64::from(value).to_degrees()));
+            staged.write_default_input(name, || f64::from(value).to_degrees());
         }
-        staged
-            .properties
-            .entry("skybox-intensity")
-            .or_insert(Value::Float(f64::from(desired.intensity)));
+        staged.write_default_input("skybox-intensity", || f64::from(desired.intensity));
     }
     if let Some(published) = published {
-        staged.properties.insert(
+        staged.write_input(
             "environment-sky",
-            Value::SceneSky(Arc::clone(&published.settings.program)),
+            xrack_runtime::PropertyValue::SceneSky(Arc::clone(&published.settings.program)),
         );
-        staged.properties.insert(
-            "environment-horizon",
-            Value::Float(f64::from(published.settings.horizon)),
-        );
+        staged.write_input("environment-horizon", f64::from(published.settings.horizon));
     } else {
-        staged.properties.remove("environment-sky");
+        staged.remove_input("environment-sky");
     }
     staged
 }

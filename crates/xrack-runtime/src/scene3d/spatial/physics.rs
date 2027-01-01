@@ -45,20 +45,17 @@ fn named(child: &Node) -> Option<&str> {
     child.text("__xr-spatial-name")
 }
 
-pub(in crate::scene3d) fn scoped_id(owner: MountedItemId, name: &str) -> String {
-    format!("{}\0{name}", owner.raw())
-}
-
+use super::scoped_id;
 fn position(node: &Node, field: &str) -> Point3D {
     match node.properties.get(field) {
-        Some(Value::Point3D(point)) => *point,
+        Some(crate::PropertyRef::Point3D(point)) => *point,
         _ => Point3D::default(),
     }
 }
 
 fn vector(node: &Node, field: &str, default: Vector3D) -> Vector3D {
     match node.properties.get(field) {
-        Some(Value::Vector3D(vector)) => *vector,
+        Some(crate::PropertyRef::Vector3D(vector)) => *vector,
         _ => default,
     }
 }
@@ -77,19 +74,19 @@ fn orientation(node: &Node, property: &str) -> Option<Vector3D> {
 
 fn quaternion(node: &Node, property: &str) -> Option<Quaternion3D> {
     match node.properties.get(property) {
-        Some(Value::Quaternion3D(value)) => Some(*value),
+        Some(crate::PropertyRef::Quaternion3D(value)) => Some(*value),
         _ => None,
     }
 }
 
 fn kinematic_target(node: &Node) -> Option<KinematicTarget> {
     let target_position = match node.properties.get("target-position") {
-        Some(Value::Point3D(target)) => Some(*target),
+        Some(crate::PropertyRef::Point3D(target)) => Some(*target),
         _ => None,
     };
     let target_orientation = quaternion(node, "target-orientation");
     let pivot = match node.properties.get("target-pivot") {
-        Some(Value::Vector3D(pivot)) => Some(*pivot),
+        Some(crate::PropertyRef::Vector3D(pivot)) => Some(*pivot),
         _ => None,
     };
     if target_position.is_none() && target_orientation.is_none() && pivot.is_none() {
@@ -110,7 +107,7 @@ fn character_control(node: &Node) -> CharacterControl {
         segment_height: node.number("segment-height").unwrap_or(0.8),
         movement: vector(node, "movement", Vector3D::default()),
         gravity: match node.properties.get("gravity") {
-            Some(Value::Vector3D(gravity)) => Some(*gravity),
+            Some(crate::PropertyRef::Vector3D(gravity)) => Some(*gravity),
             _ => None,
         },
         mid_air_control: node.boolean("mid-air-control", true),
@@ -137,7 +134,7 @@ fn body_settings(node: &Node, kind: &str) -> BodySettings {
     let legacy_restitution = node.number("restitution").unwrap_or(0.0);
     let material = match node.properties.get("physics-material") {
         _ if kind == "trigger" => None,
-        Some(Value::Record(record)) => {
+        Some(crate::PropertyRef::Record(record)) => {
             let number = |field, fallback| match record.field(field) {
                 Some(Value::Float(value)) => *value,
                 _ => fallback,
@@ -152,7 +149,7 @@ fn body_settings(node: &Node, kind: &str) -> BodySettings {
         _ => None,
     };
     let simulation_enabled = match node.properties.get("simulation-enabled") {
-        Some(Value::Bool(enabled)) => Some(*enabled),
+        Some(crate::PropertyRef::Bool(enabled)) => Some(enabled),
         _ => None,
     };
     let report_flags = |send, receive, default_send| {
@@ -160,7 +157,7 @@ fn body_settings(node: &Node, kind: &str) -> BodySettings {
             return None;
         }
         let flag = |name| match node.properties.get(name) {
-            Some(Value::Bool(value)) => Some(*value),
+            Some(crate::PropertyRef::Bool(value)) => Some(value),
             _ => None,
         };
         match (flag(send), flag(receive)) {
@@ -189,7 +186,7 @@ fn authored_mass(node: &Node) -> AuthoredMass {
             center,
             inertia: vector(node, "inertia-tensor", Vector3D::new(1.0, 1.0, 1.0)),
             orientation: match node.properties.get("center-of-mass-orientation") {
-                Some(Value::Quaternion3D(orientation)) => *orientation,
+                Some(crate::PropertyRef::Quaternion3D(orientation)) => *orientation,
                 _ => Quaternion3D::IDENTITY,
             },
         },
@@ -200,7 +197,7 @@ fn authored_mass(node: &Node) -> AuthoredMass {
                     Vector3D::new(0.0, 1.0, 0.0),
                     Vector3D::new(0.0, 0.0, 1.0),
                 ],
-                Some(Value::Record(matrix)) => {
+                Some(crate::PropertyRef::Record(matrix)) => {
                     let [
                         Some(Value::Vector3D(x)),
                         Some(Value::Vector3D(y)),
@@ -305,12 +302,12 @@ impl PhysicsDeclarations {
                 let input = DynamicControl {
                     mass: Some(authored_mass(body)),
                     kinematic: match body.properties.get("is-kinematic") {
-                        Some(Value::Bool(value)) => Some(*value),
+                        Some(crate::PropertyRef::Bool(value)) => Some(value),
                         _ => None,
                     },
                     target: kinematic_target(body),
                     gravity_enabled: match body.properties.get("gravity-enabled") {
-                        Some(Value::Bool(enabled)) => Some(*enabled),
+                        Some(crate::PropertyRef::Bool(enabled)) => Some(enabled),
                         _ => None,
                     },
                     gravity_scale: body.number("gravity-scale"),
@@ -554,7 +551,7 @@ fn reconcile(node: &Node, scopes: &mut Vec<Rc<SpatialPhysicsLease>>, bindings: &
     if let Some(plan) = &node.metadata.spatial.spatial_physics {
         commit(&plan.world, plan.owner, &plan.declarations, None);
     }
-    if let (Some(model), Some(Value::PhysicsWorld3D(world))) = (
+    if let (Some(model), Some(crate::PropertyRef::PhysicsWorld3D(world))) = (
         &node.metadata.spatial.mounted_physics_source,
         node.properties.get("physics-world"),
     ) {
@@ -590,15 +587,13 @@ fn project(node: &Node) -> (Node, bool) {
                 .as_ref()
                 .map(|plan| &plan.source)
         });
-    if let (Some(source), Some(Value::PhysicsWorld3D(world))) =
+    if let (Some(source), Some(crate::PropertyRef::PhysicsWorld3D(world))) =
         (source, node.properties.get("physics-world"))
     {
         let model = source.resolve_physics(world);
-        if !matches!(node.properties.get("model"), Some(Value::SceneObjects(old)) if Arc::ptr_eq(old, &model))
+        if !matches!(node.properties.get("model"), Some(crate::PropertyRef::SceneObjects(old)) if Arc::ptr_eq(old, &model))
         {
-            result
-                .properties
-                .insert("model", Value::SceneObjects(model));
+            result.write_input("model", crate::PropertyValue::SceneObjects(model));
             result.prepare_scene_view(false);
             changed = true;
         }
@@ -606,7 +601,7 @@ fn project(node: &Node) -> (Node, bool) {
     for (index, child) in node.children.iter().enumerate() {
         let (child, updated) = project(child);
         if updated {
-            result.children[index] = child;
+            result.children_mut()[index] = child;
             changed = true;
         }
     }
@@ -624,9 +619,8 @@ mod tests {
         let mut candidate = Node::new(ItemKind::SceneView3D, None);
         candidate.set_item_mount(&mounts, "candidate");
         let mut body = Node::new(ItemKind::RigidBody3D, Some("payload"));
-        body.children
-            .push(Node::new(ItemKind::CollisionShape3D, None));
-        candidate.children.push(body);
+        body.push_child(Node::new(ItemKind::CollisionShape3D, None));
+        candidate.push_child(body);
         candidate.prepare_spatial_children(|_| None, (|_| None, |_| None));
         let source = candidate.export_spatial_scene().unwrap();
         let mount = crate::LoaderMount::default();
@@ -641,9 +635,7 @@ mod tests {
         let owner = scope(&mounted);
 
         let mut decoration = Node::new(ItemKind::SceneView3D, None);
-        decoration
-            .children
-            .push(Node::new(ItemKind::Node3D, Some("decoration")));
+        decoration.push_child(Node::new(ItemKind::Node3D, Some("decoration")));
         decoration.prepare_spatial_children(|_| None, (|_| None, |_| None));
         let decoration = decoration.export_spatial_scene().unwrap();
         let composed = SceneModel::combine(&decoration, &source);
@@ -657,12 +649,10 @@ mod tests {
         let view = |slot: &str, id| {
             let mut view = Node::new(ItemKind::SceneView3D, Some(id));
             view.set_item_mount(&mounts, slot);
-            view.properties
-                .insert("physics-world", Value::PhysicsWorld3D(world.clone()));
+            view.write_input("physics-world", world.clone());
             let mut body = Node::new(ItemKind::RigidBody3D, Some("box"));
-            body.children
-                .push(Node::new(ItemKind::CollisionShape3D, None));
-            view.children.push(body);
+            body.push_child(Node::new(ItemKind::CollisionShape3D, None));
+            view.push_child(body);
             view.prepare_spatial_children(|_| None, (|_| None, |_| None));
             view.prepare_scene_view(false);
             view
@@ -672,7 +662,7 @@ mod tests {
         assert_eq!(world.body_by_id("box"), 0, "building a scene is read-only");
         let mut frame = SpatialPhysicsFrame::default();
         let mut root = Node::new(ItemKind::Window, None);
-        root.children.extend([first.clone(), second.clone()]);
+        root.extend_children([first.clone(), second.clone()]);
         frame.prepare(Rc::new(root));
         let key = |view: &Node| scoped_id(view.mounted_item().unwrap().id(), "box");
         let first_id = world.body_by_id(&key(&first));
@@ -683,7 +673,7 @@ mod tests {
         assert_eq!(world.body_by_id("box"), 0, "the local name is ambiguous");
 
         let mut root = Node::new(ItemKind::Window, None);
-        root.children.push(second);
+        root.push_child(second);
         frame.prepare(Rc::new(root));
         assert_eq!(world.body_by_id(&key(&first)), 0);
         assert_eq!(world.body_by_id("box"), second_id);

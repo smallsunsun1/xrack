@@ -288,7 +288,7 @@ impl LightSet {
         directional_phase: bool,
     ) -> Self {
         let model = match node.properties.get("model") {
-            Some(xrack_runtime::Value::SceneObjects(model)) => Some(model.as_ref()),
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => Some(model.as_ref()),
             _ => None,
         };
         let mut lights = lights.resolve_view(model, geometry, layers);

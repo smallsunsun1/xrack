@@ -3,7 +3,7 @@ use crate::play::Session;
 use std::{collections::BTreeSet, io, rc::Rc};
 use xrack_game::campaign::Destination;
 use xrack_interpreter::{Instance, ValueType};
-use xrack_runtime::{Component, DynamicChildren, LocaleContext, SceneScope};
+use xrack_runtime::{ComponentExt, DynamicChildren, LocaleContext, SceneScope};
 
 pub use crate::play::HudAction;
 fn signature(name: &str) -> Option<&'static [ValueType]> {

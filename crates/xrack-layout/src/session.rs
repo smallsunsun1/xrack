@@ -163,6 +163,23 @@ impl WindowSession {
         root
     }
 
+    /// Publish geometry and text observations from the same prepared pair.
+    /// Hosts that own a clock also publish scroll activity here.
+    pub fn observe_frame(
+        &mut self,
+        frame: &PreparedFrame,
+        input: &Interaction,
+        text: &mut impl crate::TextMeasurer,
+        now: Option<Instant>,
+    ) {
+        if let Some(now) = now {
+            self.sync_observers(frame, input, now);
+        } else {
+            self.observers.sync_frame(frame);
+        }
+        self.observers.sync_text(frame, input, text);
+    }
+
     pub fn sync_observers(&mut self, frame: &PreparedFrame, input: &Interaction, now: Instant) {
         self.observers.sync_frame(frame);
         self.observers
@@ -196,6 +213,8 @@ mod tests {
     }
 
     impl Component for View {
+        xrack_runtime::component_capabilities!(WindowController);
+
         fn render(&self) -> Node {
             Node::new("Window", None)
         }
@@ -204,12 +223,13 @@ mod tests {
             false
         }
 
-        fn publish_window_geometry(&self, _: WindowGeometry) {
-            self.publications.set(self.publications.get() + 1);
-        }
-
         fn scene_dirty(&self) -> bool {
             self.dirty
+        }
+    }
+    impl xrack_runtime::capabilities::WindowController for View {
+        fn publish_window_geometry(&self, _: WindowGeometry) {
+            self.publications.set(self.publications.get() + 1);
         }
     }
 
@@ -230,7 +250,7 @@ mod tests {
             session.publish_size(&view, Size::new(160.0, 60.0));
             let mut pages = Node::new("SwipeView", None);
             for id in ["current", "next"] {
-                pages.children.push(Node::new("SwipePage", Some(id)));
+                pages.push_child(Node::new("SwipePage", Some(id)));
             }
             let handle = SwipePreviewHandle::default();
             handle.request(
@@ -247,9 +267,9 @@ mod tests {
                 row_count: 2,
                 first_row: 0,
             });
-            list.properties.insert("width", Length(160.0).into());
-            list.properties.insert("height", Length(60.0).into());
-            list.properties.insert("row-height", Length(24.0).into());
+            list.write_input("width", Length(160.0));
+            list.write_input("height", Length(60.0));
+            list.write_input("row-height", Length(24.0));
             list.set_list_row_renderer(ListRowRenderer::new(move |range| {
                 count.set(count.get() + 1);
                 if permanent {
@@ -264,20 +284,20 @@ mod tests {
                             assert!(rows.set_row(0, "updated".into()));
                         }
                         let mut label = Node::new("Text", None);
-                        label.properties.insert("text", text.into());
+                        label.write_input("text", text);
                         label
                     },
                 )
             }));
             pages.mount_swipe_pages(|index, page| {
                 if index == 1 {
-                    page.children.push(list.clone());
+                    page.push_child(list.clone());
                 }
             });
             let mut window = view.render();
-            pages.properties.insert("width", Length(160.0).into());
-            pages.properties.insert("height", Length(60.0).into());
-            window.children.push(pages);
+            pages.write_input("width", Length(160.0));
+            pages.write_input("height", Length(60.0));
+            window.push_child(pages);
             let frame = session.prepare_component(
                 &view,
                 Rc::new(window),
@@ -323,9 +343,9 @@ mod tests {
             let mut root = view.render();
             let mut thumb = Node::new("Rectangle", None);
             for (key, value) in [("x", x), ("width", 20.0), ("height", 20.0)] {
-                thumb.properties.insert(key, Length(value).into());
+                thumb.write_input(key, Length(value));
             }
-            root.children.push(thumb);
+            root.push_child(thumb);
             Rc::new(root)
         };
         let prepare = |session: &mut WindowSession, root| {

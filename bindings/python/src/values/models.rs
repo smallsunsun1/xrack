@@ -1,7 +1,9 @@
 use super::PythonValue;
+use crate::runtime_error;
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
+use xrack_interpreter::{Instance, RecordRowEdit, ReloadableInstance};
 use xrack_runtime as rt;
 
 #[pyclass(frozen, eq, unsendable, skip_from_py_object, module = "xrack._native")]
@@ -11,28 +13,44 @@ pub(super) struct Record(pub(super) rt::RecordValue);
 #[pymethods]
 impl Record {
     #[new]
-    #[pyo3(signature = (name, fields, *, int_lists=None))]
+    #[pyo3(signature = (name, fields, *, int_lists=None, list_types=None))]
     fn new(
         name: String,
         mut fields: BTreeMap<String, PythonValue>,
         int_lists: Option<Vec<String>>,
-    ) -> Self {
-        // Python's [] has no element type. Generated record codecs have the
-        // field declarations even when the record is nested in a variant.
+        list_types: Option<BTreeMap<String, String>>,
+    ) -> PyResult<Self> {
+        use xrack_compiler::ast::Type;
+        // Python's [] has no element type. Recover it from the declaration
+        // even when the field is inside a record or an enum variant.
+        let mut lists = list_types.unwrap_or_default();
         for key in int_lists.into_iter().flatten() {
-            if let Some(value) = fields.get_mut(&key)
-                && matches!(&value.0, rt::Value::StringList(items) if items.is_empty())
-            {
-                value.0 = rt::Value::IntList(Vec::new());
+            lists.entry(key).or_insert_with(|| "[int]".into());
+        }
+        for (key, spelling) in lists {
+            let Some(value) = fields.get_mut(&key) else {
+                continue;
+            };
+            if matches!(&value.0, rt::Value::StringList(items) if items.is_empty()) {
+                value.0 = match Type::parse(&spelling) {
+                    Some(Type::IntList) => rt::Value::IntList(Vec::new()),
+                    Some(Type::DateList) => rt::Value::DateList(Vec::new()),
+                    Some(Type::StringList) => continue,
+                    _ => {
+                        return Err(PyTypeError::new_err(format!(
+                            "unsupported scalar list {spelling}"
+                        )));
+                    }
+                };
             }
         }
-        Self(rt::RecordValue::new(
+        Ok(Self(rt::RecordValue::new(
             name,
             fields
                 .into_iter()
                 .map(|(name, value)| (name, value.0))
                 .collect(),
-        ))
+        )))
     }
 
     #[getter]
@@ -60,34 +78,50 @@ impl Record {
 #[derive(Clone)]
 pub(super) struct RecordList(pub(super) rt::RecordList);
 
-type ValidateRow = dyn Fn(&rt::RecordValue) -> PyResult<()>;
-
+/// Live models re-resolve the owner on each access. Replacing a whole property
+/// or accepting a reload cannot leave a writer attached to a detached list.
 #[pyclass(frozen, unsendable, module = "xrack._native")]
 pub(crate) struct RecordModel {
-    model: rt::RecordList,
-    validate: Box<ValidateRow>,
+    owner: rt::WeakComponent<ReloadableInstance>,
+    property: String,
 }
 
 impl RecordModel {
-    pub(crate) fn new(
-        model: rt::RecordList,
-        validate: impl Fn(&rt::RecordValue) -> PyResult<()> + 'static,
-    ) -> Self {
+    pub(crate) fn new(owner: &ReloadableInstance, property: &str) -> Self {
         Self {
-            model,
-            validate: Box::new(validate),
+            owner: owner.as_weak(),
+            property: property.into(),
         }
+    }
+    fn target(&self) -> PyResult<(Instance, &str)> {
+        let owner = self
+            .owner
+            .upgrade()
+            .ok_or_else(|| runtime_error("XRack component was closed"))?;
+        owner
+            .current()
+            .host_member(&self.property)
+            .map_err(runtime_error)
+    }
+    fn list(&self) -> PyResult<rt::RecordList> {
+        let (owner, name) = self.target()?;
+        owner.record_model(name).map_err(runtime_error)
+    }
+    fn edit(&self, edit: RecordRowEdit) -> PyResult<()> {
+        let (owner, name) = self.target()?;
+        owner.edit_record_rows(name, edit).map_err(runtime_error)
     }
 }
 
 #[pymethods]
 impl RecordModel {
-    fn __len__(&self) -> usize {
-        self.model.model().len()
+    fn __len__(&self) -> PyResult<usize> {
+        Ok(self.list()?.model().len())
     }
 
     fn __getitem__(&self, index: i64) -> PyResult<Record> {
-        let model = self.model.model();
+        let list = self.list()?;
+        let model = list.model();
         model
             .row_at(row_index(model, index)? as i64)
             .map(Record)
@@ -95,23 +129,50 @@ impl RecordModel {
     }
 
     fn __setitem__(&self, index: i64, row: PyRef<'_, Record>) -> PyResult<()> {
-        let model = self.model.model();
-        let index = row_index(model, index)?;
-        (self.validate)(&row.0)?;
-        model.set_row(index, row.0.clone());
-        Ok(())
+        let index = row_index(self.list()?.model(), index)?;
+        self.edit(RecordRowEdit::Replace(index, row.0.clone()))
     }
 
     fn __delitem__(&self, index: i64) -> PyResult<()> {
-        let model = self.model.model();
-        model.remove(row_index(model, index)?);
-        Ok(())
+        let index = row_index(self.list()?.model(), index)?;
+        self.edit(RecordRowEdit::Remove(index))
     }
 
     fn append(&self, row: PyRef<'_, Record>) -> PyResult<()> {
-        (self.validate)(&row.0)?;
-        self.model.model().push(row.0.clone());
-        Ok(())
+        self.insert(self.__len__()?, row)
+    }
+
+    fn insert(&self, index: usize, row: PyRef<'_, Record>) -> PyResult<()> {
+        self.edit(RecordRowEdit::Insert(index, row.0.clone()))
+    }
+
+    fn move_row(&self, source: i64, destination: i64) -> PyResult<()> {
+        let list = self.list()?;
+        let (from, to) = (
+            row_index(list.model(), source)?,
+            row_index(list.model(), destination)?,
+        );
+        self.edit(RecordRowEdit::Move { from, to })
+    }
+
+    fn key(&self, index: i64) -> PyResult<(u64, u64, u64)> {
+        let (owner, name) = self.target()?;
+        let index = row_index(
+            owner.record_model(name).map_err(runtime_error)?.model(),
+            index,
+        )?;
+        Ok(owner
+            .record_model_row_key(name, index)
+            .map_err(runtime_error)?
+            .into_parts()
+            .into())
+    }
+
+    fn index_of(&self, key: (u64, u64, u64)) -> PyResult<Option<usize>> {
+        let (owner, name) = self.target()?;
+        owner
+            .record_model_row_index(name, rt::RowKey::from_parts(key.into()))
+            .map_err(runtime_error)
     }
 }
 

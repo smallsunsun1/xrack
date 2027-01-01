@@ -51,6 +51,7 @@ class TargetGraph:
                     "bazel",
                     "query",
                     "--noshow_progress",
+                    "--lockfile_mode=off",
                     "--noimplicit_deps",
                     *flags,
                     "--output=xml",

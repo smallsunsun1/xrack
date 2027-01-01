@@ -8,6 +8,7 @@ repository.workspace = true
 description = "XRack mlir support"
 
 [dependencies]
+xrack-core.workspace = true
 serde_json.workspace = true
 xrack-syntax.workspace = true
 xrack-ir.workspace = true

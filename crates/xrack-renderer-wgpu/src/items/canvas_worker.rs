@@ -6,7 +6,8 @@ use std::sync::mpsc;
 use xrack_layout::{Interaction, Rect, Size};
 use xrack_runtime::{
     Brush, CanvasPaintData, Color, Image, ImageAsset, ImageFit, ImageRendering, ItemKind,
-    LayoutDirection, Length, Node, ProjectedCanvasDash, TextureData2D, Transform2D, Value,
+    LayoutDirection, Length, Node, OwnedPropertyKey, ProjectedCanvasDash, TextureData2D,
+    Transform2D,
 };
 
 macro_rules! paint_properties {
@@ -14,12 +15,12 @@ macro_rules! paint_properties {
         enum PaintProperty { $($name($ty)),+ }
 
         impl PaintProperty {
-            fn freeze(value: &Value) -> Option<Self> {
+            fn freeze(value:xrack_runtime::PropertyRef<'_>) -> Option<Self> {
                 Some(match value {
-                    $(Value::$name(value) => Self::$name(value.clone()),)+
-                    Value::IntModel(model) => Self::IntList(model.snapshot()),
-                    Value::StringModel(model) => Self::StringList(model.snapshot()),
-                    Value::ImageAsset(asset) => Self::Image(match asset.frame(0) {
+                    $(xrack_runtime::PropertyRef::$name(value) => Self::$name(value.clone()),)+
+                    xrack_runtime::PropertyRef::IntModel(model) => Self::IntList(model.snapshot()),
+                    xrack_runtime::PropertyRef::StringModel(model) => Self::StringList(model.snapshot()),
+                    xrack_runtime::PropertyRef::ImageAsset(asset) => Self::Image(match asset.frame(0) {
                         ImageAsset::Embedded(image) => image,
                         ImageAsset::Loaded(image) => Image::Loaded(image),
                         ImageAsset::Animated(_) => return None,
@@ -28,8 +29,8 @@ macro_rules! paint_properties {
                 })
             }
 
-            fn thaw(self) -> Value {
-                match self { $(Self::$name(value) => Value::$name(value)),+ }
+            fn thaw(self) -> xrack_runtime::PropertyValue {
+                match self { $(Self::$name(value) => xrack_runtime::PropertyValue::from(value)),+ }
             }
         }
     };
@@ -45,7 +46,7 @@ paint_properties! {
 
 pub(super) struct PaintNode {
     kind: ItemKind,
-    properties: Vec<(&'static str, PaintProperty)>,
+    properties: Vec<(OwnedPropertyKey, PaintProperty)>,
     children: Vec<PaintNode>,
 }
 
@@ -53,14 +54,14 @@ impl PaintNode {
     pub(super) fn freeze(node: &Node, children: impl IntoIterator<Item = Self>) -> Option<Self> {
         let properties = node
             .properties
-            .iter()
+            .entries()
             .filter(|(name, _)| {
                 !matches!(
-                    **name,
+                    name.name(),
                     "__canvas-threaded" | "__canvas-tile-width" | "__canvas-tile-height"
                 )
             })
-            .map(|(&name, value)| Some((name, PaintProperty::freeze(value)?)))
+            .map(|(name, value)| Some((name.owned(), PaintProperty::freeze(value)?)))
             .collect::<Option<_>>()?;
         Some(Self {
             kind: node.kind,
@@ -81,12 +82,10 @@ impl PaintNode {
 
     fn thaw(self) -> Node {
         let mut node = Node::new(self.kind, None);
-        node.properties.extend(
-            self.properties
-                .into_iter()
-                .map(|(name, value)| (name, value.thaw())),
-        );
-        node.children = self.children.into_iter().map(Self::thaw).collect();
+        for (key, value) in self.properties {
+            node.write_input(key.borrowed(), value.thaw());
+        }
+        node.set_children(self.children.into_iter().map(Self::thaw).collect());
         node
     }
 }
@@ -106,11 +105,9 @@ pub(super) struct Work {
 impl Work {
     fn render(self, renderer: &mut Renderer) -> Result<wgpu::Texture, String> {
         let mut window = Node::new(ItemKind::Window, None);
-        window.properties.insert("background", Color(0).into());
+        window.write_input("background", Color(0));
         if let Some(direction) = self.direction {
-            window
-                .properties
-                .insert("layout-direction", direction.into());
+            window.write_input("layout-direction", direction);
         }
         self.fonts.apply(renderer, &mut window);
         let mut content = self.content.thaw();
@@ -119,21 +116,19 @@ impl Work {
             f64::from(self.origin[1]) - f64::from(self.area.y),
         ];
         let [x, y] = local.map(|value| f64::from(value as f32));
-        content.properties.insert("x", Length(x).into());
-        content.properties.insert("y", Length(y).into());
+        content.write_input("x", Length(x));
+        content.write_input("y", Length(y));
         // Keep the device-pixel phase when layout narrows a large tile origin.
         let [dx, dy] = [local[0] - x, local[1] - y];
         if dx != 0.0 || dy != 0.0 {
             let transform = match content.properties.get("transform") {
-                Some(Value::Transform2D(transform)) => *transform,
+                Some(xrack_runtime::PropertyRef::Transform2D(transform)) => *transform,
                 _ => Transform2D::IDENTITY,
             };
             let phase = Transform2D::translation(Length(dx), Length(dy));
-            content
-                .properties
-                .insert("transform", transform.then(phase).into());
+            content.write_input("transform", transform.then(phase));
         }
-        window.children.push(content);
+        window.push_child(content);
         let input = Interaction::default();
         renderer.text.set_window(&window);
         let layout = renderer.layout_with_input(

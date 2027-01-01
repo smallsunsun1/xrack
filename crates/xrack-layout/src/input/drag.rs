@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, rc::Rc, time::Duration};
 use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    Component, DragAction, DragEvent, Length, ListRowRenderer, Node, Orientation, RowKey, Value,
+    Component, DragAction, DragEvent, Length, ListRowRenderer, Node, Orientation, RowKey,
     is_window_overlay,
 };
 
@@ -76,12 +76,12 @@ impl Offer {
             return None;
         }
         let action = match node.properties.get("drop-action") {
-            Some(Value::DragAction(action))
+            Some(xrack_runtime::PropertyRef::DragAction(action))
                 if requested.is_none_or(|request| request == *action) =>
             {
                 *action
             }
-            Some(Value::DragAction(_)) => return None,
+            Some(xrack_runtime::PropertyRef::DragAction(_)) => return None,
             _ => requested.unwrap_or(self.allowed[0]),
         };
         self.allowed.contains(&action).then_some(action)

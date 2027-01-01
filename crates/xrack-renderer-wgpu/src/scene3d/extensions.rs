@@ -931,7 +931,7 @@ pub(crate) fn uses_changed_extension(node: &Node, changes: &BTreeSet<&str>) -> b
     node.contains_scene_feature(SceneFeature::SceneViewport)
         && (node.kind == ItemKind::SceneView3D
             && (!node.scene_internal_passes_disabled() && uses(node.strings("render-extensions"))
-                || matches!(node.properties.get("scene-captures"), Some(xrack_runtime::Value::SceneCaptures(captures))
+                || matches!(node.properties.get("scene-captures"), Some(xrack_runtime::PropertyRef::SceneCaptures(captures))
                     if captures.values().any(|capture| uses(&capture.render_extensions))))
             || node
                 .children

@@ -175,7 +175,7 @@ fn ecs_to_gpu_sparse_frames_unified_hit_order_and_resource_release() -> TestResu
     assert_eq!(runtime.render.references(7), 1);
     let node = app.render_shared();
     let view = node.child_at(0).ok_or("missing viewport")?;
-    let Some(Value::SceneObjects(native)) = view.properties.get("model") else {
+    let Some(xrack::PropertyRef::SceneObjects(native)) = view.properties.get("model") else {
         return Err("missing native scene model".into());
     };
     let mut foreground = runtime.render.pick(ray(0.), Some(native), None)?;
@@ -463,7 +463,16 @@ fn admission_pause_and_recovery_leave_last_valid_projection_intact() -> TestResu
     };
     runtime.set_limits(limits)?;
     let second = runtime.app.world.spawn((model(),));
-    assert!(runtime.step().is_err());
+    assert!(matches!(
+        runtime.step(),
+        Err(xrack::game::GameError::Presentation(_))
+    ));
+    assert_eq!(runtime.app.time().tick, sample.time.tick + 1);
+    assert!(!runtime.app.failed());
+    assert_eq!(
+        runtime.app.world.resource::<xrack::game::FixedTime>(),
+        Some(&runtime.app.time())
+    );
     assert!(runtime.render.slot(first).is_some());
     assert!(runtime.render.slot(second).is_none());
     assert_eq!(runtime.render.extensions().len(), 1);
@@ -480,6 +489,92 @@ fn admission_pause_and_recovery_leave_last_valid_projection_intact() -> TestResu
     let r = runtime.advance(DT * 5)?;
     assert_eq!(r.step.steps, 2);
     assert_eq!(r.step.dropped, DT * 3);
+    Ok(())
+}
+
+#[test]
+fn rejected_presentation_keeps_serial_and_parallel_worlds_committed() -> TestResult {
+    use std::num::NonZeroUsize;
+    use xrack::{
+        ecs::ComputeBudget,
+        game::{GameError, GameSession, WorldSet},
+    };
+    let budget = ComputeBudget::new(NonZeroUsize::new(2).unwrap());
+    for parallel in [false, true] {
+        let mut runtime = GameRuntime::new(GameApp::new(DT)?);
+        register(&mut runtime.render, "engine/world-admission", 1)?;
+        let first = runtime.app.world.spawn((model(),));
+        let sample = runtime.step()?;
+        runtime.set_limits(MemoryLimits {
+            gpu_bytes: sample.memory.atlas_bytes + sample.memory.buffer_bytes,
+            ..Default::default()
+        })?;
+        let second = runtime.app.world.spawn((model(),));
+        let mut worlds = WorldSet::new();
+        let limited = worlds.mount(runtime)?;
+        let other = worlds.mount(GameRuntime::new(GameApp::new(DT)?))?;
+        let owner = worlds.token(limited)?;
+        let report = if parallel {
+            worlds.advance_parallel(DT * 2, &budget)
+        } else {
+            worlds.advance(DT * 2)
+        };
+        assert_eq!(report[&limited].steps, 1);
+        assert!(matches!(
+            report[&limited].error,
+            Some(GameError::Presentation(_))
+        ));
+        assert_eq!(report[&other].steps, 2);
+        let runtime = worlds.get(limited).unwrap();
+        assert!(runtime.is_paused() && !runtime.app.failed());
+        assert_eq!(runtime.clock(), sample.time.next_tick()?);
+        assert!(runtime.render.slot(first).is_some());
+        assert!(runtime.render.slot(second).is_none());
+        assert!(owner.is_alive());
+        worlds.world_mut(limited).unwrap().remove::<Model>(second);
+        worlds.pause(limited, false)?;
+        assert_eq!(worlds.step(limited)?.steps, 1);
+        assert_eq!(worlds.get(limited).unwrap().clock().tick, 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn mutable_stage_failure_retires_the_world_before_extraction() -> TestResult {
+    use xrack::{
+        assets::AssetUsage,
+        engine::StreamMetrics,
+        game::{FixedTime, GameError},
+    };
+    struct FailingStage;
+    impl WorldStage for FailingStage {
+        fn prepare(&mut self, _: &mut World, _: FixedTime, _: u64) -> Result<(), GameError> {
+            Ok(())
+        }
+        fn usage(&self) -> AssetUsage {
+            ().usage()
+        }
+        fn trim(&mut self) {}
+        fn streaming(&self) -> StreamMetrics {
+            StreamMetrics::default()
+        }
+        fn complete(&mut self, world: &mut World) -> Result<usize, GameError> {
+            world.spawn((model(),));
+            Err(GameError::Host("stream completion failed".into()))
+        }
+        fn drain(&mut self, _: &mut World) -> Result<(), GameError> {
+            Ok(())
+        }
+    }
+    let mut runtime = GameRuntime::with_stage(GameApp::new(DT)?, FailingStage);
+    assert!(matches!(runtime.step(), Err(GameError::Host(_))));
+    assert!(runtime.app.failed());
+    assert_eq!(runtime.app.time().tick, 0);
+    assert_eq!(
+        runtime.app.world.resource::<FixedTime>(),
+        Some(&runtime.app.time())
+    );
+    assert!(runtime.advance(Duration::ZERO).is_err());
     Ok(())
 }
 
@@ -3135,9 +3230,17 @@ fn rigid_mesh_sets_share_one_batch_and_reject_out_of_range_bindings() -> TestRes
     let slots = [a, b].map(|e| rt.render.slot(e).unwrap());
     assert_eq!(slots[0].batch, slots[1].batch);
     rt.app.world.get_mut::<RenderStyle>(b).unwrap().binding.mesh = 2;
-    assert!(rt.step().is_err());
+    let mut published = Vec::new();
+    let step = xrack::game::GameSession::run_steps(&mut rt, 2, |_, clock| published.push(clock));
+    assert!(matches!(step, Err(xrack::game::GameError::Presentation(_))));
+    assert_eq!(published, [sample.time.next_tick()?]);
+    assert_eq!(rt.app.time(), published[0]);
     assert_eq!([a, b].map(|e| rt.render.slot(e).unwrap()), slots);
     rt.app.world.get_mut::<RenderStyle>(b).unwrap().binding.mesh = 0;
+    let retried = rt.advance(Duration::ZERO)?;
+    assert_eq!(retried.time, published[0]);
+    assert_eq!(retried.step.steps, 0);
+    assert_eq!(retried.render.visible, 2);
     assert_eq!(rt.step()?.render.visible, 2);
     Ok(())
 }

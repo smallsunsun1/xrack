@@ -2,7 +2,7 @@
 use std::collections::VecDeque;
 use xrack_painter::renderer::programs::DevicePrograms as _;
 
-use xrack_runtime::{Node, Value};
+use xrack_runtime::Node;
 
 use super::{
     HDR_FORMAT, append_floats, attachment_view, buffer,
@@ -119,9 +119,15 @@ impl BloomSettings {
             source,
             bicubic: node.boolean("bloom-bicubic-upscale", false),
             blend: match node.properties.get("bloom-blend-mode") {
-                Some(Value::String(mode)) if mode == "screen" => BloomBlend::Screen,
-                Some(Value::String(mode)) if mode == "soft-light" => BloomBlend::SoftLight,
-                Some(Value::String(mode)) if mode == "replace" => BloomBlend::Replace,
+                Some(xrack_runtime::PropertyRef::String(mode)) if mode == "screen" => {
+                    BloomBlend::Screen
+                }
+                Some(xrack_runtime::PropertyRef::String(mode)) if mode == "soft-light" => {
+                    BloomBlend::SoftLight
+                }
+                Some(xrack_runtime::PropertyRef::String(mode)) if mode == "replace" => {
+                    BloomBlend::Replace
+                }
                 _ => BloomBlend::Additive,
             },
         })
@@ -408,8 +414,11 @@ impl Bloom {
                 pyramid.source_binding = Some((source.clone(), uniforms, inputs));
             }
             let (_, _, inputs) = pyramid.source_binding.as_ref()?;
-            let _stage =
-                crate::viewport_gpu_timing::deferred::series("Bloom extract", 0, count, false);
+            let _stage = crate::viewport_gpu_timing::deferred::filter(
+                crate::rdg::PassKind::BloomExtract,
+                0,
+                count,
+            );
             self.extract.record(
                 encoder,
                 source,
@@ -441,8 +450,11 @@ impl Bloom {
             } else {
                 (&self.reduce, &previous.reduce_input)
             };
-            let _stage =
-                crate::viewport_gpu_timing::deferred::series("Bloom reduce", index, count, false);
+            let _stage = crate::viewport_gpu_timing::deferred::filter(
+                crate::rdg::PassKind::BloomReduce,
+                index,
+                count,
+            );
             filter.record(
                 encoder,
                 &previous.view,
@@ -494,8 +506,11 @@ impl Bloom {
             } else {
                 (count - index, count)
             };
-            let _stage =
-                crate::viewport_gpu_timing::deferred::series("Bloom expand", pos, total, false);
+            let _stage = crate::viewport_gpu_timing::deferred::filter(
+                crate::rdg::PassKind::BloomExpand,
+                pos,
+                total,
+            );
             filter.record(
                 encoder,
                 &next.view,

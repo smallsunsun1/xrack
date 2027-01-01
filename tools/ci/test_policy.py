@@ -2,11 +2,12 @@
 
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from check_boundaries import module_layout
 import performance
-from test_inventory import audit
+from test_inventory import audit, bazel_test_roots
 
 
 class PolicyTests(unittest.TestCase):
@@ -56,6 +57,33 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("needs a suite", run("")[0])
         self.assertIn("multiple suites", run(group("core") + group("hosts"))[0])
         self.assertIn("no CI job", run(group("forgotten"))[0])
+
+    def test_bazel_only_tests_require_an_executable_root(self) -> None:
+        with TemporaryDirectory() as folder:
+            tree = Path(folder)
+            package = tree / "crates/studio/tests"
+            (package / "bazel").mkdir(parents=True)
+            (package / "cargo.rs").touch()
+            (package / "bazel/app.rs").touch()
+            roots = bazel_test_roots(tree)
+        source = "//crates/studio:tests/bazel/app.rs"
+        self.assertEqual(roots, {source})
+        xml = f"""
+            <query>
+              <rule class="rust_test" name="//crates/studio:app">
+                <label name="crate_root" value="{source}"/>
+              </rule>
+              <rule class="test_suite" name="//tests:ci_hosts">
+                <list name="tests"><label value="//crates/studio:app"/></list>
+              </rule>
+            </query>"""
+        self.assertEqual(audit(xml.encode(), "//tests:ci_hosts", roots), [])
+        self.assertEqual(
+            audit(
+                xml.replace("crate_root", "data").encode(), "//tests:ci_hosts", roots
+            ),
+            [f"{source} needs a Bazel test crate_root"],
+        )
 
     def test_empty_or_partial_filters_are_not_success(self) -> None:
         lookups = "\n".join(

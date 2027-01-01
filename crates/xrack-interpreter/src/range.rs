@@ -1,5 +1,4 @@
 use crate::{Element, Error, Instance, Result, repeat::Model};
-use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ListModel, Node, RangeAction, ScrollBarRange, SliderInterval, SliderRange, SpinAction, Value,
 };
@@ -211,12 +210,9 @@ impl Instance {
         action: SpinAction,
         input: xrack_runtime::InputRoute<'_>,
     ) -> Result<bool> {
-        let value = if node.kind == ItemKind::DoubleSpinBox {
-            xrack_runtime::decimal_spin_value_after(node, action).map(Value::Float)
-        } else {
-            xrack_runtime::spin_value_after(node, action).map(Value::Int)
+        let Some(value) = action.value_after(node) else {
+            return Ok(false);
         };
-        let Some(value) = value else { return Ok(false) };
         let current = || {
             self.control_value(element, "value")?
                 .map_or_else(|| self.default_control_value(element, "value"), Ok)

@@ -144,14 +144,11 @@ impl ColorPopupState {
         else {
             return Ok(());
         };
-        dialog
-            .properties
-            .entry(Prop::TITLE)
-            .or_insert_with(|| "Select color".to_owned().into());
+        dialog.write_default_input(Prop::TITLE, || "Select color".to_owned());
         let rgba = draft.color.0.to_be_bytes();
         let show_alpha = dialog.boolean("show-alpha", false);
         let mut picker = Node::new("VerticalLayout", None);
-        picker.properties.insert(Prop::SPACING, Length(6.0).into());
+        picker.write_input(Prop::SPACING, Length(6.0));
         let label = if editable_hex {
             draft.hex_text(show_alpha)
         } else {
@@ -159,131 +156,110 @@ impl ColorPopupState {
         };
         let mut preview = preview(draft.color, label, editable_hex);
         if editable_hex {
-            let hex = &mut preview.children[1];
+            let hex = &mut preview.children_mut()[1];
             self.0.stamp(hex);
-            hex.properties.insert(HEX, show_alpha.into());
-            hex.properties.insert("maximum-length", 9_i64.into());
+            hex.write_input(HEX, show_alpha);
+            hex.write_input("maximum-length", 9_i64);
             if !draft.hex_valid(show_alpha) {
-                hex.properties
-                    .insert(Prop::BORDER_WIDTH, Length(2.0).into());
-                hex.properties
-                    .insert(Prop::BORDER_COLOR, Color(0xe45e60ff).into());
-                hex.properties.insert(
+                hex.write_input(Prop::BORDER_WIDTH, Length(2.0));
+                hex.write_input(Prop::BORDER_COLOR, Color(0xe45e60ff));
+                hex.write_input(
                     "accessible-description",
                     if show_alpha {
                         "Enter six or eight hexadecimal digits"
                     } else {
                         "Enter six hexadecimal digits"
                     }
-                    .to_owned()
-                    .into(),
+                    .to_owned(),
                 );
             }
         }
-        picker.children.push(preview);
+        picker.push_child(preview);
         for (channel, label) in NAMES.iter().enumerate().take(channel_count(show_alpha)) {
             let mut row = Node::new("HorizontalLayout", None);
-            row.properties.insert(Prop::SPACING, Length(8.0).into());
+            row.write_input(Prop::SPACING, Length(8.0));
 
             let mut caption = Node::new("Text", None);
-            caption
-                .properties
-                .insert(Prop::TEXT, (*label).to_owned().into());
-            caption.properties.insert(Prop::WIDTH, Length(62.0).into());
-            caption.properties.insert(
-                Prop::VERTICAL_ALIGNMENT,
-                TextVerticalAlignment::Center.into(),
-            );
+            caption.write_input(Prop::TEXT, (*label).to_owned());
+            caption.write_input(Prop::WIDTH, Length(62.0));
+            caption.write_input(Prop::VERTICAL_ALIGNMENT, TextVerticalAlignment::Center);
 
             let value = rgba[channel];
             let mut slider = Node::new("Slider", None);
-            slider
-                .properties
-                .insert(Prop::VALUE, f64::from(value).into());
-            slider.properties.insert(Prop::MAXIMUM, 255.0_f64.into());
-            slider
-                .properties
-                .insert(Prop::HORIZONTAL_STRETCH, 1.0_f64.into());
-            slider
-                .properties
-                .insert("__slider-track", channel_gradient(rgba, channel).into());
-            slider
-                .properties
-                .insert("accessible-name", format!("{label} slider").into());
+            slider.write_input(Prop::VALUE, f64::from(value));
+            slider.write_input(Prop::MAXIMUM, 255.0_f64);
+            slider.write_input(Prop::HORIZONTAL_STRETCH, 1.0_f64);
+            slider.write_input("__slider-track", channel_gradient(rgba, channel));
+            slider.write_input("accessible-name", format!("{label} slider"));
 
             let mut spin = Node::new("SpinBox", None);
-            spin.properties.insert(Prop::VALUE, i64::from(value).into());
-            spin.properties.insert(Prop::MAXIMUM, 255_i64.into());
-            spin.properties.insert(Prop::WIDTH, Length(82.0).into());
-            spin.properties
-                .insert("accessible-name", (*label).to_owned().into());
+            spin.write_input(Prop::VALUE, i64::from(value));
+            spin.write_input(Prop::MAXIMUM, 255_i64);
+            spin.write_input(Prop::WIDTH, Length(82.0));
+            spin.write_input("accessible-name", (*label).to_owned());
 
             for control in [&mut slider, &mut spin] {
                 self.0.stamp(control);
-                control.properties.insert(CHANNEL, (channel as i64).into());
+                control.write_input(CHANNEL, channel as i64);
             }
-            row.children.extend([caption, slider, spin]);
-            picker.children.push(row);
+            row.extend_children([caption, slider, spin]);
+            picker.push_child(row);
         }
         if dialog.boolean("show-color-plane", false) {
             if !show_alpha {
-                picker.children.push(Node::hidden());
+                picker.push_child(Node::hidden());
             }
-            picker.children.push(self.color_plane(draft.hsv));
+            picker.push_child(self.color_plane(draft.hsv));
         }
         append_picker_dialog(dialog, picker, true);
         if !draft.hex_valid(show_alpha)
             && let Some(button) = dialog
-                .children
+                .children_mut()
                 .last_mut()
-                .and_then(|footer| footer.children.get_mut(1))
+                .and_then(|footer| footer.children_mut().get_mut(1))
         {
-            button.properties.insert(Prop::ENABLED, false.into());
+            button.write_input(Prop::ENABLED, false);
         }
         Ok(())
     }
 
     fn color_plane(&self, hsv: Hsv) -> Node {
         let mut row = Node::new("HorizontalLayout", None);
-        row.properties.insert(Prop::HEIGHT, Length(132.0).into());
-        row.properties.insert(Prop::SPACING, Length(6.0).into());
+        row.write_input(Prop::HEIGHT, Length(132.0));
+        row.write_input(Prop::SPACING, Length(6.0));
 
         let mut plane = Node::new("ColorPlane", None);
         self.0.stamp(&mut plane);
-        plane.properties.insert(Prop::HEIGHT, Length(132.0).into());
-        plane
-            .properties
-            .insert(Prop::HORIZONTAL_STRETCH, 1.0_f64.into());
-        plane.properties.insert("hue", hsv.hue.into());
-        plane.properties.insert("saturation", hsv.saturation.into());
-        plane.properties.insert("brightness", hsv.value.into());
+        plane.write_input(Prop::HEIGHT, Length(132.0));
+        plane.write_input(Prop::HORIZONTAL_STRETCH, 1.0_f64);
+        plane.write_input("hue", hsv.hue);
+        plane.write_input(crate::PropertyId::SATURATION, hsv.saturation);
+        plane.write_input(crate::PropertyId::BRIGHTNESS, hsv.value);
         let hue_color = Hsv {
             hue: hsv.hue,
             saturation: 1.0,
             value: 1.0,
         }
         .to_color(255);
-        plane.properties.insert("hue-color", hue_color.into());
-        plane.properties.insert(
+        plane.write_input("hue-color", hue_color);
+        plane.write_input(
             "accessible-name",
-            "Color saturation and brightness".to_owned().into(),
+            "Color saturation and brightness".to_owned(),
         );
-        plane.properties.insert("accessible-description", format!(
+        plane.write_input("accessible-description", format!(
             "Saturation {:.0}%, brightness {:.0}%. Use Left and Right for saturation and Up and Down for brightness.",
             hsv.saturation * 100.0, hsv.value * 100.0,
-        ).into());
+        ));
 
         let mut hue = Node::new("Slider", None);
         self.0.stamp(&mut hue);
-        hue.properties.insert(Prop::HEIGHT, Length(132.0).into());
-        hue.properties.insert(HUE, true.into());
-        hue.properties.insert(Prop::WIDTH, Length(44.0).into());
-        hue.properties
-            .insert(Prop::ORIENTATION, Orientation::Vertical.into());
-        hue.properties.insert(Prop::VALUE, hsv.hue.into());
-        hue.properties.insert(Prop::MAXIMUM, 360.0_f64.into());
-        hue.properties
-            .insert("accessible-name", "Hue".to_owned().into());
+        hue.write_input(Prop::HEIGHT, Length(132.0));
+        hue.write_input(HUE, true);
+        hue.write_input(Prop::WIDTH, Length(44.0));
+        hue.write_input(Prop::ORIENTATION, Orientation::Vertical);
+        hue.write_input(Prop::VALUE, hsv.hue);
+        hue.write_input(Prop::MAXIMUM, 360.0_f64);
+        hue.write_input("accessible-name", "Hue".to_owned());
         let stops: Vec<_> = (0..=6)
             .map(|sector| GradientStop {
                 color: Hsv {
@@ -295,15 +271,14 @@ impl ColorPopupState {
                 offset: f64::from(sector) / 6.0,
             })
             .collect();
-        hue.properties.insert(
+        hue.write_input(
             "__slider-track",
             Brush::Linear {
                 angle_degrees: 0.0,
                 stops: stops.into(),
-            }
-            .into(),
+            },
         );
-        row.children.extend([plane, hue]);
+        row.extend_children([plane, hue]);
         row
     }
 
@@ -317,8 +292,8 @@ impl ColorPopupState {
                 if x.is_finite()
                     && y.is_finite()
                     && node.number("hue") == Some(hsv.hue)
-                    && node.number("saturation") == Some(hsv.saturation)
-                    && node.number("brightness") == Some(hsv.value) =>
+                    && node.number(crate::PropertyId::SATURATION) == Some(hsv.saturation)
+                    && node.number(crate::PropertyId::BRIGHTNESS) == Some(hsv.value) =>
             {
                 Hsv {
                     saturation: x.clamp(0.0, 1.0),
@@ -351,7 +326,7 @@ impl ColorPopupState {
             return false;
         };
         if node.kind != ItemKind::TextInput
-            || node.properties.get(HEX) != Some(&show_alpha.into())
+            || node.properties.get(HEX) != Some(crate::PropertyRef::Bool(show_alpha))
             || node.text(Prop::TEXT) != Some(draft.hex_text(show_alpha).as_str())
         {
             return false;
@@ -514,29 +489,20 @@ fn parse_hex(text: &str, show_alpha: bool, alpha: u8) -> Option<Color> {
 
 fn preview(color: Color, label: String, editable: bool) -> Node {
     let mut row = Node::new("HorizontalLayout", None);
-    row.properties.insert(Prop::SPACING, Length(12.0).into());
-    row.properties.insert(Prop::HEIGHT, Length(32.0).into());
+    row.write_input(Prop::SPACING, Length(12.0));
+    row.write_input(Prop::HEIGHT, Length(32.0));
     let mut swatch = Node::new("ColorPreview", None);
-    swatch.properties.insert(Prop::COLOR, color.into());
-    swatch
-        .properties
-        .insert(Prop::HORIZONTAL_STRETCH, 1.0_f64.into());
-    swatch
-        .properties
-        .insert(Prop::MIN_WIDTH, Length(80.0).into());
+    swatch.write_input(Prop::COLOR, color);
+    swatch.write_input(Prop::HORIZONTAL_STRETCH, 1.0_f64);
+    swatch.write_input(Prop::MIN_WIDTH, Length(80.0));
     let mut hex = Node::new(if editable { "TextInput" } else { "Text" }, None);
-    hex.properties.insert(Prop::TEXT, label.into());
-    hex.properties.insert(Prop::WIDTH, Length(118.0).into());
+    hex.write_input(Prop::TEXT, label);
+    hex.write_input(Prop::WIDTH, Length(118.0));
     if editable {
-        hex.properties
-            .insert("accessible-name", "Hex color".to_owned().into());
-        hex.properties
-            .insert(Prop::FONT_FAMILY, "monospace".to_owned().into());
+        hex.write_input("accessible-name", "Hex color".to_owned());
+        hex.write_input(Prop::FONT_FAMILY, "monospace".to_owned());
     }
-    hex.properties.insert(
-        Prop::VERTICAL_ALIGNMENT,
-        TextVerticalAlignment::Center.into(),
-    );
-    row.children.extend([swatch, hex]);
+    hex.write_input(Prop::VERTICAL_ALIGNMENT, TextVerticalAlignment::Center);
+    row.extend_children([swatch, hex]);
     row
 }

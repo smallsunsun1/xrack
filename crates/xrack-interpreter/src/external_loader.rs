@@ -77,38 +77,29 @@ fn prepare(source: ExternalSource, cancelled: &AtomicBool) -> Result<ExternalFac
     } else if resource.extension().is_some_and(|ext| ext == "mlir") {
         xrack_mlir::Module::parse(&source.text)?
     } else if resource.extension().is_some_and(|ext| ext == "xr") {
-        let document = xrack_parser::parse(&source.text).map_err(|diagnostics| {
-            diagnostics
-                .into_iter()
-                .map(|diagnostic| diagnostic.to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })?;
-        let document = if let Some(path) = source.path.as_deref() {
-            xrack_ir::modules::resolve_document(
-                document,
-                path,
-                None,
-                &BTreeMap::new(),
-                &mut BTreeMap::new(),
-                None,
+        let context = if source.path.is_some() {
+            xrack_ir::SourceContext::File(None)
+        } else {
+            xrack_ir::SourceContext::Standalone {
+                import_error: "HTTP(S) Loader sources must be standalone",
+            }
+        };
+        let document = xrack_ir::FrontendSession::single_use()
+            .resolve(
+                &source.text,
+                source.path.as_deref().unwrap_or(filename),
+                context,
             )
             .map_err(|error| match error {
                 xrack_ir::modules::ModuleError::Diagnostics { diagnostics, .. } => diagnostics
                     .into_iter()
-                    .map(|diagnostic| diagnostic.to_string())
+                    .map(|d| d.to_string())
                     .collect::<Vec<_>>()
                     .join("\n"),
                 xrack_ir::modules::ModuleError::Io { path, source } => {
                     format!("{}: {source}", path.display())
                 }
-            })?
-        } else {
-            if !document.imports.is_empty() {
-                return Err("HTTP(S) Loader sources must be standalone".into());
-            }
-            document
-        };
+            })?;
         xrack_mlir::lower_module(&document, &filename.to_string_lossy()).map_err(|diagnostics| {
             diagnostics
                 .into_iter()

@@ -11,6 +11,7 @@ mod selection;
 mod spin;
 mod swipe;
 mod table;
+mod table_order;
 mod toggle;
 
 pub use activation::*;
@@ -24,4 +25,5 @@ pub use selection::*;
 pub use spin::*;
 pub use swipe::*;
 pub use table::*;
+pub use table_order::*;
 pub use toggle::*;

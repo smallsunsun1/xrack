@@ -354,22 +354,20 @@ impl Supersampling {
 ))]
 #[test]
 fn explicit_desktop_scene_extent_keeps_uhd_and_honors_caps() {
-    use xrack_runtime::Value;
     let mut view = Node::new("SceneView3D", None);
-    view.properties.insert("texture-width", Value::Int(3840));
-    view.properties.insert("texture-height", Value::Int(2160));
+    view.write_input("texture-width", 3840_i64);
+    view.write_input("texture-height", 2160_i64);
     assert_eq!(texture_extent(&view, [2560, 1440], 8192), [3840, 2160]);
     assert_eq!(texture_extent(&view, [2560, 1440], 2048), [2048, 2048]);
     let [w, h] = texture_extent(&view, [128, 64], 8192);
     assert!(f64::from(w * h) <= EXTRA_PIXELS + 128. * 64.);
-    view.properties
-        .insert("fixed-texture-size", Value::Bool(true));
+    view.write_input("fixed-texture-size", true);
     for window in [[800, 450], [1280, 720], [3440, 1440]] {
         assert_eq!(texture_extent(&view, window, 8192), [3840, 2160]);
     }
     assert_eq!(texture_extent(&view, [800, 450], 2048), [2048, 2048]);
-    view.properties.insert("texture-width", Value::Int(0));
+    view.write_input("texture-width", 0_i64);
     assert_eq!(texture_extent(&view, [800, 450], 8192), [800, 2160]);
-    view.properties.insert("texture-height", Value::Int(0));
+    view.write_input("texture-height", 0_i64);
     assert_eq!(texture_extent(&view, [800, 450], 8192), [800, 450]);
 }

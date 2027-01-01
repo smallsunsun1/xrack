@@ -101,6 +101,10 @@ struct Args {
     #[arg(long, value_enum, default_value_t)]
     emit: Emit,
 
+    /// Check public values and operations for one SDK before emitting its interface.
+    #[arg(long,requires="emit",conflicts_with_all=["check","editor_buffers"])]
+    host_target: Option<xrack_compiler::ir::host::HostTarget>,
+
     /// Read the unsaved source and imported buffers as preview JSON from stdin.
     #[arg(long, requires = "emit", conflicts_with = "check")]
     editor_buffers: bool,
@@ -176,6 +180,11 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if args.host_target.is_some() && !matches!(args.emit, Emit::Interface) {
+        return Err(CompilerError::Resources(
+            "--host-target requires --emit interface".into(),
+        ));
+    }
     if args.cargo
         && (args.split_meshes
             || args.external.asset_runfile.is_some()
@@ -575,6 +584,11 @@ fn run(args: Args) -> Result<(), CompilerError> {
             let (module, _) = xrack_compiler::prepare_runtime_module(&doc, &args.input, assets)?;
             let schema =
                 xrack_compiler::host_interface(&module).map_err(CompilerError::Resources)?;
+            if let Some(target) = args.host_target {
+                schema
+                    .validate_for(target)
+                    .map_err(CompilerError::Resources)?;
+            }
             match args.emit {
                 Emit::WebBindings => xrack_compiler::codegen::generate_web_bindings(&schema)
                     .map_err(CompilerError::Resources)?,

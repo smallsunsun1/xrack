@@ -168,6 +168,17 @@ fn navigation(map: &WorldMap) -> io::Result<xrack_game::navigation::NavGrid> {
     Ok(nav)
 }
 
+pub(crate) fn needs_host(map: &WorldMap, mesh: impl Fn(&str) -> bool) -> bool {
+    map.objects.iter().any(|object| {
+        is_actor(&object.kind)
+            || mesh(&object.kind)
+            || map
+                .scene
+                .components(object.id)
+                .is_some_and(|data| data.keys().any(|k| k != crate::balance::NAME))
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn probe(map: &WorldMap, from: Pos, goal: Pos) -> io::Result<(Vec<Pos>, bool)> {
     let origin = if from.dist(goal) < 0.2 {

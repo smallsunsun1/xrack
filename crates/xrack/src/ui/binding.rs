@@ -1,7 +1,7 @@
 //! Typed, read-only inputs for native properties.
 use super::{Element, IntoBrush, Selection, State, View, view};
 use std::{cell::OnceCell, rc::Rc};
-use xrack_runtime::{Node, Property, PropertyKey, Value};
+use xrack_runtime::{Node, Property, PropertyKey, PropertyValue};
 
 /// A typed property input. Each placement of a reactive expression tracks
 /// its own reads. Most callers pass a value, a state reference or a map.
@@ -138,7 +138,7 @@ pub(super) struct Bindings(Vec<Slot>);
 
 struct Slot {
     key: PropertyKey<'static>,
-    read: Box<dyn Fn() -> Value>,
+    write: Box<dyn Fn(&mut Node)>,
     cache: OnceCell<Property<()>>,
 }
 
@@ -150,21 +150,32 @@ impl Bindings {
     pub fn set<T: 'static>(
         &mut self,
         node: &mut Node,
-        name: &'static str,
+        key: PropertyKey<'static>,
         input: impl IntoBinding<T>,
-        encode: fn(T) -> Value,
+        encode: fn(T) -> PropertyValue,
     ) {
-        let key = PropertyKey::from(name);
+        self.connect(node, key, input, move |node, value| {
+            node.write_input(key, encode(value));
+        });
+    }
+
+    // Capture the typed write once. A clean binding never has to construct
+    // an intermediate value or re-resolve the field on a reactive update.
+    pub fn connect<T: 'static>(
+        &mut self,
+        node: &mut Node,
+        key: PropertyKey<'static>,
+        input: impl IntoBinding<T>,
+        write: impl Fn(&mut Node, T) + 'static,
+    ) {
         self.0.retain(|slot| slot.key != key);
         match input.into_binding() {
-            Binding::Constant(value) => {
-                node.set_property(key, encode(value));
-            }
+            Binding::Constant(value) => write(node, value),
             Binding::Reactive(read) => {
-                node.remove_property(key);
+                node.remove_input(key);
                 self.0.push(Slot {
                     key,
-                    read: Box::new(move || encode(read())),
+                    write: Box::new(move |node| write(node, read())),
                     cache: OnceCell::new(),
                 });
             }
@@ -186,12 +197,12 @@ impl Bindings {
     pub fn apply(&self, node: &mut Node, sole_source: bool) {
         // A single input on a plain leaf can use the output tracker directly.
         if sole_source && let [slot] = self.0.as_slice() {
-            node.set_property(slot.key, (slot.read)());
+            (slot.write)(node);
             return;
         }
         for slot in &self.0 {
             slot.cache.get_or_init(Property::default).get(|| {
-                node.set_property(slot.key, (slot.read)());
+                (slot.write)(node);
             });
         }
     }

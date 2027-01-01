@@ -61,7 +61,11 @@ RULES: Rules = (
     ),
     (
         r"examples/ironwood/",
-        ("//examples/ironwood:simulation_test", "//examples/ironwood:interaction_test"),
+        (
+            "//examples/ironwood:simulation_test",
+            "//examples/ironwood:simulation_parity_test",
+            "//examples/ironwood:interaction_test",
+        ),
     ),
     (r"templates/", ("//templates:templates_test", "//templates:project_parity_test")),
     (r"tests/mlir/mlir_pass_test", ("//tests:mlir_pass_test", FILECHECK)),

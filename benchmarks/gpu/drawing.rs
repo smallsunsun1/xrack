@@ -10,7 +10,7 @@ use xrack_runtime::{Component, ItemKind};
 #[ignore = "manual GPU measurement for animated vector paths"]
 fn benchmark_vector_geometry() -> Result<(), Box<dyn std::error::Error>> {
     use std::time::{Duration, Instant};
-    use xrack_runtime::{Brush, Color, GradientStop, Length, Node, Value};
+    use xrack_runtime::{Brush, Color, GradientStop, Length, Node, PropertyValue};
 
     let gradient = std::env::var_os("XRACK_VECTOR_BENCH_GRADIENT").is_some();
     let dynamic = std::env::var_os("XRACK_VECTOR_BENCH_DYNAMIC").is_some();
@@ -27,13 +27,13 @@ fn benchmark_vector_geometry() -> Result<(), Box<dyn std::error::Error>> {
                 ("width", 36.0),
                 ("height", 36.0),
             ] {
-                icon.properties.insert(name, Length(length).into());
+                icon.write_input(name, Length(length));
             }
-            icon.properties.insert("viewbox-width", 24.0_f64.into());
-            icon.properties.insert("viewbox-height", 24.0_f64.into());
-            icon.properties.insert("stroke-width", Length(1.0).into());
-            icon.properties.insert("stroke", Color(0x121728ff).into());
-            scene.children.push(icon);
+            icon.write_input("viewbox-width", 24.0_f64);
+            icon.write_input("viewbox-height", 24.0_f64);
+            icon.write_input("stroke-width", Length(1.0));
+            icon.write_input("stroke", Color(0x121728ff));
+            scene.push_child(icon);
         }
     }
     let mut renderer = pollster::block_on(Renderer::new(
@@ -71,9 +71,8 @@ fn benchmark_vector_geometry() -> Result<(), Box<dyn std::error::Error>> {
         let commands: Vec<_> = (0..shapes)
             .map(|index| commands_for(17.0 + index as f32 / 4.0))
             .collect();
-        for (index, icon) in scene.children.iter_mut().enumerate() {
-            icon.properties
-                .insert("commands", commands[index % shapes].clone().into());
+        for (index, icon) in scene.children_mut().iter_mut().enumerate() {
+            icon.write_input("commands", commands[index % shapes].clone());
         }
         for (mode, retained, masks) in [
             ("direct", false, false),
@@ -108,7 +107,7 @@ fn benchmark_vector_geometry() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     0xf9775cff
                 };
-                let fill: Value = if gradient {
+                let fill: PropertyValue = if gradient {
                     Brush::Linear {
                         angle_degrees: 90.0,
                         stops: [
@@ -131,13 +130,10 @@ fn benchmark_vector_geometry() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     Color(rgb).into()
                 };
-                for (position, icon) in scene.children.iter_mut().enumerate() {
-                    icon.properties.insert("fill", fill.clone());
+                for (position, icon) in scene.children_mut().iter_mut().enumerate() {
+                    icon.write_input("fill", fill.clone());
                     if dynamic {
-                        icon.properties.insert(
-                            "commands",
-                            sequence[index][position % shapes].clone().into(),
-                        );
+                        icon.write_input("commands", sequence[index][position % shapes].clone());
                     }
                 }
                 let start = Instant::now();
@@ -214,9 +210,7 @@ fn benchmark_rectangle_animation() -> Result<(), Box<dyn std::error::Error>> {
         view_formats: &[],
     });
     let mut scene = Node::new("Window", None);
-    scene
-        .properties
-        .insert("background", Color(0xffff_ffff).into());
+    scene.write_input("background", Color(0xffff_ffff));
     for index in 0..600 {
         let mut tile = Node::new("Rectangle", None);
         let (width, height, radius) = if mixed {
@@ -228,20 +222,19 @@ fn benchmark_rectangle_animation() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             (16.0, 14.0, 2.0)
         };
-        tile.properties.insert("width", Length(width).into());
-        tile.properties.insert("height", Length(height).into());
+        tile.write_input("width", Length(width));
+        tile.write_input("height", Length(height));
         if rounded {
-            tile.properties
-                .insert("border-radius", Length(radius).into());
+            tile.write_input("border-radius", Length(radius));
         }
-        tile.properties.insert(
+        tile.write_input(
             "background",
-            Color([0x2868_d4ff, 0xb83c_5aff, 0x25a7_6aff, 0xdd9b_28ff][index % 4]).into(),
+            Color([0x2868_d4ff, 0xb83c_5aff, 0x25a7_6aff, 0xdd9b_28ff][index % 4]),
         );
-        scene.children.push(tile);
+        scene.push_child(tile);
     }
     let update = |scene: &mut Node, phase, fading| {
-        for (n, tile) in scene.children.iter_mut().enumerate() {
+        for (n, tile) in scene.children_mut().iter_mut().enumerate() {
             let shift = if subpixel {
                 ((phase * 137 + n * 27) % 1000) as f64 * 0.001
             } else {
@@ -249,14 +242,14 @@ fn benchmark_rectangle_animation() -> Result<(), Box<dyn std::error::Error>> {
             };
             let x = ((n % 30) * column_spacing + 3 + (phase + n) % 5) as f64 + shift;
             let y = ((n / 30) * 22 + 3 + (phase / 3 + n * 3) % 5) as f64 + shift;
-            tile.properties.insert("x", Length(x).into());
-            tile.properties.insert("y", Length(y).into());
+            tile.write_input("x", Length(x));
+            tile.write_input("y", Length(y));
             let alpha = if fading {
                 0.50 + ((phase + n) % 8) as f64 * 0.05
             } else {
                 1.0
             };
-            tile.properties.insert("opacity", alpha.into());
+            tile.write_input("opacity", alpha);
         }
     };
     update(&mut scene, 0, false);
@@ -412,9 +405,7 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
         view_formats: &[],
     });
     let mut scene = Node::new("Window", None);
-    scene
-        .properties
-        .insert("background", Color(0xffff_ffff).into());
+    scene.write_input("background", Color(0xffff_ffff));
     if scaled || scrolling {
         let mut grid = Node::new(if scrolling { "Flickable" } else { "Rectangle" }, None);
         for (name, value) in [
@@ -423,59 +414,45 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
             ("transform-origin-x", 0.0),
             ("transform-origin-y", 0.0),
         ] {
-            grid.properties.insert(name, Length(value).into());
+            grid.write_input(name, Length(value));
         }
         if scrolling {
-            grid.properties
-                .insert("content-height", Length(480.0 / factor).into());
+            grid.write_input("content-height", Length(480.0 / factor));
         }
         if chrome {
-            grid.properties.insert("x", Length(104.0).into());
-            grid.properties.insert("y", Length(44.0).into());
+            grid.write_input("x", Length(104.0));
+            grid.write_input("y", Length(44.0));
         }
-        grid.properties.insert("transform-scale", factor.into());
-        scene.children.push(grid);
+        grid.write_input("transform-scale", factor);
+        scene.push_child(grid);
     }
-    let tiles = if scaled || scrolling {
-        &mut scene.children[0].children
-    } else {
-        &mut scene.children
-    };
+    // Hidden entries separate adjacent tiles without changing which logical
+    // tile the split-view workload edits.
+    let stride = 1 + usize::from(hidden_slots);
+    let mut tiles = Vec::with_capacity((TILES - 1) * stride + 1);
     for (index, asset) in images[..TILES].iter().enumerate() {
         let mut image = Node::new("Image", None);
-        image.properties.insert("source", asset.clone().into());
-        image
-            .properties
-            .insert("width", Length(16.0 / factor).into());
-        image
-            .properties
-            .insert("height", Length(16.0 / factor).into());
+        image.write_input("source", asset.clone());
+        image.write_input("width", Length(16.0 / factor));
+        image.write_input("height", Length(16.0 / factor));
         let mut tile = if grouped {
             let mut cell = Node::new("Rectangle", None);
-            cell.properties
-                .insert("width", Length(16.0 / factor).into());
-            cell.properties
-                .insert("height", Length(16.0 / factor).into());
+            cell.write_input("width", Length(16.0 / factor));
+            cell.write_input("height", Length(16.0 / factor));
             if mixed {
                 let mut background = Node::new("Rectangle", None);
-                background
-                    .properties
-                    .insert("width", Length(16.0 / factor).into());
-                background
-                    .properties
-                    .insert("height", Length(16.0 / factor).into());
+                background.write_input("width", Length(16.0 / factor));
+                background.write_input("height", Length(16.0 / factor));
                 let tint = if opaque_backgrounds {
                     0x2038_62ff
                 } else {
                     0x2038_6266
                 };
-                background
-                    .properties
-                    .insert("background", Color(tint).into());
-                cell.children.push(background);
+                background.write_input("background", Color(tint));
+                cell.push_child(background);
             }
             if !labels_only {
-                cell.children.push(image);
+                cell.push_child(image);
             }
             if labeled {
                 let mut label = Node::new("Label", None);
@@ -487,13 +464,11 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
                     ("height", height),
                     ("font-size", 7.0),
                 ] {
-                    label.properties.insert(name, Length(value / factor).into());
+                    label.write_input(name, Length(value / factor));
                 }
-                label
-                    .properties
-                    .insert("text", (index % 10).to_string().into());
-                label.properties.insert("color", Color(0x1929_5aff).into());
-                cell.children.push(label);
+                label.write_input("text", (index % 10).to_string());
+                label.write_input("color", Color(0x1929_5aff));
+                cell.push_child(label);
             }
             cell
         } else {
@@ -502,16 +477,20 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
         if scrolling {
             let x = (index % 30) * 21 + 3;
             let y = (index / 30) * 22 + 3;
-            tile.properties
-                .insert("x", Length(x as f64 / factor).into());
-            tile.properties
-                .insert("y", Length(y as f64 / factor).into());
+            tile.write_input("x", Length(x as f64 / factor));
+            tile.write_input("y", Length(y as f64 / factor));
         }
         tiles.push(tile);
         if hidden_slots && index + 1 < TILES {
             tiles.push(Node::hidden());
         }
     }
+    let parent = if scaled || scrolling {
+        &mut scene.children_mut()[0]
+    } else {
+        &mut scene
+    };
+    assert!(parent.set_children(tiles));
     if chrome {
         for (title, y, width, height, tint) in [
             (
@@ -525,9 +504,9 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
         ] {
             let mut panel = Node::new("Rectangle", None);
             for (name, value) in [("y", y), ("width", width), ("height", height)] {
-                panel.properties.insert(name, Length(value).into());
+                panel.write_input(name, Length(value));
             }
-            panel.properties.insert("background", tint.into());
+            panel.write_input("background", tint);
             let mut label = Node::new("Label", None);
             for (name, value) in [
                 ("x", 12.0),
@@ -536,21 +515,19 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
                 ("height", 24.0),
                 ("font-size", 16.0),
             ] {
-                label.properties.insert(name, Length(value).into());
+                label.write_input(name, Length(value));
             }
-            label.properties.insert("color", Color(0x2432_46ff).into());
-            label.properties.insert("text", title.to_owned().into());
-            panel.children.push(label);
-            scene.children.push(panel);
+            label.write_input("color", Color(0x2432_46ff));
+            label.write_input("text", title.to_owned());
+            panel.push_child(label);
+            scene.push_child(panel);
         }
     }
     let second_view = split.then(|| {
         let mut gallery = scene.children[0].clone();
-        gallery
-            .properties
-            .insert("x", Length(if chrome { 744.0 } else { 640.0 }).into());
+        gallery.write_input("x", Length(if chrome { 744.0 } else { 640.0 }));
         let index = scene.children.len();
-        scene.children.push(gallery);
+        scene.push_child(gallery);
         index
     });
     let mut grid = GridScene(Rc::new(if prepare_scene {
@@ -568,20 +545,18 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
     for phase in 0..FRAMES {
         let start = Instant::now();
         if dynamic_title {
-            Rc::make_mut(&mut grid.0).children[1].children[0]
-                .properties
-                .insert("text", format!("Images {phase}").into());
+            Rc::make_mut(&mut grid.0).children_mut()[1].children_mut()[0]
+                .write_input("text", format!("Images {phase}"));
         }
         if split_churn && !labels_only {
-            let tile = &mut Rc::make_mut(&mut grid.0).children[0].children[TILES / 2];
+            let tile = &mut Rc::make_mut(&mut grid.0).children_mut()[0].children_mut()
+                [(TILES / 2) * stride];
             let image = if grouped {
-                &mut tile.children[usize::from(mixed)]
+                &mut tile.children_mut()[usize::from(mixed)]
             } else {
                 tile
             };
-            image
-                .properties
-                .insert("source", images[phase].clone().into());
+            image.write_input("source", images[phase].clone());
         }
         if scrolling && phase > 0 {
             let (index, offset) = match second_view {
@@ -605,9 +580,9 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
         if !scrolling || advance != 0 {
             let scene = Rc::make_mut(&mut grid.0);
             let tiles = if scaled || scrolling {
-                &mut scene.children[0].children
+                scene.children_mut()[0].children_mut()
             } else {
-                &mut scene.children
+                scene.children_mut()
             };
             for (index, tile) in tiles
                 .iter_mut()
@@ -624,27 +599,25 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let x = ((index % 30) * 21 + 3 + (phase + index) % 5) as f64 + shift;
                     let y = ((index / 30) * 22 + 3 + (phase / 3 + index * 3) % 5) as f64 + shift;
-                    tile.properties.insert("x", Length(x / factor).into());
-                    tile.properties.insert("y", Length(y / factor).into());
+                    tile.write_input("x", Length(x / factor));
+                    tile.write_input("y", Length(y / factor));
                     if fading {
                         let opacity = 0.35 + 0.55 * ((phase + index * 7) % 31) as f64 / 30.0;
                         let fading_item = if fade_images {
-                            &mut tile.children[usize::from(mixed)]
+                            &mut tile.children_mut()[usize::from(mixed)]
                         } else {
                             &mut *tile
                         };
-                        fading_item.properties.insert("opacity", opacity.into());
+                        fading_item.write_input("opacity", opacity);
                     }
                 }
                 if index != 0 && advance != 0 && !labels_only {
                     let image = if grouped {
-                        &mut tile.children[usize::from(mixed)]
+                        &mut tile.children_mut()[usize::from(mixed)]
                     } else {
                         tile
                     };
-                    image
-                        .properties
-                        .insert("source", images[phase * advance + index].clone().into());
+                    image.write_input("source", images[phase * advance + index].clone());
                 }
             }
         }
@@ -812,28 +785,23 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
             ("height", height),
             ("border-radius", radius),
         ] {
-            node.properties.insert(name, Length(length).into());
+            node.write_input(name, Length(length));
         }
-        node.properties.insert("background", Color(color).into());
+        node.write_input("background", Color(color));
         node
     };
     let mut scene = Node::new("Window", None);
-    scene
-        .properties
-        .insert("background", Color(0xffff_ffff).into());
+    scene.write_input("background", Color(0xffff_ffff));
     for index in 0..card_count {
         let width = if shadow { 94.0 } else { 100.0 };
         let mut card = rect([0.0, 0.0, width, 93.0, 8.0], 0x2638_54ff);
         if cache_layers {
-            card.properties.insert("cache-rendering-hint", true.into());
+            card.write_input("cache-rendering-hint", true);
         }
         if shadow {
-            card.properties
-                .insert("drop-shadow-blur", Length(12.0).into());
-            card.properties
-                .insert("drop-shadow-offset-y", Length(4.0).into());
-            card.properties
-                .insert("drop-shadow-color", Color(0x1017_2666).into());
+            card.write_input("drop-shadow-blur", Length(12.0));
+            card.write_input("drop-shadow-offset-y", Length(4.0));
+            card.write_input("drop-shadow-color", Color(0x1017_2666));
         }
         let mut title = Node::new("Text", None);
         for (name, value) in [
@@ -843,29 +811,25 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
             ("height", 16.0),
             ("font-size", 12.0),
         ] {
-            title.properties.insert(name, Length(value).into());
+            title.write_input(name, Length(value));
         }
-        title
-            .properties
-            .insert("font-family", "Menlo".to_owned().into());
-        title
-            .properties
-            .insert("text", "CPU load".to_owned().into());
+        title.write_input("font-family", "Menlo".to_owned());
+        title.write_input("text", "CPU load".to_owned());
         title.mark_paint_only("text");
-        title.properties.insert("color", Color(0xffff_ffff).into());
-        card.children.push(title);
+        title.write_input("color", Color(0xffff_ffff));
+        card.push_child(title);
         for dot in 0..25 {
             let x = (dot % 5 * 18 + 7) as f64;
             let y = (dot / 5 * 12 + 26) as f64;
             let color = [0x659b_e7ff, 0xc778_9aff, 0x5eb9_9eff, 0xf2bc_60ff][(index + dot) % 4];
-            card.children.push(rect([x, y, 14.0, 9.0, 2.0], color));
+            card.push_child(rect([x, y, 14.0, 9.0, 2.0], color));
         }
-        scene.children.push(card);
+        scene.push_child(card);
     }
     if mixed {
         let mut divider = rect([5.0, 196.0, 630.0, 41.0, 4.0], 0x722a648c);
         divider.set_static_id(Some("divider"));
-        scene.children.insert(card_count / 2, divider);
+        scene.insert_child(card_count / 2, divider);
     }
     if widgets {
         let mut label = Node::new("Label", Some("status"));
@@ -876,18 +840,14 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
             ("height", 18.0),
             ("font-size", 12.0),
         ] {
-            label.properties.insert(name, Length(value).into());
+            label.write_input(name, Length(value));
         }
-        label
-            .properties
-            .insert("text", "Ready · 24 panels".to_owned().into());
-        label
-            .properties
-            .insert("font-family", "Menlo".to_owned().into());
-        label.properties.insert("color", Color(0xffffffff).into());
-        label.properties.insert(
+        label.write_input("text", "Ready · 24 panels".to_owned());
+        label.write_input("font-family", "Menlo".to_owned());
+        label.write_input("color", Color(0xffffffff));
+        label.write_input(
             "vertical-alignment",
-            xrack_runtime::TextVerticalAlignment::Top.into(),
+            xrack_runtime::TextVerticalAlignment::Top,
         );
 
         let mut image = Node::new("Image", Some("badge"));
@@ -897,49 +857,47 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
             ("width", 32.0),
             ("height", 24.0),
         ] {
-            image.properties.insert(name, Length(value).into());
+            image.write_input(name, Length(value));
         }
         let source = Image::Loaded(LoadedImage::new(
             ImageFormat::Png,
             std::fs::read("examples/media/assets/color-mask.png")?,
             [16, 12],
         ));
-        image.properties.insert("source", source.into());
-        image.properties.insert("image-fit", ImageFit::Fill.into());
+        image.write_input("source", source);
+        image.write_input("image-fit", ImageFit::Fill);
         let after_divider = card_count / 2 + 1;
-        scene
-            .children
-            .splice(after_divider..after_divider, [label, image]);
+        scene.insert_child(after_divider, label);
+        scene.insert_child(after_divider + 1, image);
     }
     if nested {
-        let last_cards = scene.children.split_off(card_count / 2 + 3);
-        let decorations = scene.children.split_off(card_count / 2);
+        let mut cards = scene.take_children().ok_or("expected dense card scene")?;
+        let last_cards = cards.split_off(card_count / 2 + 3);
+        let decorations = cards.split_off(card_count / 2);
         let panel = |children, y, height| {
             let mut panel = Node::new("Rectangle", Some("panel"));
             let width = if clipped { 629.0 } else { 640.0 };
             for (name, value) in [("y", y), ("width", width), ("height", height)] {
-                panel.properties.insert(name, Length(value).into());
+                panel.write_input(name, Length(value));
             }
             if clipped {
-                panel.properties.insert("clip", true.into());
+                panel.write_input("clip", true);
             }
             if rounded_clip {
-                panel
-                    .properties
-                    .insert("border-radius", Length(32.0).into());
+                panel.write_input("border-radius", Length(32.0));
             }
-            panel.children = children;
+            panel.set_children(children);
             panel
         };
-        let first = panel(std::mem::take(&mut scene.children), 0.0, 220.0);
-        scene.children.push(first);
-        scene.children.extend(decorations);
-        scene.children.push(panel(last_cards, 220.0, 260.0));
+        let first = panel(cards, 0.0, 220.0);
+        scene.push_child(first);
+        scene.extend_children(decorations);
+        scene.push_child(panel(last_cards, 220.0, 260.0));
     }
     if live_stripe {
         let mut status = rect([90.0, 417.0, 460.0, 10.0, 0.0], 0x68c8aa9c);
         status.set_static_id(Some("live-stripe"));
-        scene.children.insert(card_count / 2, status);
+        scene.insert_child(card_count / 2, status);
     }
     if live_progress {
         let mut status = Node::new("ProgressIndicator", Some("live-progress"));
@@ -949,24 +907,18 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
             ("width", 460.0),
             ("height", 10.0),
         ] {
-            status.properties.insert(name, Length(value).into());
+            status.write_input(name, Length(value));
         }
-        status.properties.insert("color", Color(0x68c8aaff).into());
-        status
-            .properties
-            .insert("track-color", Color(0x17263bac).into());
-        scene.children.push(status);
+        status.write_input("color", Color(0x68c8aaff));
+        status.write_input("track-color", Color(0x17263bac));
+        scene.push_child(status);
     }
     if scroll_progress {
         let mut viewport = Node::new("Rectangle", None);
-        viewport.properties.insert("clip", true.into());
-        viewport
-            .properties
-            .insert("border-radius", Length(32.0).into());
+        viewport.write_input("clip", true);
+        viewport.write_input("border-radius", Length(32.0));
         if painted_clip {
-            viewport
-                .properties
-                .insert("background", Color(viewport_background).into());
+            viewport.write_input("background", Color(viewport_background));
         }
         let mut scroll = Node::new("Flickable", None);
         for (name, value) in [
@@ -974,26 +926,28 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
             ("height", 450.0),
             ("content-height", 480.0),
         ] {
-            scroll.properties.insert(name, Length(value).into());
+            scroll.write_input(name, Length(value));
         }
-        viewport.properties.insert("width", Length(638.0).into());
-        viewport.properties.insert("height", Length(450.0).into());
-        scroll.children = std::mem::take(&mut scene.children);
-        viewport.children.push(scroll);
-        scene.children.push(viewport);
+        viewport.write_input("width", Length(638.0));
+        viewport.write_input("height", Length(450.0));
+        scroll.set_children(
+            scene
+                .take_children()
+                .ok_or("expected dense scrolling scene")?,
+        );
+        viewport.push_child(scroll);
+        scene.push_child(viewport);
     }
     if dense_grid {
         for index in 0..288 {
             let x = (index % 48 * 13 + 8) as f64;
             let y = (index / 48 * 4 + 452) as f64;
             let color = [0x4f77_8cff, 0xab8d_61ff, 0x6d8b_74ff, 0x745a_8aff][index % 4];
-            scene.children.push(rect([x, y, 8.0, 3.0, 0.0], color));
+            scene.push_child(rect([x, y, 8.0, 3.0, 0.0], color));
         }
     }
     if opaque_overlay {
-        scene
-            .children
-            .push(rect([350.0, 44.0, 288.0, 306.0, 0.0], 0x52637aff));
+        scene.push_child(rect([350.0, 44.0, 288.0, 306.0, 0.0], 0x52637aff));
     }
     let update_card = |card: &mut Node, index: usize, origin_y: f64, frame: usize, moving| {
         let (dx, dy) = if moving {
@@ -1021,21 +975,19 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
         };
         let x = ((index % 6) * stride_x + left) as f64 + dx;
         let y = ((index / 6) * stride_y + top) as f64 + dy - origin_y;
-        card.properties.insert("x", Length(x).into());
-        card.properties.insert("y", Length(y).into());
-        card.properties.insert(
+        card.write_input("x", Length(x));
+        card.write_input("y", Length(y));
+        card.write_input(
             "opacity",
             (if fading {
                 0.55 + ((frame + index) % 5) as f64 * 0.08
             } else {
                 1.0
-            })
-            .into(),
+            }),
         );
         if animate_shadow {
             let blur = 7.35 + ((frame + index * 5) % 23) as f64 * 0.0275;
-            card.properties
-                .insert("drop-shadow-blur", Length(blur).into());
+            card.write_input("drop-shadow-blur", Length(blur));
         }
         if dynamic {
             let text = if distinct_titles {
@@ -1043,7 +995,7 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
             } else {
                 format!("CPU {frame:02}%")
             };
-            card.children[0].properties.insert("text", text.into());
+            card.children_mut()[0].write_input("text", text);
         }
     };
     let move_viewport = |scene: &mut Node, frame, moving| {
@@ -1053,7 +1005,7 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
             } else {
                 0.0
             };
-            scene.children[0].properties.insert("y", Length(y).into());
+            scene.children_mut()[0].write_input("y", Length(y));
         }
     };
     let update = |scene: &mut Node, frame, moving| {
@@ -1061,9 +1013,9 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
 
         let mut index = 0;
         let children = if scroll_progress {
-            &mut scene.children[0].children[0].children
+            scene.children_mut()[0].children_mut()[0].children_mut()
         } else {
-            &mut scene.children
+            scene.children_mut()
         };
         for node in children {
             match node.element_id() {
@@ -1073,20 +1025,17 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
                 }
                 Some("panel") => {
                     let y = f64::from(node.length("y").unwrap());
-                    for card in &mut node.children {
+                    for card in node.children_mut() {
                         update_card(card, index, y, frame, moving);
                         index += 1;
                     }
                 }
                 Some("live-progress") => {
-                    node.properties
-                        .insert("progress", (0.2 + (frame % 60) as f64 / 90.0).into());
+                    node.write_input("progress", (0.2 + (frame % 60) as f64 / 90.0));
                 }
                 Some("live-stripe") => {
-                    node.properties
-                        .insert("width", Length(92.0 + (frame % 60) as f64 * 5.0).into());
-                    node.properties
-                        .insert("opacity", (0.55 + (frame % 5) as f64 * 0.08).into());
+                    node.write_input("width", Length(92.0 + (frame % 60) as f64 * 5.0));
+                    node.write_input("opacity", (0.55 + (frame % 5) as f64 * 0.08));
                 }
                 Some(_) => {}
             }
@@ -1468,7 +1417,7 @@ fn benchmark_long_styled_text_interaction() -> Result<(), Box<dyn std::error::Er
         || Length(-f64::from(f32::MAX)),
         |_| {},
     );
-    scene.children[0].set_viewport_handle(&handle);
+    scene.children_mut()[0].set_viewport_handle(&handle);
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -1492,9 +1441,7 @@ fn benchmark_long_styled_text_interaction() -> Result<(), Box<dyn std::error::Er
     }
 
     for angle in [0.0, 7.0] {
-        scene.children[0]
-            .properties
-            .insert("transform-rotation", angle.into());
+        scene.children_mut()[0].write_input("transform-rotation", angle);
         let mut input = Interaction::default();
         let layout = renderer.layout_with_input(&scene, size, &input);
         let item = layout.at_path(&[0, 0]).ok_or("missing rich-text layout")?;
@@ -1632,9 +1579,7 @@ fn benchmark_styled_text_append() -> Result<(), Box<dyn std::error::Error>> {
         let mut scene = long_styled_text_scene(size, paragraphs)?;
         let mut stream = streaming.then(MarkdownStream::default);
         if let Some(stream) = &mut stream {
-            scene.children[0].children[0]
-                .properties
-                .insert("text", stream.update(&source)?.into());
+            scene.children_mut()[0].children_mut()[0].write_input("text", stream.update(&source)?);
         }
         if follow_latest {
             let handle = ViewportHandle::default();
@@ -1643,24 +1588,22 @@ fn benchmark_styled_text_append() -> Result<(), Box<dyn std::error::Error>> {
                 || Length(-f64::from(f32::MAX)),
                 |_| {},
             );
-            scene.children[0].set_viewport_handle(&handle);
+            scene.children_mut()[0].set_viewport_handle(&handle);
         }
         let mut input = Interaction::default();
         let mut layout = renderer.layout_with_input(&scene, size, &input);
         let mut stats: [Vec<Duration>; 5] = std::array::from_fn(|_| Vec::new());
         for index in 0..35 {
             let start = Instant::now();
-            let viewport = &mut scene.children[0];
+            let viewport = &mut scene.children_mut()[0];
             match transform.as_str() {
                 "rotate" => {
                     let angle = 7.0 * (f64::from(index) * 0.17).sin();
-                    viewport
-                        .properties
-                        .insert("transform-rotation", angle.into());
+                    viewport.write_input("transform-rotation", angle);
                 }
                 "zoom" => {
                     let scale = 0.75 + f64::from(index) / 68.0;
-                    viewport.properties.insert("transform-scale", scale.into());
+                    viewport.write_input("transform-scale", scale);
                 }
                 _ => {}
             }
@@ -1672,9 +1615,7 @@ fn benchmark_styled_text_append() -> Result<(), Box<dyn std::error::Error>> {
                 Some(stream) => stream.update(&source)?,
                 None => StyledText::from_markdown(&source)?,
             };
-            scene.children[0].children[0]
-                .properties
-                .insert("text", document.into());
+            scene.children_mut()[0].children_mut()[0].write_input("text", document);
             let parsed = start.elapsed();
             if !follow_latest {
                 assert!(input.accessibility_scroll_to(
@@ -1760,13 +1701,10 @@ fn benchmark_stack_compositing() {
     for row in 0..14 {
         for column in 0..10 {
             let mut text = Node::new("Text", None);
-            text.properties
-                .insert("x", Length(4.0 + f64::from(column) * 47.0).into());
-            text.properties
-                .insert("y", Length(5.0 + f64::from(row) * 15.0).into());
-            text.properties
-                .insert("text", format!("{row}.{column}").into());
-            page.children.push(text);
+            text.write_input("x", Length(4.0 + f64::from(column) * 47.0));
+            text.write_input("y", Length(5.0 + f64::from(row) * 15.0));
+            text.write_input("text", format!("{row}.{column}"));
+            page.push_child(text);
         }
     }
     let outgoing_layout = renderer.layout_with_input(&outgoing, viewport, &input);
@@ -1868,7 +1806,7 @@ fn benchmark_scroll_row_layout() {
 
     let model = VecModel::from((0..50_000).collect::<Vec<_>>());
     let mut list = Node::new("ListView", None);
-    list.properties.insert("row-height", Length(24.0).into());
+    list.write_input("row-height", Length(24.0));
     list.list_view_mut().metrics = Some(ListMetrics {
         row_count: model.len(),
         first_row: 0,
@@ -1877,13 +1815,11 @@ fn benchmark_scroll_row_layout() {
         range
             .map(|index| {
                 let mut row = Node::new("HorizontalLayout", None);
-                row.row_key = model.row_key(index);
+                row.set_row_key(model.row_key(index));
                 for column in 0..8 {
                     let mut label = Node::new("Text", None);
-                    label
-                        .properties
-                        .insert("text", format!("Record {index}, field {column}").into());
-                    row.children.push(label);
+                    label.write_input("text", format!("Record {index}, field {column}"));
+                    row.push_child(label);
                 }
                 row
             })
@@ -2014,15 +1950,13 @@ fn benchmark_wide_table(resize: bool) {
         let model = Rc::new(VecModel::from((0..50_000).collect::<Vec<usize>>()));
         let rows = TableRowOrder::default().rows(model);
         let mut table = Node::new("TableView", None);
-        table.properties.insert("__standard-table", true.into());
+        table.write_input("__standard-table", true);
         if proof && std::env::var_os("XRACK_TABLE_BENCH_RTL").is_some() {
-            table
-                .properties
-                .insert("layout-direction", LayoutDirection::RightToLeft.into());
+            table.write_input("layout-direction", LayoutDirection::RightToLeft);
         }
-        table.properties.insert("frozen-columns", 2_i64.into());
-        table.properties.insert("row-height", Length(24.0).into());
-        table.properties.insert("resizable-columns", true.into());
+        table.write_input("frozen-columns", 2_i64);
+        table.write_input("row-height", Length(24.0));
+        table.write_input("resizable-columns", true);
         table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 50_000,
             first_row: 0,
@@ -2031,15 +1965,9 @@ fn benchmark_wide_table(resize: bool) {
             columns: (0..count)
                 .map(|index| {
                     let mut column = Node::new("TableColumn", None);
-                    column
-                        .properties
-                        .insert("width", Length(80.0 + (index % 5) as f64).into());
-                    column
-                        .properties
-                        .insert("title", format!("Field {index}").into());
-                    column
-                        .properties
-                        .insert("visible", (index % 19 != 7).into());
+                    column.write_input("width", Length(80.0 + (index % 5) as f64));
+                    column.write_input("title", format!("Field {index}"));
+                    column.write_input("visible", (index % 19 != 7));
                     column.into_shared()
                 })
                 .collect(),
@@ -2078,11 +2006,11 @@ fn benchmark_wide_table(resize: bool) {
                 if mixed {
                     for row in &mut projected {
                         let indices = columns.materialized_indices(row.children.len());
-                        for (index, cell) in indices.zip(&mut row.children) {
+                        for (index, cell) in indices.zip(row.children_mut()) {
                             if index % 2 == 0 {
-                                cell.properties.insert(
+                                cell.write_input(
                                     "horizontal-alignment",
-                                    TextHorizontalAlignment::Center.into(),
+                                    TextHorizontalAlignment::Center,
                                 );
                             }
                         }

@@ -221,7 +221,8 @@ fn spatial_tree(
         if node.kind != ItemKind::SceneView3D || !node.is_visible() {
             continue;
         }
-        let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = node.properties.get("model")
+        else {
             continue;
         };
         let mut rows = model.inspection_nodes();
@@ -580,7 +581,7 @@ fn element_properties(node: &Node) -> Vec<Json> {
     properties.extend(
         node.properties
             .iter()
-            .filter_map(|(&name, value)| {
+            .filter_map(|(name, value)| {
                 if matches!(name, "visible" | "enabled") || name.starts_with("__") {
                     return None;
                 }
@@ -598,7 +599,7 @@ fn element_properties(node: &Node) -> Vec<Json> {
                     return Some(json!({"name": name, "kind": "String", "value": "••••"}));
                 }
                 let mut property = json!({"name": name});
-                describe_value(&mut property, value, 2);
+                describe(value, &mut property, 2, &mut 24);
                 Some(property)
             })
             .take(MAX_ELEMENT_PROPERTIES),
@@ -744,29 +745,37 @@ fn describe_hit(value: &xrack_runtime::Hit3D) -> Json {
 }
 
 pub(crate) fn describe_value(property: &mut Json, value: &Value, depth: usize) {
-    describe(value, property, depth, &mut 24);
+    describe(value.property_ref(), property, depth, &mut 24);
 }
 
-fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut usize) {
+fn describe(
+    value: xrack_runtime::PropertyRef<'_>,
+    property: &mut Json,
+    depth: usize,
+    remaining: &mut usize,
+) {
+    use xrack_runtime::PropertyRef;
     let (kind, value) = match value {
-        Value::Bool(value) => ("Bool", json!(value)),
-        Value::Int(value) => ("Int", json!(value.to_string())),
-        Value::Float(value) => ("Float", json!(value.to_string())),
-        Value::String(value) => ("String", json!(shortened(value))),
-        Value::Length(value) => ("Length", json!(format!("{}px", value.0))),
-        Value::Vector3D(value) => (
+        PropertyRef::Bool(value) => ("Bool", json!(value)),
+        PropertyRef::Int(value) => ("Int", json!(value.to_string())),
+        PropertyRef::Float(value) => ("Float", json!(value.to_string())),
+        PropertyRef::String(value) => ("String", json!(shortened(value))),
+        PropertyRef::Length(value) => ("Length", json!(format!("{}px", value.0))),
+        PropertyRef::Vector3D(value) => (
             "Vector3D",
             json!({"x": value.x, "y": value.y, "z": value.z}),
         ),
-        Value::Quaternion3D(value) => (
+        PropertyRef::Quaternion3D(value) => (
             "Quaternion3D",
             json!({"x": value.x(), "y": value.y(), "z": value.z(), "w": value.w()}),
         ),
-        Value::Hit3D(value) => ("Hit3D", describe_hit(value)),
-        Value::Point3D(value) => ("Point3D", json!({"x": value.x, "y": value.y, "z": value.z})),
-        Value::SceneObjects(model) => ("SceneModel3D", json!({ "renderables": model.len() })),
-        Value::PhysicsWorld3D(_) => ("PhysicsWorld3D", json!("simulation handle")),
-        Value::WalkResult3D(value) => {
+        PropertyRef::Hit3D(value) => ("Hit3D", describe_hit(value)),
+        PropertyRef::Point3D(value) => {
+            ("Point3D", json!({"x": value.x, "y": value.y, "z": value.z}))
+        }
+        PropertyRef::SceneObjects(model) => ("SceneModel3D", json!({ "renderables": model.len() })),
+        PropertyRef::PhysicsWorld3D(_) => ("PhysicsWorld3D", json!("simulation handle")),
+        PropertyRef::WalkResult3D(value) => {
             let limit = if depth > 0 { MAX_ROWS } else { 0 };
             let (count, items) = value.crossings.inspect_rows(0, limit, describe_hit);
             let (contact_count, contacts) = value
@@ -788,22 +797,22 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 }),
             )
         }
-        Value::RotationTrack3D(track) => (
+        PropertyRef::RotationTrack3D(track) => (
             "RotationTrack3D",
             json!({"valid": track.valid(), "count": track.count(), "duration": track.duration()}),
         ),
-        Value::InstanceTable3D(value) => (
+        PropertyRef::InstanceTable3D(value) => (
             "InstanceTable3D",
             json!({"loaded": value.is_loaded(), "count": value.len()}),
         ),
-        Value::Bounds3D(bounds) => {
+        PropertyRef::Bounds3D(bounds) => {
             let point = |point: xrack_runtime::Point3D| [point.x, point.y, point.z];
             (
                 "Bounds3D",
                 json!({"valid": bounds.valid(), "min": point(bounds.min()), "max": point(bounds.max())}),
             )
         }
-        Value::MeshNode3D(node) => (
+        PropertyRef::MeshNode3D(node) => (
             "MeshNode3D",
             json!({
                 "valid": node.valid(), "name": node.name, "path": node.path, "source-index": node.source_index,
@@ -811,15 +820,15 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "has-mesh": node.has_mesh, "has-camera": node.has_camera, "has-light": node.has_light,
             }),
         ),
-        Value::MeshMaterial3D(material) => ("MeshMaterial3D", describe_material(material)),
-        Value::TextureData3D(value) => (
+        PropertyRef::MeshMaterial3D(material) => ("MeshMaterial3D", describe_material(material)),
+        PropertyRef::TextureData3D(value) => (
             "TextureData3D",
             json!({
                 "valid": value.is_valid(), "width": value.width(), "height": value.height(), "depth": value.depth(),
             }),
         ),
-        Value::MeshAsset3D(value) => ("MeshAsset3D", json!({"loaded": value.is_loaded()})),
-        Value::TextureData2D(value) => (
+        PropertyRef::MeshAsset3D(value) => ("MeshAsset3D", json!({"loaded": value.is_loaded()})),
+        PropertyRef::TextureData2D(value) => (
             "TextureData2D",
             json!({
                 "valid": value.is_valid(), "width": value.width(), "height": value.height(),
@@ -829,7 +838,7 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "uv-set": value.uv_set(), "uv-transform": value.uv_transform().coefficients(),
             }),
         ),
-        Value::Instance3D(value) => (
+        PropertyRef::Instance3D(value) => (
             "Instance3D",
             json!({
                 "valid": value.valid, "object-id": value.object_id,
@@ -844,7 +853,7 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "data-z": value.data_z, "data-w": value.data_w,
             }),
         ),
-        Value::Bounds2D(value) => (
+        PropertyRef::Bounds2D(value) => (
             "Bounds2D",
             json!({
                 "valid": value.valid(),
@@ -854,7 +863,7 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "height": value.height().0,
             }),
         ),
-        Value::ViewRay3D(value) => (
+        PropertyRef::ViewRay3D(value) => (
             "ViewRay3D",
             json!({
                 "origin": {"x": value.origin.x, "y": value.origin.y, "z": value.origin.z},
@@ -864,18 +873,18 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "valid": value.valid,
             }),
         ),
-        Value::ProjectedPoint3D(value) => (
+        PropertyRef::ProjectedPoint3D(value) => (
             "ProjectedPoint3D",
             json!({
                 "point": {"x": value.point.x.0, "y": value.point.y.0},
                 "depth": value.depth, "valid": value.valid, "inside": value.inside,
             }),
         ),
-        Value::SurfaceAnchor3D(value) => (
+        PropertyRef::SurfaceAnchor3D(value) => (
             "SurfaceAnchor3D",
             json!({"position": {"x": value.position.x, "y": value.position.y, "z": value.position.z}, "valid": value.valid}),
         ),
-        Value::RenderStats3D(value) => {
+        PropertyRef::RenderStats3D(value) => {
             let mut sample = json!({
                 "valid": value.valid,
                 "revision": value.revision,
@@ -968,40 +977,42 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
             }
             ("RenderStats3D", sample)
         }
-        Value::Point2D(value) => ("Point2D", json!({"x": value.x.0, "y": value.y.0})),
-        Value::Vector2D(value) => ("Vector2D", json!({"x": value.x.0, "y": value.y.0})),
-        Value::Transform2D(value) => ("Transform2D", json!(value.coefficients())),
-        Value::Transform3D(value) => ("Transform3D", json!(value.coefficients())),
-        Value::Percent(value) => ("Percent", json!(format!("{}%", value.0 * 100.0))),
-        Value::Color(value) => ("Color", json!(format!("#{:08x}", value.0))),
-        Value::Hit3DList(model) if depth > 0 => {
+        PropertyRef::Point2D(value) => ("Point2D", json!({"x": value.x.0, "y": value.y.0})),
+        PropertyRef::Vector2D(value) => ("Vector2D", json!({"x": value.x.0, "y": value.y.0})),
+        PropertyRef::Transform2D(value) => ("Transform2D", json!(value.coefficients())),
+        PropertyRef::Transform3D(value) => ("Transform3D", json!(value.coefficients())),
+        PropertyRef::Percent(value) => ("Percent", json!(format!("{}%", value.0 * 100.0))),
+        PropertyRef::Color(value) => ("Color", json!(format!("#{:08x}", value.0))),
+        PropertyRef::Hit3DList(model) if depth > 0 => {
             let (count, items) = model.inspect_rows(0, MAX_ROWS, describe_hit);
             set_items(property, "Hit3DList", count, items);
             return;
         }
-        Value::PhysicsContact3D(contact) => ("PhysicsContact3D", describe_physics_contact(contact)),
-        Value::PhysicsHit3D(contact) => ("PhysicsHit3D", describe_physics_hit(contact)),
-        Value::PhysicsContact3DList(model) if depth > 0 => {
+        PropertyRef::PhysicsContact3D(contact) => {
+            ("PhysicsContact3D", describe_physics_contact(contact))
+        }
+        PropertyRef::PhysicsHit3D(contact) => ("PhysicsHit3D", describe_physics_hit(contact)),
+        PropertyRef::PhysicsContact3DList(model) if depth > 0 => {
             let (count, items) = model.inspect_rows(0, MAX_ROWS, describe_physics_contact);
             set_items(property, "PhysicsContact3DList", count, items);
             return;
         }
-        Value::PhysicsHit3DList(model) if depth > 0 => {
+        PropertyRef::PhysicsHit3DList(model) if depth > 0 => {
             let (count, items) = model.inspect_rows(0, MAX_ROWS, describe_physics_hit);
             set_items(property, "PhysicsHit3DList", count, items);
             return;
         }
-        Value::IntList(items) if depth > 0 => {
+        PropertyRef::IntList(items) if depth > 0 => {
             let sample: Vec<_> = items.iter().take(MAX_ROWS).map(i64::to_string).collect();
             set_items(property, "IntList", items.len(), sample);
             return;
         }
-        Value::IntModel(model) if depth > 0 => {
+        PropertyRef::IntModel(model) if depth > 0 => {
             let (count, sample) = model.inspect_rows(0, MAX_ROWS, i64::to_string);
             set_items(property, "IntList", count, sample);
             return;
         }
-        Value::DateList(items) if depth > 0 => {
+        PropertyRef::DateList(items) if depth > 0 => {
             let sample: Vec<_> = items
                 .iter()
                 .take(MAX_ROWS)
@@ -1010,12 +1021,12 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
             set_items(property, "DateList", items.len(), sample);
             return;
         }
-        Value::DateModel(model) if depth > 0 => {
+        PropertyRef::DateModel(model) if depth > 0 => {
             let (count, sample) = model.inspect_rows(0, MAX_ROWS, ToString::to_string);
             set_items(property, "DateList", count, sample);
             return;
         }
-        Value::StringList(items) if depth > 0 => {
+        PropertyRef::StringList(items) if depth > 0 => {
             let sample: Vec<_> = items
                 .iter()
                 .take(MAX_ROWS)
@@ -1024,19 +1035,19 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
             set_items(property, "StringList", items.len(), sample);
             return;
         }
-        Value::StringModel(model) if depth > 0 => {
+        PropertyRef::StringModel(model) if depth > 0 => {
             let (count, sample) = model.inspect_rows(0, MAX_ROWS, |item| shortened(item));
             set_items(property, "StringList", count, sample);
             return;
         }
-        Value::RecordList(list) if depth > 0 => {
+        PropertyRef::RecordList(list) if depth > 0 => {
             let (count, sample) = list
                 .model()
                 .inspect_rows(0, 4, |item| sample_fields(item, depth - 1, remaining));
             set_items(property, "RecordList", count, sample);
             return;
         }
-        Value::Record(record) if depth > 0 => {
+        PropertyRef::Record(record) if depth > 0 => {
             if property["kind"].is_null() {
                 property["kind"] = json!(record.name());
             }
@@ -1047,32 +1058,33 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
             property["fields"] = json!(fields);
             return;
         }
-        Value::StringList(items) => ("StringList", json!(format!("{} rows", items.len()))),
-        Value::Hit3DList(rows) => ("Hit3DList", json!(format!("{} rows", rows.len()))),
-        Value::PhysicsContact3DList(rows) => (
+        PropertyRef::StringList(items) => ("StringList", json!(format!("{} rows", items.len()))),
+        PropertyRef::Hit3DList(rows) => ("Hit3DList", json!(format!("{} rows", rows.len()))),
+        PropertyRef::PhysicsContact3DList(rows) => (
             "PhysicsContact3DList",
             json!(format!("{} rows", rows.len())),
         ),
-        Value::PhysicsHit3DList(rows) => {
+        PropertyRef::PhysicsHit3DList(rows) => {
             ("PhysicsHit3DList", json!(format!("{} rows", rows.len())))
         }
-        Value::IntList(items) => ("IntList", json!(format!("{} rows", items.len()))),
-        Value::DateList(items) => ("DateList", json!(format!("{} rows", items.len()))),
-        Value::DateModel(model) => (
+        PropertyRef::IntList(items) => ("IntList", json!(format!("{} rows", items.len()))),
+        PropertyRef::DateList(items) => ("DateList", json!(format!("{} rows", items.len()))),
+        PropertyRef::DateModel(model) => (
             "DateList",
             json!(format!("{} rows", model.inspect_rows(0, 0, |_| ()).0)),
         ),
-        Value::IntModel(model) => (
+        PropertyRef::IntModel(model) => (
             "IntList",
             json!(format!("{} rows", model.inspect_rows(0, 0, |_| ()).0)),
         ),
-        Value::StringModel(model) => (
+        PropertyRef::StringModel(model) => (
             "StringList",
             json!(format!("{} rows", model.inspect_rows(0, 0, |_| ()).0)),
         ),
-        Value::Record(record) => ("Record", json!(record.name())),
-        Value::RecordList(_) => ("RecordList", json!("Record model")),
-        Value::Image(_) | Value::ImageAsset(_) => ("Image", json!("Image resource")),
+        PropertyRef::Record(record) => ("Record", json!(record.name())),
+        PropertyRef::Choice(_) => ("Choice", json!("Record choices")),
+        PropertyRef::RecordList(_) => ("RecordList", json!("Record model")),
+        PropertyRef::Image(_) | PropertyRef::ImageAsset(_) => ("Image", json!("Image resource")),
         other => {
             // Stop formatting large texts or objects once the preview is full.
             let mut summary = BoundedString(String::new());
@@ -1109,7 +1121,7 @@ fn sample_fields(
         }
         *remaining -= 1;
         let mut field = json!({"name": name});
-        describe(value, &mut field, depth, remaining);
+        describe(value.property_ref(), &mut field, depth, remaining);
         fields.push(field);
     }
     fields

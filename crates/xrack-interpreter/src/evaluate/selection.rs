@@ -16,7 +16,7 @@ impl Instance {
         if view
             .bindings
             .iter()
-            .any(|binding| binding.id == Prop::MULTI_SELECT)
+            .any(|binding| binding.input.id() == Prop::MULTI_SELECT)
         {
             return owner
                 .programmatic_list_selection(view, xrack_runtime::ListSelectionCommand::Key(key));
@@ -51,7 +51,7 @@ impl Instance {
         if view
             .bindings
             .iter()
-            .any(|binding| binding.id == Prop::MULTI_SELECT)
+            .any(|binding| binding.input.id() == Prop::MULTI_SELECT)
         {
             return owner.programmatic_list_selection(
                 view,

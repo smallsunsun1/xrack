@@ -14,7 +14,8 @@ pub use graphics::*;
 pub use navigation::*;
 pub use rows::*;
 pub(crate) use rules::{
-    Comparison, affects_features, can_skip_clipped_group, features, independent_height,
+    Comparison, LayoutComparison, affects_features, can_skip_clipped_group, features,
+    independent_height,
 };
 
 /// One component owns each payload and the rules for comparing two snapshots.
@@ -62,7 +63,6 @@ pub enum ItemViewState {
     Cell(TableCellState),
     Stack(Rc<StackViewState>),
     Split(Rc<SplitViewState>),
-    Combo(Rc<ComboViewState>),
     Button(Rc<ButtonViewState>),
     RadioGroup(RadioGroupState),
     Editor(EditorViewState),
@@ -97,7 +97,7 @@ impl<T: Clone> Slot<T> for Rc<T> {
 // Exhaustive matches below require an owner and an invalidation policy
 // for every variant. The same accessors serve inline and shared states.
 macro_rules! item_views {
-    ($($variant:ident($state:ident) => $owner:ty, $read:ident, $edit:ident;)*) => {
+    ($($variant:ident($state:ident) => $owner:ty, $read:ident, $vis:vis $edit:ident;)*) => {
         impl ItemViewState {
             pub(crate) fn shared_with(&self, other: &Self) -> bool {
                 match (self, other) {
@@ -157,7 +157,7 @@ macro_rules! item_views {
                 }
 
                 #[doc(hidden)]
-                pub fn $edit(&mut self) -> &mut $state {
+                $vis fn $edit(&mut self) -> &mut $state {
                     let invalidate = <$owner as ItemView<$state>>::SUBTREE_FEATURES
                         || self.item_view_state().contributes_features();
                     let slot = self.edit_item_view(invalidate);
@@ -175,20 +175,19 @@ macro_rules! item_views {
 }
 
 item_views! {
-    List(ListViewState) => Rows, plain_list_view, plain_list_view_mut;
-    Table(TableViewState) => Rows, table_view, table_view_mut;
-    Tree(TreeViewState) => Rows, tree_view, tree_view_mut;
-    Row(TableRowState) => TableRow, table_row, table_row_mut;
-    Cell(TableCellState) => TableCell, cell_view, cell_view_mut;
-    Stack(StackViewState) => PageView, stack_view, stack_view_mut;
-    Split(SplitViewState) => SplitView, split_view, split_view_mut;
-    Combo(ComboViewState) => ComboBox, combo_view, combo_view_mut;
-    Button(ButtonViewState) => ButtonStyle, button_view, button_view_mut;
-    RadioGroup(RadioGroupState) => RadioGroup, radio_view, radio_view_mut;
-    Editor(EditorViewState) => TextInput, editor_view, editor_view_mut;
-    Canvas(CanvasViewState) => Rectangle, canvas_view, canvas_view_mut;
-    Media(MediaViewState) => Media, media_view, media_view_mut;
-    Repeat(RepeatViewState) => InlineRepeat, repeat_view, repeat_view_mut;
+    List(ListViewState) => Rows, plain_list_view, pub plain_list_view_mut;
+    Table(TableViewState) => Rows, table_view, pub table_view_mut;
+    Tree(TreeViewState) => Rows, tree_view, pub tree_view_mut;
+    Row(TableRowState) => TableRow, table_row, pub(crate) table_row_mut;
+    Cell(TableCellState) => TableCell, cell_view, pub cell_view_mut;
+    Stack(StackViewState) => PageView, stack_view, pub stack_view_mut;
+    Split(SplitViewState) => SplitView, split_view, pub split_view_mut;
+    Button(ButtonViewState) => ButtonStyle, button_view, pub button_view_mut;
+    RadioGroup(RadioGroupState) => RadioGroup, radio_view, pub radio_view_mut;
+    Editor(EditorViewState) => TextInput, editor_view, pub editor_view_mut;
+    Canvas(CanvasViewState) => Rectangle, canvas_view, pub canvas_view_mut;
+    Media(MediaViewState) => Media, media_view, pub media_view_mut;
+    Repeat(RepeatViewState) => InlineRepeat, repeat_view, pub repeat_view_mut;
 }
 
 impl Node {

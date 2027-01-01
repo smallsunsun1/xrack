@@ -322,9 +322,7 @@ impl<'a> Generator<'a> {
                     }
                 });
             }
-            let move_guard = auto_sort.then(|| quote! {
-                if #auto_sort_enabled && self.__state.#field.get(|| None).is_some() { return false; }
-            });
+            let apply_order = format_ident!("__table_apply_order_{}", rust_key(key));
             let row_moved = self.typed_event_values(
                 table,
                 "row-moved",
@@ -358,48 +356,50 @@ impl<'a> Generator<'a> {
             defaults.extend(quote!(#heights: ::core::default::Default::default(),));
             defaults.extend(quote!(#row_order: ::core::default::Default::default(),));
             methods.extend(quote! {
+                fn #apply_order(
+                    &self,
+                    action: ::xrack_runtime::TableOrderAction,
+                    input: ::core::option::Option<::xrack_runtime::InputRoute<'_>>,
+                ) -> ::core::primitive::bool {
+                    use ::xrack_runtime::TableOrderEvent;
+                    ::xrack_runtime::TableOrder {
+                        rows: &self.__state.#row_order,
+                        sort: &self.__state.#field,
+                        columns: &self.__state.#order,
+                    }.try_apply::<_, ::core::convert::Infallible>(
+                        action, input, || (!#managed_columns).then_some(#count),
+                        |column| ::core::result::Result::Ok(match column { #sortable _ => false }),
+                        || ::core::result::Result::Ok(#auto_sort_enabled),
+                        || ::core::result::Result::Ok(#rows),
+                        || ::core::result::Result::Ok(#current_row),
+                        |event| {
+                            match event {
+                                TableOrderEvent::CurrentRow(index) => {
+                                    let __xr_next = index as ::core::primitive::i64;
+                                    #set_current_row
+                                    #current_row_changed
+                                }
+                                TableOrderEvent::Sorted(__xr_sort) => {
+                                    if __xr_sort.descending { #descending } else { #ascending }
+                                }
+                                TableOrderEvent::RowMoved { source: __xr_row, from, to } => { #row_moved }
+                                TableOrderEvent::ColumnMoved { source: __xr_column, to: __xr_visual } => { #moved }
+                            }
+                            ::core::result::Result::Ok(())
+                        },
+                    ).unwrap_or_else(|error| match error {})
+                }
                 fn #sort_table(&self, sort: ::core::option::Option<::xrack_runtime::TableSort>, input: ::core::option::Option<::xrack_runtime::InputRoute<'_>>) -> ::core::primitive::bool {
-                    let Some(__xr_cursor) = self.__state.#row_order.sort_rows(
-                        &self.__state.#field, sort, input,
-                        |column| match column { #sortable _ => false },
-                        || #auto_sort_enabled, || #rows, || #current_row,
-                    ) else { return false; };
-                    if let Some(__xr_next) = __xr_cursor.map(|index| index as ::core::primitive::i64) {
-                        #set_current_row
-                        #current_row_changed
-                    }
-                    if let Some(__xr_sort) = sort {
-                        if __xr_sort.descending { #descending } else { #ascending }
-                    }
-                    true
+                    self.#apply_order(::xrack_runtime::TableOrderAction::Sort(sort), input)
                 }
                 fn #set_height(&self, row: ::core::primitive::i64, height: ::xrack_runtime::Length) -> ::core::primitive::bool {
                     self.__state.#heights.set_row(row, height, || #rows)
                 }
-                fn #move_column(&self, from: ::core::primitive::i64, to: ::core::primitive::i64) -> ::core::primitive::bool {
-                    if #managed_columns { return false; }
-                    let (Ok(__xr_source), Ok(__xr_visual)) = (
-                        <::core::primitive::usize as ::core::convert::TryFrom<_>>::try_from(from),
-                        <::core::primitive::usize as ::core::convert::TryFrom<_>>::try_from(to),
-                    ) else { return false; };
-                    let __xr_current = self.__state.#order.get(::core::default::Default::default);
-                    let Some((__xr_column, __xr_next)) = __xr_current.moved(#count, __xr_source, __xr_visual)
-                    else { return false; };
-                    self.__state.#order.set(__xr_next);
-                    #moved
-                    true
+                fn #move_column(&self, from: ::core::primitive::i64, to: ::core::primitive::i64, input: ::core::option::Option<::xrack_runtime::InputRoute<'_>>) -> ::core::primitive::bool {
+                    self.#apply_order(::xrack_runtime::TableOrderAction::MoveColumn { from, to }, input)
                 }
                 fn #move_row(&self, from: ::core::primitive::i64, to: ::core::primitive::i64, input: ::core::option::Option<::xrack_runtime::InputRoute<'_>>) -> ::core::primitive::bool {
-                    #move_guard
-                    let Some((__xr_row, __xr_cursor)) = self.__state.#row_order.move_visible_row(
-                        from, to, input, || #rows, || #current_row,
-                    ) else { return false; };
-                    if let Some(__xr_next) = __xr_cursor.map(|index| index as ::core::primitive::i64) {
-                        #set_current_row
-                        #current_row_changed
-                    }
-                    #row_moved
-                    true
+                    self.#apply_order(::xrack_runtime::TableOrderAction::MoveRow { from, to }, input)
                 }
             });
         }

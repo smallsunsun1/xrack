@@ -1,6 +1,6 @@
 use super::{
-    ArrangeContext, ContainerPaint, Item, ItemLayout, ItemPaint, ItemRef, MeasureContext,
-    PageLayout, ScrollContainer,
+    ArrangeContext, ContainerPaint, ItemLayout, ItemPaint, ItemRef, MeasureContext, PageLayout,
+    ScrollContainer, TypedItem,
 };
 use crate::{
     Size, dimension, flow,
@@ -31,15 +31,29 @@ impl ContentLayout {
         match self {
             Self::Line(axis) => Algorithm::Line(axis),
             Self::Flow | Self::Flex => Algorithm::Flow,
-            Self::DialogButtons if node.boolean("wrap", true) => Algorithm::Flow,
+            Self::DialogButtons
+                if node
+                    .field(xrack_runtime::fields::dialog_button_box::WRAP)
+                    .unwrap_or(true) =>
+            {
+                Algorithm::Flow
+            }
             Self::DialogButtons => Algorithm::Line(Axis::Horizontal),
-            Self::ToolBar if node.boolean("wrap", false) => Algorithm::Flow,
+            Self::ToolBar
+                if node
+                    .field(xrack_runtime::fields::tool_bar::WRAP)
+                    .unwrap_or(false) =>
+            {
+                Algorithm::Flow
+            }
             Self::ToolBar => Algorithm::Line(match node.orientation() {
                 Orientation::Horizontal => Axis::Horizontal,
                 Orientation::Vertical => Axis::Vertical,
             }),
             Self::RadioGroup
-                if node.properties.contains_key("orientation")
+                if node
+                    .properties
+                    .contains_key(xrack_runtime::PropertyId::ORIENTATION)
                     && node.orientation() == Orientation::Horizontal =>
             {
                 Algorithm::Line(Axis::Horizontal)
@@ -70,8 +84,9 @@ impl super::menu::MenuItem for LineOrFlow {
     }
 }
 
-impl Item for LineOrFlow {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for LineOrFlow {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::{Content, Surface};
         match self.paint {
             ItemPaint::GroupHeader { expander } => cx.compose(
@@ -166,8 +181,9 @@ impl Item for LineOrFlow {
     }
 }
 
-impl Item for xrack_runtime::items::RadioGroup {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for xrack_runtime::items::RadioGroup {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.content(super::visual::Content::Title)
     }
     fn layout(&self) -> ItemLayout {
@@ -183,12 +199,13 @@ impl Item for xrack_runtime::items::RadioGroup {
 
 pub(super) struct Grid;
 
-impl Item for Grid {
+impl TypedItem for Grid {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -218,12 +235,13 @@ impl Item for Grid {
 
 pub(super) struct Row;
 
-impl Item for Row {
+impl TypedItem for Row {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -238,8 +256,9 @@ impl Item for Row {
 
 pub(super) struct Stack;
 
-impl Item for Stack {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Stack {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -274,8 +293,9 @@ impl Item for Stack {
 
 pub(super) struct Loader(pub(super) bool);
 
-impl Item for Loader {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Loader {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -316,8 +336,9 @@ impl Item for Loader {
 
 pub(super) struct ScrollView(pub(super) ScrollContainer);
 
-impl Item for ScrollView {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for ScrollView {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Children;
         let mut plan = cx.plain();
         if matches!(self.0, ScrollContainer::ScrollView) {
@@ -339,7 +360,9 @@ impl Item for ScrollView {
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> Metrics {
         let size = if self.0 == ScrollContainer::ScrollView
-            && cx.node.boolean("__picker-viewport", false)
+            && cx
+                .node
+                .boolean(xrack_runtime::PropertyId::PICKER_VIEWPORT, false)
         {
             cx.node.children.first().map_or(Size::default(), |child| {
                 cx.layout.preferred_size(child, cx.available, None)
@@ -353,8 +376,9 @@ impl Item for ScrollView {
 
 pub(super) struct Pane(pub(super) ItemPaint);
 
-impl Item for Pane {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Pane {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::{Content, Surface};
         cx.compose(
             Surface {
@@ -403,10 +427,10 @@ impl Item for Pane {
             let size = cx.layout.preferred_size(child, inner, None);
             natural.width = natural
                 .width
-                .max(child.length("x").unwrap_or(0.0) + size.width);
+                .max(child.length(xrack_runtime::PropertyId::X).unwrap_or(0.0) + size.width);
             natural.height = natural
                 .height
-                .max(child.length("y").unwrap_or(0.0) + size.height);
+                .max(child.length(xrack_runtime::PropertyId::Y).unwrap_or(0.0) + size.height);
         }
         let padding = padding.size();
         cx.intrinsic(Size::new(
@@ -418,7 +442,8 @@ impl Item for Pane {
 
 pub(super) struct ToolSeparator;
 
-impl Item for ToolSeparator {
+impl TypedItem for ToolSeparator {
+    type Properties = xrack_runtime::ToolSeparatorProperties;
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::PREFERRED
     }
@@ -438,35 +463,37 @@ impl Item for ToolSeparator {
         ItemPaint::LocalDrawing
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
-        let style = (cx.style)();
-        use xrack_runtime::CustomItemRect;
-        let bounds = cx.bounds;
-        let padding = cx.node.length("padding").unwrap_or(6.).max(0.);
-        let stroke = cx.node.length("stroke-width").unwrap_or(1.).max(0.);
-        let foreground = cx.node.color("color").unwrap_or(if cx.enabled {
-            style.border
-        } else {
-            style.disabled_text
-        });
-        let orientation = cx.node.orientation();
-        let plan = super::visual::ItemPaintNode::default();
-        cx.retain(plan, (orientation, padding, stroke, foreground), |paint| {
-            let (w, h) = (bounds.width, bounds.height);
-            let line = match orientation {
-                Orientation::Horizontal => {
-                    let stroke = stroke.min(h);
-                    CustomItemRect::new(padding, (h - stroke) * 0.5, w - 2. * padding, stroke)
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.with_properties(self, |cx, props| {
+            let style = (cx.style)();
+            use xrack_runtime::CustomItemRect;
+            let bounds = cx.bounds;
+            let padding = props.padding.pixels().unwrap_or(6.).max(0.);
+            let stroke = props.stroke_width.pixels().unwrap_or(1.).max(0.);
+            let foreground = props.color.unwrap_or(if cx.enabled {
+                style.border
+            } else {
+                style.disabled_text
+            });
+            let orientation = cx.node.orientation();
+            let plan = super::visual::ItemPaintNode::default();
+            cx.retain(plan, (orientation, padding, stroke, foreground), |paint| {
+                let (w, h) = (bounds.width, bounds.height);
+                let line = match orientation {
+                    Orientation::Horizontal => {
+                        let stroke = stroke.min(h);
+                        CustomItemRect::new(padding, (h - stroke) * 0.5, w - 2. * padding, stroke)
+                    }
+                    Orientation::Vertical => {
+                        let stroke = stroke.min(w);
+                        CustomItemRect::new((w - stroke) * 0.5, padding, stroke, h - 2. * padding)
+                    }
+                };
+                paint.clear();
+                if line.width > 0. && line.height > 0. {
+                    paint.fill(line, foreground);
                 }
-                Orientation::Vertical => {
-                    let stroke = stroke.min(w);
-                    CustomItemRect::new((w - stroke) * 0.5, padding, stroke, h - 2. * padding)
-                }
-            };
-            paint.clear();
-            if line.width > 0. && line.height > 0. {
-                paint.fill(line, foreground);
-            }
+            })
         })
     }
 }

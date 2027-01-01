@@ -18,6 +18,7 @@ mod heroes;
 mod link;
 mod maps;
 mod orders;
+mod project_tape;
 mod quartermaster;
 mod realm;
 mod room;
@@ -27,6 +28,8 @@ mod tactics;
 mod terrain;
 mod vision;
 mod wilds;
+mod workload;
+use workload::soak;
 
 use battle::Battle;
 use clap::Parser;
@@ -76,8 +79,8 @@ struct Options {
     /// Write a starter map without overwriting any existing file.
     #[arg(long,conflicts_with_all=["map_file","replay"])]
     export_map: Option<PathBuf>,
-    #[arg(long,value_parser=["passive","easy","normal","hard"],conflicts_with="replay")]
-    bot: Option<String>,
+    #[arg(long, value_enum, conflicts_with = "replay")]
+    bot: Option<skirmish::Bot>,
     /// Benchmark a legal west-side opening against the chosen opponent.
     #[arg(long,value_parser=["idle","garrison","march"], conflicts_with_all=["replay","export_map"])]
     opening: Option<String>,
@@ -99,48 +102,18 @@ fn main() -> io::Result<()> {
     let options = Options::parse();
     #[cfg(not(target_family = "wasm"))]
     if let Some(n) = options.threaded_battle {
-        let mut worker = room::endurance::Replay::threaded(n)?;
-        let ticks = options.ticks.unwrap_or(80);
-        let mut sent = 0;
-        let mut digest = 0;
-        let start = std::time::Instant::now();
-        for expected in 1..=ticks {
-            while sent < ticks && worker.outstanding() < 2 {
-                worker
-                    .try_step(())
-                    .map_err(|_| io::Error::other("simulation input unavailable"))?;
-                sent += 1;
-            }
-            let (tick, checksum) = worker.receive().map_err(io::Error::other)??;
-            if tick != expected {
-                return Err(io::Error::other("simulation snapshot out of order"));
-            }
-            digest = checksum;
-        }
-        worker
-            .finish()
-            .map_err(|_| io::Error::other("simulation worker failed"))?;
-        println!(
-            "fighters={n} ticks={ticks} digest={digest:016x} elapsed_ms={:.2}",
-            start.elapsed().as_secs_f64() * 1000.
-        );
-        return Ok(());
+        return workload::threaded_battle(n, options.ticks.unwrap_or(80));
     }
     if options.soak {
         return soak(options.ticks.unwrap_or(72_000), options.seed.unwrap_or(1));
     }
-    use skirmish::{Arena, Bot};
+    use skirmish::Arena;
     let arena = if options.map.as_deref() == Some("forest") {
         Arena::Forest
     } else {
         Arena::Ford
     };
-    let bot = match options.bot.as_deref() {
-        Some("passive") => Bot::Passive,
-        Some("easy") => Bot::Easy,
-        Some("hard") => Bot::Hard,
-        _ => Bot::Normal,
-    };
+    let bot = options.bot.unwrap_or_default();
     if let Some(path) = options.export_map {
         let map = maps::template(arena)?;
         maps::validate(&map)?;
@@ -253,7 +226,7 @@ fn main() -> io::Result<()> {
                     input.push(e);
                 }
             }
-            socket.step(&mut game, input, runner.as_mut())?;
+            socket.step(&mut game, input, authored::turn_hook(&mut runner))?;
         }
         println!(
             "seat={:?} tick={} digest={:016x} west={}/{} east={}/{} tiers={}/{} result={:?}",
@@ -309,7 +282,7 @@ fn main() -> io::Result<()> {
     let mut tape = options
         .record
         .as_ref()
-        .map(|p| link::Tape::create(p, game.wilds.seed, game.scenario.as_deref(), snapshot))
+        .map(|p| project_tape::Tape::create(p, game.wilds.seed, game.scenario.as_deref(), snapshot))
         .transpose()?;
     if let Some(writer) = &mut tape {
         let settings = link::Event::input(
@@ -327,26 +300,18 @@ fn main() -> io::Result<()> {
             ev.write(writer)?;
         }
     }
-    let mut audit = Audit::default();
-    for _ in 0..ticks {
-        if !game.result.is_empty() || game.paused || game.setup {
-            break;
-        }
-        if let Some(opening) = options.opening.as_deref() {
-            for event in audit.orders(&mut game, opening) {
-                if let Some(writer) = &mut tape {
-                    event.write(writer)?;
-                }
+    let audit = workload::play_ticks(
+        &mut game,
+        ticks,
+        options.opening.as_deref(),
+        |event| {
+            if let Some(writer) = &mut tape {
+                event.write(writer)?;
             }
-        }
-        if let Some(writer) = &mut tape {
-            link::Event::Step.write(writer)?;
-        }
-        authored::event(&mut game, &mut runner, link::Event::Step)?;
-        if options.opening.is_some() {
-            audit.sample(&game);
-        }
-    }
+            Ok(())
+        },
+        |game| authored::event(game, &mut runner, link::Event::Step),
+    )?;
     if let Some(opening) = options.opening {
         println!(
             "opening={opening} first_sortie={} first_home_threat={} first_keep_damage={} west_peak={} east_peak={} sorties={} west_hall={} west_paid={}",
@@ -380,7 +345,7 @@ fn main() -> io::Result<()> {
         );
     }
     println!(
-        "tick={} entities={} visible={} west={}/{} east={}/{} camps={} drops={} result={:?}",
+        "tick={} entities={} visible={} west={}/{} east={}/{} camps={} drops={} result={:?} digest={:016x}",
         game.tick,
         game.world.len(),
         game.scene_frame().rows().len(),
@@ -390,203 +355,8 @@ fn main() -> io::Result<()> {
         game.red.stock,
         game.wilds.camps.iter().filter(|c| c.alive == 0).count(),
         game.wilds.drops.len(),
-        game.result
-    );
-    Ok(())
-}
-
-// Use the same input dispatcher as the interactive player. The harness has
-// no setters for balances, unit stats, construction progress or cooldowns.
-#[derive(Default)]
-struct Audit {
-    sortie: u32,
-    threat: u32,
-    damage: u32,
-    west: usize,
-    east: usize,
-    hall: u32,
-}
-impl Audit {
-    fn sample(&mut self, b: &Battle) {
-        use battle::Kind::*;
-        self.west = self.west.max(b.population());
-        self.east = self.east.max(b.population_for(skirmish::Side::East));
-        if self.sortie == 0 && b.commander.sorties > 0 {
-            self.sortie = b.tick;
-        }
-        if self.threat == 0
-            && b.bodies()
-                .iter()
-                .any(|v| v.kind.enemy() && v.kind.mobile() && v.pos.dist(frontier::HOME) < 7.)
-        {
-            self.threat = b.tick;
-        }
-        if self.damage == 0
-            && !b
-                .units()
-                .any(|(_, u)| u.kind == Keep && u.hp == Keep.max_hp())
-        {
-            self.damage = b.tick;
-        }
-        if self.hall == 0 && b.has_hall() {
-            self.hall = b.tick;
-        }
-    }
-    fn orders(&self, b: &mut Battle, opening: &str) -> Vec<link::Event> {
-        use battle::{Kind::*, Pos};
-        let mut actions = vec![];
-        if opening == "idle" {
-            return actions;
-        }
-        let mut issue = |game: &mut Battle, code: &str, p: Pos| {
-            let (a, d) = if code == "map-order" {
-                (Pos::default(), p)
-            } else {
-                let s = game.screen(p);
-                (s, s)
-            };
-            if let Some(event) = link::Event::input(code, a, d) {
-                actions.push(event);
-                event.apply(game);
-            }
-        };
-        let home = frontier::HOME;
-        if b.tick == 0 {
-            for code in ["k", "w", "escape"] {
-                issue(b, code, home)
-            }
-            let workforce = b
-                .bodies()
-                .into_iter()
-                .filter(|u| u.kind == Worker)
-                .collect::<Vec<_>>();
-            for (w, dest) in workforce.iter().zip([Pos(-18.6, 4.2), Pos(-20.35, 0.)]) {
-                issue(b, "select", w.pos);
-                issue(b, "order", dest);
-            }
-            for code in ["b", "b", "select"] {
-                issue(b, code, Pos(-11.3, 4.2))
-            }
-        }
-        if b.tick == 175 {
-            for code in ["b", "f", "select"] {
-                issue(b, code, Pos(-14.1, 4.3))
-            }
-        }
-        if b.tick == 350 {
-            issue(b, "order", Pos(-20.35, 0.));
-        }
-        if (360..1080).contains(&b.tick)
-            && b.tick.is_multiple_of(90)
-            && let Some(site) = b
-                .bodies()
-                .into_iter()
-                .find(|u| u.kind == Hall && u.complete)
-        {
-            issue(b, "select", site.pos);
-            issue(b, if b.tick.is_multiple_of(270) { "w" } else { "q" }, home);
-        }
-        if b.tick == 1080 {
-            issue(b, "1", home);
-            issue(b, "a", home);
-            issue(
-                b,
-                "map-order",
-                if opening == "march" {
-                    skirmish::Side::East.home()
-                } else {
-                    Pos(-12., 0.)
-                },
-            );
-        }
-        if b.tick > 1080
-            && b.tick.is_multiple_of(60)
-            && let Some(hero) = b.hero()
-            && b.bodies().iter().any(|u| {
-                u.kind.friendly()
-                    && u.kind.mobile()
-                    && u.pos.dist(hero.pos) < 3.5
-                    && b.unit(u.id).is_some_and(|n| n.hp < u.kind.max_hp() - 18)
-            })
-        {
-            issue(b, "f1", hero.pos);
-            issue(b, "w", hero.pos);
-        }
-        actions
-    }
-}
-
-fn soak(ticks: u32, seed: u64) -> io::Result<()> {
-    use skirmish::{Arena, Bot};
-    if ticks == 0 {
-        return Err(io::Error::other("Expected positive soak duration"));
-    }
-    let mut done = 0u32;
-    let mut games = 0u32;
-    let mut peak_entities = 0usize;
-    let mut peak_buffers = 0usize;
-    let mut max_step_us = 0u128;
-    let mut checksum = 0u64;
-    let started = std::time::Instant::now();
-    while done < ticks {
-        let arena = if games % 2 == 0 {
-            Arena::Ford
-        } else {
-            Arena::Forest
-        };
-        let current = seed.wrapping_add(u64::from(games));
-        let create = || Battle::skirmish(current, arena, Bot::Normal);
-        let mut serial = create();
-        let mut parallel = create();
-        parallel
-            .simulation
-            .set_execution(xrack_ecs::Execution::Parallel);
-        let audit = Audit::default();
-        for _ in 0..(ticks - done).min(7200) {
-            let step = std::time::Instant::now();
-            for event in audit.orders(&mut serial, "march") {
-                event.apply(&mut parallel);
-            }
-            let prior = serial.tick;
-            serial.step();
-            parallel.step();
-            let digest = duel::Duel::battle_digest(&serial);
-            if serial.tick != prior + 1
-                || serial.tick != parallel.tick
-                || serial.result != parallel.result
-                || serial.world.len() != parallel.world.len()
-                || digest != duel::Duel::battle_digest(&parallel)
-            {
-                return Err(io::Error::other(format!(
-                    "Simulation divergence or stall, seed {current}, tick {prior}"
-                )));
-            }
-            checksum = checksum.rotate_left(7) ^ digest;
-            max_step_us = max_step_us.max(step.elapsed().as_micros());
-            done += 1;
-            if done % 100 == 0 || done == ticks || !serial.result.is_empty() {
-                let usage = serial.world.storage_usage();
-                peak_entities = peak_entities.max(usage.entities);
-                peak_buffers = peak_buffers.max(usage.buffer_bytes());
-                if usage.buffer_bytes() > 128 * 1024 * 1024
-                    || usage.entities > 100_000
-                    || usage.current_events() > 100_000
-                {
-                    return Err(io::Error::other(format!(
-                        "Storage limit exceeded, seed {current}, tick {}",
-                        serial.tick
-                    )));
-                }
-            }
-            if !serial.result.is_empty() {
-                break;
-            }
-        }
-        games += 1;
-    }
-    println!(
-        "soak_ticks={done} games={games} seed={seed} digest={checksum:016x} peak_entities={peak_entities} peak_ecs_bytes={peak_buffers} max_pair_us={max_step_us} elapsed_ms={}",
-        started.elapsed().as_millis()
+        game.result,
+        duel::Duel::battle_digest(&game)
     );
     Ok(())
 }

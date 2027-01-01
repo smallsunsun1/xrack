@@ -1,9 +1,9 @@
-use crate::{CompilerError, ast, parse};
+use crate::{CompilerError, ast};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
-use xrack_ir::modules::{ModuleError, resolve_document, resolve_document_with_ui_modules};
+use xrack_ir::{FrontendSession, SourceContext};
 
 pub fn parse_document(
     source: &str,
@@ -18,29 +18,51 @@ pub(crate) fn parse_document_with_inputs(
     filename: &str,
     declared_sources: Option<&[PathBuf]>,
 ) -> Result<(ast::Document, BTreeSet<PathBuf>), CompilerError> {
-    parse_document_with_overrides(source, filename, declared_sources, &BTreeMap::new(), None)
+    let mut frontend = FrontendSession::single_use();
+    let document = frontend.resolve(
+        source,
+        Path::new(filename),
+        SourceContext::File(declared_sources),
+    )?;
+    Ok((
+        document,
+        frontend.take_dependencies().inputs.into_keys().collect(),
+    ))
 }
 
-pub(crate) fn parse_document_with_overrides(
-    source: &str,
-    filename: &str,
-    declared_sources: Option<&[PathBuf]>,
-    buffers: &BTreeMap<PathBuf, String>,
-    ui_modules: Option<&Path>,
-) -> Result<(ast::Document, BTreeSet<PathBuf>), CompilerError> {
-    let file = Path::new(filename);
-    let entry = parse(source).map_err(|errors| ModuleError::syntax(file, errors))?;
-    let buffers = buffers
-        .iter()
-        .map(|(file, text)| (file.clone(), text.as_str()))
-        .collect();
-    let mut inputs = BTreeMap::new();
-    let document = if let Some(ui_modules) = ui_modules.filter(|_| declared_sources.is_none()) {
-        resolve_document_with_ui_modules(entry, file, &buffers, &mut inputs, ui_modules)
-    } else {
-        resolve_document(entry, file, declared_sources, &buffers, &mut inputs, None)
-    }?;
-    Ok((document, inputs.into_keys().collect()))
+/// Share one normalized overlay between module resolution and resource reads.
+pub(crate) struct PreviewSources {
+    pub document: ast::Document,
+    pub inputs: BTreeSet<PathBuf>,
+    pub buffers: BTreeMap<PathBuf, String>,
+}
+
+impl PreviewSources {
+    pub fn resolve(
+        frontend: &mut FrontendSession,
+        source: &str,
+        filename: &str,
+        buffers: BTreeMap<PathBuf, String>,
+        ui_modules: Option<&Path>,
+    ) -> Result<Self, CompilerError> {
+        let buffers: BTreeMap<_, _> = buffers
+            .into_iter()
+            .map(|(p, s)| (xrack_ir::modules::normalize_source_path(&p), s))
+            .collect();
+        let context = SourceContext::Preview {
+            buffers: buffers
+                .iter()
+                .map(|(p, s)| (p.clone(), s.as_str()))
+                .collect(),
+            ui_modules,
+        };
+        let document = frontend.resolve(source, Path::new(filename), context)?;
+        Ok(Self {
+            document,
+            inputs: frontend.take_dependencies().inputs.into_keys().collect(),
+            buffers,
+        })
+    }
 }
 
 /// Select a public Rust entry before lowering. Keep shared records, catalogs

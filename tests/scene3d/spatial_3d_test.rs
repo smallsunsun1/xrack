@@ -196,7 +196,9 @@ fn declared_bounds_follow_geometry_and_mounted_subtrees_in_both_backends() -> Te
                 .iter()
                 .find(|node| node.element_id() == Some("view"))
                 .ok_or("missing bounds viewport")?;
-            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                view.properties.get("model")
+            else {
                 return Err("missing bounds model".into());
             };
             if app.get_show_view() {
@@ -491,7 +493,9 @@ fn loader_and_repeater_group_placement_preserves_loaded_and_delegate_identity() 
                 .iter()
                 .find(|item| item.element_id() == Some("view"))
                 .ok_or("missing viewport")?;
-            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                view.properties.get("model")
+            else {
                 return Err("missing projected group".into());
             };
             for (id, (x, y)) in ids.iter().zip(if mode == 0 { base } else { moved }) {
@@ -639,7 +643,9 @@ fn mounted_opacity_multiplies_through_nested_scenes_and_panels() -> TestResult {
                 .enumerate()
                 .find(|(_, node)| node.element_id() == Some("view"))
                 .ok_or("missing opacity viewport")?;
-            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                view.properties.get("model")
+            else {
                 return Err("missing opacity scene model".into());
             };
             let mut meshes: Vec<_> = model
@@ -855,7 +861,9 @@ fn spatial_property_animations_drive_rendered_and_pickable_poses_in_both_backend
                     .iter()
                     .find(|node| node.element_id() == Some("view"))
                     .ok_or("missing view")?;
-                let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+                let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                    view.properties.get("model")
+                else {
                     return Err("missing projected scene model".into());
                 };
                 assert!(
@@ -2163,7 +2171,8 @@ fn scene_measurement_uses_surface_hits_and_preserves_world_distances_in_both_bac
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing view")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing scene model".into());
         };
         Ok(model
@@ -3279,7 +3288,8 @@ fn pixel_sized_gizmo_retains_size_and_pickability_when_the_camera_zooms() -> Tes
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing gizmo scene".into());
         };
         let camera = SceneInputView::for_view(view, [468.0, 264.0])
@@ -3512,7 +3522,8 @@ fn scene_selection_previews_modifiers_and_keeps_references_after_reorder_in_both
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing prepared scene model".into());
         };
         Ok(references
@@ -4592,7 +4603,7 @@ fn named_camera_fit_is_shared_by_both_backends_and_inherited_captures() -> TestR
             .position(|node| node.element_id() == Some("view"))
             .ok_or("missing view")?;
         let view = &root.children[index];
-        let Value::SceneObjects(model) =
+        let xrack_runtime::PropertyRef::SceneObjects(model) =
             view.properties.get("model").ok_or("missing scene model")?
         else {
             return Err("expected scene model".into());
@@ -6620,7 +6631,7 @@ fn named_capture_input_matches_its_camera_region_and_draw_selection() -> TestRes
         .iter()
         .find(|node| node.element_id() == Some("view"))
         .ok_or("missing capture viewport")?;
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         return Err("missing capture model".into());
     };
     let display_row = model.named_row("display").ok_or("missing display row")?;
@@ -7211,7 +7222,8 @@ fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> Tes
             .ok_or("missing viewport")?;
         let view = &root.children[slot];
         let layout = layout.at_path(&[slot]).ok_or("missing viewport layout")?;
-        let Some(xrack_runtime::Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing prepared model".into());
         };
         let row = u32::try_from(model.named_row("displays").ok_or("missing batch")?)?;
@@ -7938,7 +7950,7 @@ fn glass_composites_with_spatial_controls_in_both_backends() -> TestResult {
     let behind = draw(&mut native_view, &mut preview)?;
     let (scene, _, _) = native_view.inspect_frame().ok_or("missing spatial frame")?;
     let view = &scene.children[0];
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         return Err("missing typed scene".into());
     };
     let lights = xrack_runtime::scene3d::viewport_lighting(view, Some(model), u64::MAX)
@@ -8075,7 +8087,8 @@ fn mounted_attachments_inherit_lod_fades_and_recursive_capture_selection() -> Te
             .find(|child| child.element_id() == Some("front"))
             .ok_or("missing main viewport")?;
         let camera = SceneCamera::for_view(node, [200.0, 182.0]).ok_or("missing main camera")?;
-        let Some(Value::SceneObjects(scene)) = node.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(scene)) = node.properties.get("model")
+        else {
             return Err("missing attached LOD scene".into());
         };
         Ok((scene, camera, SceneLodFade::from_node(node)))
@@ -9246,7 +9259,8 @@ fn declarative_lightmaps_survive_spatial_mounts_and_keep_atlas_uploads() -> Test
             .iter()
             .find(|node| node.element_id() == Some(viewport))
             .ok_or("missing lightmap viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing declared model".into());
         };
         Ok(model)
@@ -9559,7 +9573,9 @@ fn declared_random_instances_preserve_sample_indices_in_loaded_scenes() -> TestR
             .ok_or_else(|| "missing seeded viewport".into())
     }
     fn model(scene: &PreviewScene) -> TestResult<&SceneModel> {
-        let Some(Value::SceneObjects(model)) = view(scene)?.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+            view(scene)?.properties.get("model")
+        else {
             return Err("missing seeded scene".into());
         };
         Ok(model)
@@ -9758,7 +9774,8 @@ fn mounted_model3d_prototypes_share_meshes_and_keep_instance_data_and_picks() ->
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing mounted model".into());
         };
         Ok(model)
@@ -9996,7 +10013,8 @@ fn mounted_spatial_lod_applies_to_views_captures_picking_and_fog() -> TestResult
             .iter()
             .find(|node| node.element_id() == Some("main-view"))
             .ok_or("missing LOD viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing mounted LOD model".into());
         };
         let camera = SceneCamera::for_view(view, [184.0, 144.0]).ok_or("missing display camera")?;
@@ -10042,7 +10060,9 @@ fn loaded_model3d_uses_gltf_variants_and_imported_node_overrides() -> TestResult
             .ok_or_else(|| "missing asset viewport".into())
     }
     fn lamp(scene: &PreviewScene) -> TestResult<Option<xrack_runtime::scene3d::SceneLight>> {
-        let Some(Value::SceneObjects(model)) = view(scene)?.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+            view(scene)?.properties.get("model")
+        else {
             return Err("missing asset scene".into());
         };
         Ok(model.imported_lights().and_then(|lights| {
@@ -10202,7 +10222,9 @@ fn loaded_fog_follows_transforms_and_each_pass_layer_mask() -> TestResult {
             .iter()
             .find(|node| node.element_id() == Some("main-view"))
             .ok_or("missing main viewport")?;
-        let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+            viewport.properties.get("model")
+        else {
             return Err("missing mounted fog scene".into());
         };
         let camera = SceneCamera::for_view(viewport, [184.0, 140.0]).ok_or("missing camera")?;
@@ -10325,7 +10347,9 @@ fn mounted_reflection_probes_reuse_surviving_cubemaps_and_refresh_independently(
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing viewport")?;
-        let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+            viewport.properties.get("model")
+        else {
             return Err("missing reflection scene".into());
         };
         Ok(viewport_reflections(viewport, Some(model), None, u64::MAX, true).unwrap_or_default())
@@ -10681,7 +10705,8 @@ fn spatial_lights_keep_shadows_and_local_scopes_across_scene_mounts() -> TestRes
             .iter()
             .find(|child| child.element_id() == Some("view"))
             .ok_or("missing viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing combined scene".into());
         };
         Ok(viewport_lighting(view, Some(model), u64::MAX)
@@ -11282,7 +11307,7 @@ fn declared_look_at_tracks_an_animated_socket_for_cameras_lights_and_children() 
     }
     fn model(preview: &PreviewScene) -> TestResult<&scene3d::SceneModel> {
         match view(preview)?.properties.get("model") {
-            Some(Value::SceneObjects(model)) => Ok(model),
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => Ok(model),
             _ => Err("missing prepared scene".into()),
         }
     }
@@ -11415,7 +11440,8 @@ fn look_at_point_aligns_cameras_lights_children_and_placed_scenes_in_both_backen
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing view")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing prepared scene".into());
         };
         Ok((view, model))
@@ -11624,7 +11650,7 @@ fn model3d_attachments_follow_the_same_pose_for_drawing_and_input() -> TestResul
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing viewport")?;
         match view.properties.get("model") {
-            Some(Value::SceneObjects(model)) => Ok(model),
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => Ok(model),
             _ => Err("missing attachment scene".into()),
         }
     }
@@ -11781,7 +11807,7 @@ fn model3d_deformation_uses_the_same_pose_for_rendering_and_picking() -> TestRes
     }
     fn model(scene: &PreviewScene) -> TestResult<&scene3d::SceneModel> {
         match viewport(scene)?.properties.get("model") {
-            Some(Value::SceneObjects(model)) => Ok(model),
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => Ok(model),
             _ => Err("missing prepared scene".into()),
         }
     }
@@ -11925,7 +11951,7 @@ fn declared_models_share_geometry_instancing_and_environment_across_backends() -
     }
     fn model(scene: &PreviewScene) -> TestResult<&SceneModel> {
         match view(scene, "main-view")?.properties.get("model") {
-            Some(Value::SceneObjects(model)) => Ok(model),
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => Ok(model),
             _ => Err("missing prepared scene".into()),
         }
     }
@@ -11951,7 +11977,7 @@ fn declared_models_share_geometry_instancing_and_environment_across_backends() -
     assert_eq!(triangle.mesh.vertices().len(), 3);
     assert!(matches!(
         view(&aot, "main-view")?.properties.get("environment"),
-        Some(Value::SceneEnvironment(Some(_)))
+        Some(xrack_runtime::PropertyRef::SceneEnvironment(Some(_)))
     ));
     for scene in [&aot, &interpreted] {
         assert_eq!(
@@ -12095,7 +12121,8 @@ fn declared_physics_reconciles_displayed_bodies_and_joints_across_backends() -> 
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing physics viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing prepared physics model".into());
         };
         let visual = model
@@ -12845,7 +12872,9 @@ fn loader3d_moves_physics_with_each_mount_and_retires_only_the_removed_instance(
                         .children
                         .iter()
                         .find(|node| node.element_id() == Some("view"))?;
-                    let Value::SceneObjects(model) = viewport.properties.get("model")? else {
+                    let xrack_runtime::PropertyRef::SceneObjects(model) =
+                        viewport.properties.get("model")?
+                    else {
                         return None;
                     };
                     Some(
@@ -12946,7 +12975,8 @@ fn loader3d_moves_physics_with_each_mount_and_retires_only_the_removed_instance(
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing host viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing prepared model".into());
         };
         let centers: Vec<_> = model
@@ -13017,11 +13047,13 @@ fn spatial_particle_systems_keep_local_clocks_and_followers_when_loaded() -> Tes
             .children
             .iter()
             .find(|node| node.element_id() == Some("view"))?;
-        let Value::SceneParticleEmitters(emitters) = view.properties.get("particle-emitters")?
+        let xrack_runtime::PropertyRef::SceneParticleEmitters(emitters) =
+            view.properties.get("particle-emitters")?
         else {
             return None;
         };
-        let Value::SceneParticleAffectors(affectors) = view.properties.get("particle-affectors")?
+        let xrack_runtime::PropertyRef::SceneParticleAffectors(affectors) =
+            view.properties.get("particle-affectors")?
         else {
             return None;
         };
@@ -13037,7 +13069,8 @@ fn spatial_particle_systems_keep_local_clocks_and_followers_when_loaded() -> Tes
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing particle viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing particle scene model".into());
         };
         assert_eq!(
@@ -13345,7 +13378,8 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing character viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing prepared character model".into());
         };
         let center = model
@@ -13436,7 +13470,7 @@ fn declared_physics_transitions_keep_order_and_retire_with_loader_mounts() -> Te
             return 0;
         };
         match view.properties.get("model") {
-            Some(Value::SceneObjects(model)) => model
+            Some(xrack_runtime::PropertyRef::SceneObjects(model)) => model
                 .inspection_nodes()
                 .iter()
                 .filter(|node| node.kind == "Trigger3D")
@@ -13602,7 +13636,9 @@ fn path_followers_move_render_and_preserve_authored_pose_on_cycles() -> TestResu
                 .iter()
                 .find(|node| node.element_id() == Some("view"))
                 .ok_or("missing path viewport")?;
-            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                view.properties.get("model")
+            else {
                 return Err("missing prepared paths".into());
             };
             let rail = model.named_row("bay/rail").ok_or("missing named path")?;
@@ -14146,7 +14182,8 @@ fn editor_pose_projection_matches_between_aot_and_interpreter() -> TestResult {
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing editor viewport")?;
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing editor model".into());
         };
         let row = model
@@ -14333,10 +14370,13 @@ fn planar_reflections_project_and_clip_the_same_surfaces_in_both_backends() -> T
             .iter()
             .find(|node| node.element_id() == Some("view"))
             .ok_or("missing mirror viewport")?;
-        let Some(Value::SceneCaptures(captures)) = view.properties.get("scene-captures") else {
+        let Some(xrack_runtime::PropertyRef::SceneCaptures(captures)) =
+            view.properties.get("scene-captures")
+        else {
             return Err("missing reflection capture".into());
         };
-        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        else {
             return Err("missing reflection scene model".into());
         };
         let size = [496.0, 268.0];

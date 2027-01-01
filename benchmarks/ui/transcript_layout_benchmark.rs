@@ -32,18 +32,17 @@ fn styled(text: StyledText, y: f64, history: bool) -> Node {
         ("width", 720.0),
         ("font-size", 16.0),
     ] {
-        node.properties.insert(name, Length(length).into());
+        node.write_input(name, Length(length));
     }
     if history {
-        node.properties.insert("height", Length(ROW_HEIGHT).into());
+        node.write_input("height", Length(ROW_HEIGHT));
     }
-    node.properties
-        .insert("font-family", "Helvetica Neue".to_owned().into());
-    node.properties.insert("color", Color(0x18233dff).into());
+    node.write_input("font-family", "Helvetica Neue".to_owned());
+    node.write_input("color", Color(0x18233dff));
     if !history && std::env::var_os("XRACK_PEER_SELECTABLE").is_some() {
-        node.properties.insert("selectable", true.into());
+        node.write_input("selectable", true);
     }
-    node.properties.insert("text", text.into());
+    node.write_input("text", text);
     node
 }
 
@@ -69,22 +68,16 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
     let load_document = verify_only || std::env::var_os("XRACK_PEER_LOAD_DOCUMENT").is_some();
     let mut markdown = MarkdownStream::default();
     let mut viewport = Node::new("ScrollView", Some("transcript"));
-    viewport
-        .properties
-        .insert("width", Length(f64::from(WIDTH)).into());
-    viewport
-        .properties
-        .insert("height", Length(f64::from(HEIGHT)).into());
+    viewport.write_input("width", Length(f64::from(WIDTH)));
+    viewport.write_input("height", Length(f64::from(HEIGHT)));
     for name in ["horizontal-scroll-bar-policy", "vertical-scroll-bar-policy"] {
-        viewport
-            .properties
-            .insert(name, ScrollBarPolicy::AlwaysOff.into());
+        viewport.write_input(name, ScrollBarPolicy::AlwaysOff);
     }
     for index in 0..rows {
         let line = format!(
             "**第 {index:04} 条回复**  ·  渲染验证  ·  `cargo test`  ·  [项目](https://example.invalid/review/{index})"
         );
-        viewport.children.push(
+        viewport.push_child(
             styled(
                 StyledText::from_markdown(&line)?,
                 index as f64 * ROW_HEIGHT,
@@ -101,7 +94,7 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         markdown.update(&source)?
     };
-    viewport.children.push(styled(initial_text, live_y, false));
+    viewport.push_child(styled(initial_text, live_y, false));
     let offset = Rc::new(Property::<f64>::default());
     let handle = ViewportHandle::default();
     let position = offset.clone();
@@ -114,10 +107,8 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
     viewport.set_viewport_handle(&handle);
 
     let mut scene = Node::new("Window", None);
-    scene
-        .properties
-        .insert("background", Color(0xffffffff).into());
-    scene.children.push(viewport);
+    scene.write_input("background", Color(0xffffffff));
+    scene.push_child(viewport);
     let mut scene = Rc::new(scene.into_shared());
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -181,9 +172,8 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
                     source,
                     "**输出 {index:04}**  ·  测试当前工作区  ·  `bazel test`  ·  [详情](https://example.invalid/output/{index})\n"
                 )?;
-                Rc::make_mut(&mut scene).children[0].children[rows]
-                    .properties
-                    .insert("text", markdown.update(&source)?.into());
+                Rc::make_mut(&mut scene).children_mut()[0].children_mut()[rows]
+                    .write_input("text", markdown.update(&source)?);
                 if index == 0 {
                     offset.set(f64::from(f32::MAX));
                 }

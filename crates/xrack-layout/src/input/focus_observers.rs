@@ -1,7 +1,6 @@
 use crate::{Interaction, LayoutNode, Target};
 use xrack_runtime::{
-    Component, FocusEvent, FocusReason, FocusTarget, ItemKind, Node, Value, combo_editable,
-    is_text_input,
+    Component, FocusEvent, FocusReason, FocusTarget, ItemKind, Node, combo_editable, is_text_input,
 };
 
 pub(crate) struct FocusEntry {
@@ -140,7 +139,7 @@ impl FocusObservers {
                     return None;
                 }
                 match node.properties.get("game-actions") {
-                    Some(Value::RecordList(map)) => Some((&entry.focus, map)),
+                    Some(xrack_runtime::PropertyRef::RecordList(map)) => Some((&entry.focus, map)),
                     _ => None,
                 }
             })
@@ -364,6 +363,8 @@ mod tests {
     struct Recorder(Vec<Vec<usize>>);
 
     impl Component for Recorder {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             Node::new("Window", None)
         }
@@ -371,7 +372,8 @@ mod tests {
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for Recorder {
         fn focus_event_at(&mut self, scene: &Node, path: &[usize], event: FocusEvent) -> bool {
             let Some(editor) = scene.focus_event_target(path, event) else {
                 return false;
@@ -393,8 +395,8 @@ mod tests {
         let editor = |revision: i64, s: &str| {
             let mut field = Node::new("TextArea", Some("body"));
             field.set_focus_handle(&handle);
-            field.set_property("persistent-selection", true.into());
-            field.set_property("document-revision", revision.into());
+            field.write_input("persistent-selection", true);
+            field.write_input("document-revision", revision);
             field.set_editable_styled_text(xrack_runtime::StyledText::from_plain_text(s));
             field
         };
@@ -457,8 +459,8 @@ mod tests {
             row.set_row_key(model.row_key(index));
             let mut editor = Node::new("LineEdit", Some("editor"));
             editor.set_focus_handle(if index == 0 { &handle } else { &other });
-            row.children.push(editor);
-            scene.children.push(row);
+            row.push_child(editor);
+            scene.push_child(row);
         }
         let delivery = |scene: &Node, path: Vec<usize>| {
             let target = Target::from_node(
@@ -480,14 +482,14 @@ mod tests {
         };
         handle.record_editor_edit("", "edited");
         let moved = delivery(&scene, vec![0, 0]);
-        scene.children.swap(0, 1);
+        scene.children_mut().swap(0, 1);
         let mut ui = Recorder::default();
         assert!(moved.apply(&mut ui, &scene));
         assert_eq!(ui.0, [vec![1, 0]]);
 
         handle.record_editor_edit("", "edited");
         let removed = delivery(&scene, vec![1, 0]);
-        scene.children.pop();
+        scene.pop_child();
         assert!(!removed.apply(&mut ui, &scene));
         assert!(!handle.has_editor_changes());
         assert_eq!(ui.0.len(), 1);

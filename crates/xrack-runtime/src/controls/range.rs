@@ -1,5 +1,6 @@
 use crate::ItemKind;
 use crate::PropertyId as Prop;
+pub use crate::data::{RANGE_VIEW_PROPERTIES, range_view_properties};
 use crate::{LayoutDirection, Node, Orientation, Property, Value};
 use std::{fmt, rc::Rc};
 
@@ -144,37 +145,6 @@ impl RangeAction {
     }
 }
 
-#[doc(hidden)]
-pub const RANGE_VIEW_PROPERTIES: &[&str] = &[
-    "minimum",
-    "maximum",
-    "step",
-    "snap-mode",
-    "wrap",
-    "orientation",
-    "input-mode",
-    "start-angle",
-    "end-angle",
-    "live",
-];
-
-#[doc(hidden)]
-pub fn range_view_properties(kind: ItemKind) -> &'static [&'static str] {
-    if kind == ItemKind::ScrollBar {
-        &[
-            "size",
-            "step-size",
-            "minimum-size",
-            "interactive",
-            "policy",
-            "orientation",
-            "snap-mode",
-        ]
-    } else {
-        RANGE_VIEW_PROPERTIES
-    }
-}
-
 /// Validate the range settings and capture live values before applying input.
 #[doc(hidden)]
 pub fn try_prepare_range_view<T, E>(
@@ -211,7 +181,10 @@ pub fn try_prepare_range_view<T, E>(
                         name,
                         "orientation" | "input-mode" | "start-angle" | "end-angle" | "live"
                     );
-                if used && (read(name)?.as_ref() != node.properties.get(name) || reads.changed()) {
+                if used
+                    && (read(name)?.as_ref().map(Value::property_ref) != node.properties.get(name)
+                        || reads.changed())
+                {
                     return Ok(None);
                 }
             }
@@ -241,7 +214,7 @@ pub fn prepare_range_view<T>(
 
 impl Node {
     #[doc(hidden)]
-    pub const RANGE_THUMBS: usize = 2;
+    pub const RANGE_THUMBS: usize = crate::RANGE_THUMBS;
     #[doc(hidden)]
     pub const RANGE_HANDLE_PARTS: [ItemKind; Self::RANGE_THUMBS] =
         [ItemKind::RangeLowerHandle, ItemKind::RangeUpperHandle];
@@ -265,7 +238,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn add_range_thumbs(&mut self) {
-        self.children.extend([
+        self.extend_children([
             Self::new(ItemKind::RangeThumb, None),
             Self::new(ItemKind::RangeThumb, None),
         ]);
@@ -363,7 +336,7 @@ impl SliderRange {
             node.number("step").unwrap_or(1.0),
             node.kind == ItemKind::Dial && node.boolean(Prop::WRAP, false),
             match node.properties.get("snap-mode") {
-                Some(Value::ScrollSnapMode(mode)) => *mode,
+                Some(crate::PropertyRef::ScrollSnapMode(mode)) => *mode,
                 _ => ScrollSnapMode::None,
             },
         )
@@ -750,10 +723,10 @@ mod tests {
     #[test]
     fn batched_steps_keep_remaining_detents_after_wrap() {
         let mut dial = Node::new("Dial", None);
-        dial.properties.insert("minimum", (-2.0_f64).into());
-        dial.properties.insert("maximum", 3.0_f64.into());
-        dial.properties.insert("value", 2.0_f64.into());
-        dial.properties.insert("wrap", true.into());
+        dial.write_input("minimum", -2.0_f64);
+        dial.write_input("maximum", 3.0_f64);
+        dial.write_input("value", 2.0_f64);
+        dial.write_input("wrap", true);
         let range = SliderRange::from_node(&dial);
         assert_eq!(range.apply(RangeAction::Step(3)), Some(-1.0));
         assert_eq!(range.apply(RangeAction::Step(-6)), None);
@@ -773,11 +746,10 @@ mod tests {
     #[test]
     fn slider_snap_uses_the_minimum_and_keeps_a_partial_final_step_reachable() {
         let mut node = Node::new("Slider", None);
-        node.properties.insert("minimum", 3.0_f64.into());
-        node.properties.insert("maximum", 17.0_f64.into());
-        node.properties.insert("step", 5.0_f64.into());
-        node.properties
-            .insert("snap-mode", ScrollSnapMode::OnRelease.into());
+        node.write_input("minimum", 3.0_f64);
+        node.write_input("maximum", 17.0_f64);
+        node.write_input("step", 5.0_f64);
+        node.write_input("snap-mode", ScrollSnapMode::OnRelease);
         let range = SliderRange::from_node(&node);
         assert_eq!(range.apply(RangeAction::SetFraction(0.5)), Some(10.0));
         assert_eq!(range.apply(RangeAction::CommitFraction(0.5)), Some(8.0));

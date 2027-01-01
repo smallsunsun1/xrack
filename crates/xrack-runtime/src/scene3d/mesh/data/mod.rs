@@ -1,7 +1,9 @@
 //! Mesh geometry and shared vertex storage.
 
+#[cfg(not(xrack_compiler_data))]
 mod appearance;
 mod attributes;
+#[cfg(not(xrack_compiler_data))]
 mod capture;
 mod deformation;
 mod draw;
@@ -9,19 +11,23 @@ mod generated;
 mod import;
 mod materials;
 mod packed;
+#[cfg(not(xrack_compiler_data))]
+mod procedural;
 mod shape;
+#[cfg(not(xrack_compiler_data))]
 mod spatial;
 mod topology;
 mod volume;
 
 pub use attributes::MeshHeightField;
+#[cfg(not(xrack_compiler_data))]
 pub use capture::CaptureMaterial;
 pub(in crate::scene3d) use generated::Primitive;
 pub(in crate::scene3d::mesh) use materials::default_mesh_material;
 pub use shape::Mesh3D;
 pub use volume::MeshVolumeBasis;
 
-use crate::scene3d::{ModelBlendPose, pick::PickTree, screen_pick::RasterTree};
+use crate::scene3d::ModelBlendPose;
 use std::sync::{Arc, OnceLock};
 
 use super::{
@@ -72,6 +78,15 @@ impl MeshVertexStreams {
     }
 }
 
+/// Query indices belong to the vertex and part layout, not to a material.
+#[derive(Clone, Debug, Default)]
+struct MeshQueries {
+    #[cfg(not(xrack_compiler_data))]
+    pick_tree: OnceLock<Arc<crate::scene3d::pick::PickTree>>,
+    #[cfg(not(xrack_compiler_data))]
+    raster_tree: OnceLock<Arc<crate::scene3d::screen_pick::RasterTree>>,
+}
+
 #[derive(Clone, Debug)]
 #[doc(hidden)]
 pub struct MeshGeometry {
@@ -87,8 +102,7 @@ pub struct MeshGeometry {
     morph: Option<Arc<MorphGeometry>>,
     heightfield: Option<Arc<MeshHeightField>>,
     node_catalog: Option<Arc<MeshNodeCatalog>>,
-    pick_tree: OnceLock<Arc<PickTree>>,
-    raster_tree: OnceLock<Arc<RasterTree>>,
+    queries: MeshQueries,
     primitive: Option<Primitive>,
     // Authored tangents use the untransformed primary UV set.
     authored_tangents: bool,

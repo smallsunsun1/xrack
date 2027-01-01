@@ -10,6 +10,19 @@ Use [host_probe.xr](host_probe.xr) to follow an exported record, enum, property,
 | [Android](../docs/mobile-sdk.md) | The [compiler](../crates/xrack-compiler/src/mobile_bindings.rs) emits Kotlin. | [XRackSurfaceView](../platforms/android/embedded/XRackSurfaceView.kt) calls the [JNI bridge](mobile/android/view/mod.rs). |
 | [iOS](../docs/mobile-sdk.md) | The same compiler emits Swift. | [XRackComponent](../platforms/ios/embedded/XRackComponent.swift) and [XRackView](../platforms/ios/embedded/XRackView.swift) use the shared C ABI and [iOS entry points](mobile/ios/mod.rs) in XRackMobileCore. |
 
+## Shared contract
+
+The [SDK matrix](host/README.md) lists portable types, live list access, globals,
+callbacks, methods and signals. Use the target check before packaging. For example,
+`xrackc --emit interface --host-target cpp app.xr -o app.json` validates nested
+fields and reports the offending member before generating a C++ header.
+
+Update [host types](host/types.json) for scalar wire representations and list
+elements. Change [capabilities](host/capabilities.json) for supported operations
+or an interface version change. Run `python3 tools/ci/host_types.py --write`
+to refresh the compiler, MLIR verification, C ABI, standalone generators and
+matrix. Run it without `--write` to check the generated output.
+
 ## Where changes belong
 
 - The [interpreter](../crates/xrack-interpreter/src/host.rs) validates record schemas, handles live row edits and enforces property access. The [native host library](host/lib.rs) shares typed list construction and [saved state](host/state.rs) between C and JNI. Each adapter owns its language's handles, exceptions and calling conventions.

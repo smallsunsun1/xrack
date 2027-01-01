@@ -1,5 +1,7 @@
 //! Logical-pixel layout shared by software rendering and input hit testing.
 mod engine;
+mod frame_driver;
+pub use frame_driver::{FrameDriver, FrameHost, FrameOutcome};
 mod input;
 #[doc(hidden)]
 pub mod item;
@@ -2136,11 +2138,9 @@ pub fn resolve_window_geometry(
 pub fn set_window_safe_area(scene: &mut Node, insets: [f64; 4]) {
     for (edge, value) in WINDOW_SAFE_AREA.into_iter().zip(insets) {
         if value > 0.0 && value.is_finite() {
-            scene
-                .properties
-                .insert(edge, xrack_runtime::Length(value).into());
+            scene.write_input(edge, xrack_runtime::Length(value));
         } else {
-            scene.properties.remove(edge);
+            scene.remove_input(edge);
         }
     }
 }
@@ -2149,10 +2149,7 @@ pub fn set_window_safe_area(scene: &mut Node, insets: [f64; 4]) {
 #[doc(hidden)]
 pub fn apply_system_layout_direction(mut scene: Rc<Node>, direction: LayoutDirection) -> Rc<Node> {
     if direction == LayoutDirection::RightToLeft && scene.layout_direction().is_none() {
-        Rc::make_mut(&mut scene).properties.insert(
-            "layout-direction",
-            xrack_runtime::Value::LayoutDirection(direction),
-        );
+        Rc::make_mut(&mut scene).write_input("layout-direction", direction);
     }
     scene
 }
@@ -2214,8 +2211,8 @@ pub fn layout_drawer_opening(
     text: &mut impl TextMeasurer,
 ) -> (Node, LayoutNode, Point) {
     let mut shell = node.clone();
-    shell.properties.insert("open", true.into());
-    shell.children.clear();
+    shell.write_input("open", true);
+    shell.truncate_children(0);
     let item = layout_control_artwork(
         &shell,
         viewport,
@@ -2399,7 +2396,7 @@ fn populate_font_choices(node: &Node, families: &[String]) -> Option<Node> {
     let mut populated = None;
     for (index, child) in node.children.iter().enumerate() {
         if let Some(child) = populate_font_choices(child, families) {
-            populated.get_or_insert_with(|| node.clone()).children[index] = child;
+            populated.get_or_insert_with(|| node.clone()).children_mut()[index] = child;
         }
     }
     populated
@@ -2497,7 +2494,7 @@ struct ParentBounds {
 }
 struct Container<'a> {
     node: &'a Node,
-    item: &'static dyn item::Item,
+    item: &'static dyn item::TypedItem,
     layout: ItemLayout,
     bounds: Rect,
     visible: bool,
@@ -2760,65 +2757,60 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         None
                     };
                     let mut row = Node::new(ItemKind::ListRow, None);
-                    row.row_key = delegate.row_key.take();
-                    row.row_scope = scope;
+                    row.set_row_key(delegate.row_key);
+                    delegate.set_row_key(None);
+                    row.set_row_scope(scope);
                     if delegate.kind == ItemKind::TableRow {
                         delegate.set_table_column_order(&node.table_columns().order);
                         if row_headers {
                             let title = delegate
                                 .text("row-header-text")
                                 .map_or_else(|| (index + 1).to_string(), str::to_owned);
-                            row.properties.insert("row-header-text", title.into());
+                            row.write_input("row-header-text", title);
                         }
                     }
                     if let Some(item) = tree_item {
-                        row.properties
-                            .insert("tree-depth", (item.depth as i64).into());
-                        row.properties
-                            .insert("tree-has-children", item.has_children.into());
-                        row.properties.insert("tree-expanded", item.expanded.into());
-                        row.properties.insert(
+                        row.write_input("tree-depth", item.depth as i64);
+                        row.write_input(
+                            xrack_runtime::PropertyId::TREE_HAS_CHILDREN,
+                            item.has_children,
+                        );
+                        row.write_input("tree-expanded", item.expanded);
+                        row.write_input(
                             "tree-indentation",
-                            xrack_runtime::Length(f64::from(indentation)).into(),
+                            xrack_runtime::Length(f64::from(indentation)),
                         );
                     }
                     if let (Some(view), Some(key)) = (grid, row.row_key) {
                         let columns = delegate.table_columns().window.clone();
                         for (column, cell) in columns
                             .materialized_indices(delegate.children.len())
-                            .zip(delegate.children.iter_mut())
+                            .zip(delegate.children_mut().iter_mut())
                         {
                             if !cell.is_visible() {
                                 continue;
                             }
                             if view.contains_cell(key, column) {
-                                cell.properties.insert("table-selected", true.into());
+                                cell.write_input("table-selected", true);
                             }
                             if current && view.current_column() == Some(column) {
-                                cell.properties.insert("table-current", true.into());
+                                cell.write_input("table-current", true);
                             }
                         }
                     }
                     if matches!(node.kind, ItemKind::ListView | ItemKind::GridView)
                         && delegate.is_item_delegate()
                     {
-                        delegate
-                            .properties
-                            .entry("highlighted")
-                            .or_insert(xrack_runtime::Value::Bool(is_selected));
+                        delegate.write_default_input("highlighted", || is_selected);
                         if delegate.kind == ItemKind::RadioButton {
-                            delegate
-                                .properties
-                                .insert("checked", xrack_runtime::Value::Bool(current));
+                            delegate.write_input("checked", current);
                         }
                     }
-                    row.properties
-                        .insert("selected", xrack_runtime::Value::Bool(is_selected));
+                    row.write_input("selected", is_selected);
                     if mark_current {
-                        row.properties
-                            .insert("current", xrack_runtime::Value::Bool(true));
+                        row.write_input("current", true);
                     }
-                    row.children.push(delegate);
+                    row.push_child(delegate);
                     if let Some(cache) = &mut prepared_rows {
                         cache.store(index, source, flags, &row);
                     }
@@ -2831,7 +2823,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             {
                 prepared_table = cache.reuse_prepared_table(&self.path, node);
             }
-            node.children = children;
+            node.set_children(children);
             node.set_visible_rows(list, pinned);
             let (incoming_clip, incoming_shapes, incoming_space) =
                 if let Some(placement) = layout.transform_placement() {
@@ -2884,7 +2876,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         {
             let columns = node.table_columns().window.clone();
             for (index, (child, item)) in columns.materialized_indices(node.children.len()).zip(
-                node.children
+                node.children_mut()
                     .iter_mut()
                     .zip(&mut layout.child_storage.children_mut().children),
             ) {
@@ -3193,7 +3185,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         } else {
             None
         };
-        let child_shape = matches!(clipping, Some(xrack_runtime::Value::Bool(true)))
+        let child_shape = matches!(clipping, Some(xrack_runtime::PropertyRef::Bool(true)))
             .then(|| RoundedClip::content_box(node, bounds))
             .filter(|shape| shape.radii.iter().any(|radius| *radius > 0.0));
         let nested_list = node
@@ -3218,7 +3210,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             middle_mouse_pan: true,
             pan_axes: [true; 2],
             pull_to_refresh: node.boolean(Prop::PULL_TO_REFRESH, false),
-            overflow: matches!(clipping, Some(xrack_runtime::Value::Bool(false))),
+            overflow: matches!(clipping, Some(xrack_runtime::PropertyRef::Bool(false))),
             ancestor_shapes,
             space,
             ..LayoutNode::leaf(
@@ -3949,7 +3941,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             middle_mouse_pan: !flickable || node.boolean(Prop::MOUSE_DRAG_PAN_ENABLED, true),
             pan_axes: if flickable {
                 let direction = match node.properties.get(Prop::FLICK_DIRECTION) {
-                    Some(xrack_runtime::Value::FlickDirection(direction)) => *direction,
+                    Some(xrack_runtime::PropertyRef::FlickDirection(direction)) => *direction,
                     _ => xrack_runtime::FlickDirection::Both,
                 };
                 [Orientation::Horizontal, Orientation::Vertical]
@@ -4859,7 +4851,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let elastic_offset = |axis| {
             if !enabled
                 || !node.boolean(Prop::INTERACTIVE, true)
-                || matches!(node.properties.get(Prop::FLICK_DIRECTION), Some(xrack_runtime::Value::FlickDirection(direction)) if !direction.allows(axis))
+                || matches!(node.properties.get(Prop::FLICK_DIRECTION), Some(xrack_runtime::PropertyRef::FlickDirection(direction)) if !direction.allows(axis))
                 || !overscroll::ElasticOptions::from_node(node)
                     .is_some_and(overscroll::ElasticOptions::moves_contents)
             {

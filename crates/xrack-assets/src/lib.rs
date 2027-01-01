@@ -7,14 +7,19 @@ pub use canvas_stroke::{CanvasStrokeContour, CanvasStrokeRun, clip_canvas_stroke
 #[doc(hidden)]
 pub mod files;
 #[doc(hidden)]
+#[cfg(feature = "shader")]
 pub mod scene_effect;
 #[doc(hidden)]
 #[cfg(feature = "render")]
 pub mod shader2d;
 #[doc(hidden)]
+#[cfg(feature = "shader")]
 pub mod shader_uniforms;
 
-pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(feature = "project")]
+pub mod project;
+
+pub use files::MAX_ASSET_BYTES;
 
 #[cfg(feature = "render")]
 pub mod rich_clipboard;

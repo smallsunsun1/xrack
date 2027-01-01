@@ -79,10 +79,10 @@ pub(super) fn specialize_filled_rows(
             continue;
         }
         let Some(mut scope) = scopes.remove(component.name.as_str()) else {
-            return Err(vec![Diagnostic {
-                span: component.span,
-                message: format!("missing row template scope for {}", component.name),
-            }]);
+            return Err(vec![Diagnostic::new(
+                component.span,
+                format!("missing row template scope for {}", component.name),
+            )]);
         };
         scope.callback_catalog = Some(callbacks.clone());
         specialize_row_members(
@@ -116,12 +116,12 @@ fn specialize_row_members(
             continue;
         };
         if crate::row_slots::needs_specialization(parent, element) {
-            let definition = definitions
-                .get(element.ty.as_str())
-                .ok_or_else(|| Diagnostic {
-                    span: element.type_span,
-                    message: format!("unknown component {}", element.ty),
-                })?;
+            let definition = definitions.get(element.ty.as_str()).ok_or_else(|| {
+                Diagnostic::new(
+                    element.type_span,
+                    format!("unknown component {}", element.ty),
+                )
+            })?;
             let caller = scope
                 .owners
                 .values()
@@ -129,20 +129,20 @@ fn specialize_row_members(
             let caller = caller
                 .and_then(|placement| placement.caller.as_ref())
                 .map(|(_, parent)| parent.as_str())
-                .ok_or_else(|| Diagnostic {
-                    span: element.span,
-                    message: "missing scope for composed row".into(),
+                .ok_or_else(|| {
+                    Diagnostic::new(element.span, "missing scope for composed row".into())
                 })?;
-            let repeat = element.repeat.clone().ok_or_else(|| Diagnostic {
-                span: element.span,
-                message: "missing row model for composed row".into(),
+            let repeat = element.repeat.clone().ok_or_else(|| {
+                Diagnostic::new(element.span, "missing row model for composed row".into())
             })?;
             let row = expression(&repeat.model, scope, caller)?
                 .ty
                 .repeat_item()
-                .ok_or_else(|| Diagnostic {
-                    span: repeat.model.span,
-                    message: "repeat expects an integer or a list model".into(),
+                .ok_or_else(|| {
+                    Diagnostic::new(
+                        repeat.model.span,
+                        "repeat expects an integer or a list model".into(),
+                    )
                 })?;
             let mut row_scope = scope.clone();
             row_scope.parameters.insert(repeat.item.clone(), row);
@@ -167,20 +167,14 @@ fn specialize_row_members(
                 });
                 value
                     .map(|callback| callback.signature.clone())
-                    .ok_or_else(|| Diagnostic {
-                        span,
-                        message: format!("unknown callback {name}"),
-                    })
+                    .ok_or_else(|| Diagnostic::new(span, format!("unknown callback {name}")))
             };
             let symbol = (generated.len()..)
                 .find_map(|index| {
                     let symbol = format!("Xrack-Filled-Row-{index}");
                     names.insert(rust_name(&symbol)).then_some(symbol)
                 })
-                .ok_or_else(|| Diagnostic {
-                    span: element.span,
-                    message: "cannot name composed row".into(),
-                })?;
+                .ok_or_else(|| Diagnostic::new(element.span, "cannot name composed row".into()))?;
             generated.push(crate::row_slots::specialize(
                 element,
                 definition,
@@ -237,12 +231,13 @@ pub(super) fn inherit<'a>(
             ),
         );
     }
-    let base = definitions
-        .get(component.base.as_str())
-        .ok_or_else(|| Diagnostic {
-            span: component.base_span,
-            message: format!("unknown base element or component `{}`", component.base),
-        })?;
+    let base = definitions.get(component.base.as_str()).ok_or_else(|| {
+        Diagnostic::unknown_component(
+            component.base_span,
+            &component.base,
+            format!("unknown base element or component `{}`", component.base),
+        )
+    })?;
     if base.global {
         return fail(component.base_span, "a component cannot inherit a global");
     }

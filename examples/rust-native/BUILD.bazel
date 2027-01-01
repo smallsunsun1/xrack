@@ -23,6 +23,12 @@ rust_binary(
 )
 
 rust_test(
+    name = "trace_test",
+    size = "small",
+    crate = ":trace",
+)
+
+rust_test(
     name = "items_test",
     size = "small",
     srcs = ["tests/items.rs"],

@@ -372,7 +372,7 @@ fn collision_panel_drags_edit_one_record_and_round_trip_the_highest_layer()
 fn collision_tools_bind_and_send_the_same_edits_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     use studio_ui::{CollisionForm, Studio};
-    use xrack_runtime::{Component, LocaleContext, RecordValue};
+    use xrack_runtime::{LocaleContext, RecordValue};
     use xrack_testing::{Size, UiDriver};
     let path = "crates/xrack-game-editor/ui/studio.xr";
     let mut preview = xrack_compiler::prepare_preview(

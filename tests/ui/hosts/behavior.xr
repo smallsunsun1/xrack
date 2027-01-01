@@ -1,0 +1,182 @@
+export component BehaviorProbe inherits Window {
+    in-out property <float> amount: 1.25;
+    in-out property <float> increment: 0.25;
+    in-out property <int> score: 3;
+    in-out property <float> low: 20;
+    in-out property <float> high: 80;
+    in-out property <float> gain: 10;
+    in-out property <bool> active: false;
+    in-out property <bool> folded: false;
+    in-out property <bool> group-enabled: true;
+    in-out property <bool> confirmed: false;
+    in-out property <int> delay-ms: 250;
+    in-out property <int> page: 1;
+    in-out property <bool> can-select: true;
+    in-out property <string> query: "";
+    in-out property <int> selection: 0;
+    in-out property <string> draft: "red";
+    out property <string> trace: "";
+
+    amount-control := DoubleSpinBox {
+        value <-> root.amount; decimals <- 2;
+        minimum <- -2; maximum <- 4; step-size <- root.increment;
+        edited(n) => { root.trace += n == root.amount ? "D" : "!"; }
+    }
+    score-control := SpinBox {
+        value <-> root.score; step-size <- 2;
+        edited(n) => { root.trace += n == root.score ? "I" : "!"; }
+    }
+    interval := RangeSlider {
+        lower-value <-> root.low; upper-value <-> root.high;
+        changed(lo, hi) => {
+            root.trace += lo == 40 && hi == 80 ? "C" : "!";
+            root.low = 32;
+            root.high = 76;
+        }
+        released(lo, hi) => { root.trace += lo == 32 && hi == 76 ? "R" : "!"; }
+    }
+    slider := Slider {
+        value <-> root.gain;
+        changed(n) => { root.trace += n == 50 ? "S" : "!"; root.gain = 25; }
+        released(n) => { root.trace += n == 25 ? "U" : "!"; }
+    }
+    power := Switch {
+        checked <-> root.active;
+        toggled() => { root.trace += root.active ? "T" : "!"; }
+    }
+    details := Expander {
+        expanded <-> root.folded;
+        expanded-changed(open) => { root.trace += open ? "E" : "e"; }
+    }
+    options := GroupBox {
+        checkable <- true; checked <-> root.group-enabled;
+        toggled(checked) => { root.trace += checked ? "g" : "G"; }
+    }
+    hold := DelayButton {
+        checked <-> root.confirmed; delay <- root.delay-ms;
+        activated => { root.trace += root.confirmed ? "H" : "!"; }
+    }
+    indicator := PageIndicator {
+        count <- 4; current-index <-> root.page; interactive <- root.can-select;
+        changed(n) => { root.trace += n == root.page ? "P" : "!"; }
+    }
+    search := SearchField {
+        text <-> root.query; live <- true;
+        edited(text) => { root.trace += "Q"; }
+        accepted(text) => { root.trace += "A"; }
+        search-triggered(text) => { root.trace += "L"; }
+    }
+    colors := ComboBox {
+        model <- ["red", "blue"]; current-index <-> root.selection;
+        editable <- true; edit-text <-> root.draft;
+        selected(label) => { root.trace += label == root.draft ? "B" : "!"; }
+        accepted(label) => { root.trace += label == root.draft ? "F" : "!"; }
+    }
+    change := Button {
+        clicked => {
+            root.increment = 0.5;
+            root.delay-ms = 600;
+            root.can-select = false;
+        }
+    }
+    audit := Text { text <- root.trace; }
+}
+
+export component TypedControls inherits Window {
+    in-out property <Time> appointment: Time { hour: 7, minute: 24, second: 0 };
+    in-out property <Date> day: Date { year: 2024, month: 2, day: 29 };
+    in-out property <Date> month: Date { year: 2024, month: 2, day: 1 };
+    in-out property <int> wheel: 0;
+    in-out property <string> query: "";
+    in-out property <bool> live-mode: true;
+    in-out property <bool> showing: true;
+    in-out property <SwipeSide> revealed: closed;
+    in-out property <styled-text> note: @markdown("Seed");
+    out property <string> trace: "";
+    clock := TimePicker {
+        time <-> root.appointment;
+        changed(t) => { root.trace += t.hour == 8 ? "T" : "!"; }
+    }
+    days := Calendar {
+        date <-> root.day;
+        display-month <-> root.month;
+        changed(day) => { root.trace += root.month.month == day.month ? "C" : "!"; }
+        month-changed(month) => { root.trace += month.month == 3 ? "M" : "!"; }
+    }
+    wheel-control := Tumbler {
+        model <- ["red", "green", "blue"];
+        current-index <-> root.wheel;
+        changed(value) => { root.trace += value == 2 ? "W" : "!"; }
+    }
+    filter := SearchField {
+        text <-> root.query;
+        live <- root.live-mode;
+        edited(text) => { root.trace += "Q"; root.live-mode = false; }
+        search-triggered(text) => { root.trace += "!"; }
+    }
+    message := SwipeDelegate {
+        open-side <-> root.revealed;
+        full-swipe-left <- true;
+        changed(side) => { root.trace += side == SwipeSide.left ? "S" : "!"; }
+        full-swiped(side) => { root.trace += "F"; }
+        SwipeLeft { width <- 48px; Button { text <- "Pin"; } }
+        SwipeContent { Text { text <- "Row"; } }
+    }
+    popup := Dialog {
+        open <-> root.showing;
+        applied => { root.trace += root.showing ? "P" : "!"; }
+        accepted => { root.trace += root.showing ? "!" : "A"; }
+    }
+    audit := Text { text <- root.trace; }
+    rich := TextArea {
+        styled-content <-> root.note;
+        styled-edited(value) => { root.trace += "R"; }
+        edited(text) => { root.trace += "E"; }
+    }
+}
+
+export component PropertyScene inherits Window {
+    in-out property <bool> shifted: false;
+    in-out property <int> selected-index: 0;
+    in-out property <string> draft: "red";
+    out property <string> trace: "Ready";
+    width <- 320px;
+    height <- 160px;
+    background <- #f2f4f8;
+
+    swatch := Rectangle {
+        x <- root.shifted ? 48px : 8px;
+        y <- 8px;
+        width <- 32px;
+        height <- 24px;
+        background <- root.shifted ? #1264ca : #ca4612;
+        opacity <- 0.75;
+    }
+    caption := Label {
+        x <- 104px;
+        y <- 8px;
+        width <- 160px;
+        height <- 24px;
+        text <- root.trace;
+        color <- root.shifted ? #1545ac : #121822;
+    }
+    choice := ComboBox {
+        x <- 8px;
+        y <- 48px;
+        width <- 176px;
+        height <- 36px;
+        model <- ["red", "blue"];
+        current-index <-> root.selected-index;
+        editable <- true;
+        edit-text <-> root.draft;
+        selected(text) => { root.trace += text; }
+    }
+    move-swatch := Button {
+        x <- 8px;
+        y <- 104px;
+        width <- 120px;
+        height <- 36px;
+        text <- "Move";
+        clicked => { root.shifted = !root.shifted; }
+    }
+}

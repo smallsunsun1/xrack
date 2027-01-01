@@ -105,9 +105,7 @@ fn compiled_constraints_reach_both_renderers_and_expire_after_mutation() -> Resu
         );
         assert!(plan.depends_on(Dep::HEIGHT_FOR_WIDTH));
         assert!(plan.depends_on(Dep::PARENT_WIDTH));
-        grid.children[0]
-            .properties
-            .insert("height", xrack_runtime::Percent(0.5).into());
+        grid.children_mut()[0].write_input("height", xrack_runtime::Percent(0.5));
         assert!(grid.layout_dependencies().is_none());
     }
     assert_eq!(

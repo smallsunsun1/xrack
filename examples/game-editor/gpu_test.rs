@@ -3,6 +3,7 @@
 mod projects;
 use xrack_game_editor as studio;
 use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
+use xrack_runtime::ComponentExt;
 #[test]
 fn distant_hierarchy_renders_children_in_world_space_with_coincident_map_pins()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -115,7 +116,6 @@ fn distant_hierarchy_renders_children_in_world_space_with_coincident_map_pins()
     ui.invoke_action("gizmo-pin".into());
     assert_eq!(ui.get_pivot_mode(), 3, "{}", ui.get_notice());
     {
-        use xrack_runtime::Component;
         let windows = ui.secondary_windows().ok_or("editor tools missing")?;
         let mut tools = PreviewScene::new(windows[0].mount().ok_or("tools unavailable")?);
         for (tab, name) in [
@@ -1448,7 +1448,6 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     view.set_work_rig_open(false);
     view.invoke_action("wb-pin".into());
     {
-        use xrack_runtime::Component;
         let windows = view.secondary_windows().ok_or("no child registration")?;
         assert_eq!(windows.len(), 1);
         let mut pin = PreviewScene::new(windows[0].mount().ok_or("mount failed")?);
@@ -1890,7 +1889,6 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     view.invoke_dock(3, 3, 1.);
     view.invoke_preferences("tabs".into(), 0);
     {
-        use xrack_runtime::Component;
         view.invoke_action("tools-open".into());
         view.invoke_action("gizmo-local".into());
         let windows = view.secondary_windows().ok_or("tools missing")?;
@@ -1994,7 +1992,6 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     assert!(!view.get_failed(), "{}", view.get_notice());
 
     {
-        use xrack_runtime::Component;
         view.set_profile_open(true);
         view.invoke_action("play".into());
         assert!(view.get_playing(), "{}", view.get_notice());

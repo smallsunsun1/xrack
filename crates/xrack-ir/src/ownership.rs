@@ -80,14 +80,14 @@ impl OwnershipChecks {
         for access in self.links.iter().chain(&self.entry) {
             let endpoint = terminal(access.endpoint.clone());
             if let Some(&binding) = self.inputs.get(&endpoint) {
-                return Err(Diagnostic {
-                    span: access.site,
-                    message: format!(
+                return Err(Diagnostic::new(
+                    access.site,
+                    format!(
                         "cannot write read-only property `{}`: its storage is supplied by a one-way input at {}; use `<->` to share writable storage",
                         display_endpoint(&access.endpoint),
                         location(binding, source_files),
                     ),
-                });
+                ));
             }
 
             if let Some((effect, binding, conditional)) =
@@ -96,16 +96,16 @@ impl OwnershipChecks {
                 })
             {
                 let certainty = if conditional { "may write" } else { "writes" };
-                return Err(Diagnostic {
-                    span: access.site,
-                    message: format!(
+                return Err(Diagnostic::new(
+                    access.site,
+                    format!(
                         "callback `{}` {certainty} read-only property `{}` at {}; its storage is supplied by a one-way input at {}; use `<->` to share writable storage",
                         display_endpoint(&access.endpoint),
                         display_endpoint(&effect.endpoint),
                         location(effect.site, source_files),
                         location(binding, source_files),
                     ),
-                });
+                ));
             }
         }
         Ok(())

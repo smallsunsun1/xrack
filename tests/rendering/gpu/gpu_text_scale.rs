@@ -10,33 +10,27 @@ use xrack_testing::UiDriver;
 fn system_button_shapes_outline_transparent_buttons_without_relayout() {
     let mut renderer = test_renderer().unwrap();
     let mut window = Node::new("Window", None);
-    window
-        .properties
-        .insert("background", xrack_runtime::Color(0x203047ff).into());
+    window.write_input("background", xrack_runtime::Color(0x203047ff));
     for (id, y, enabled) in [("active", 12.0, true), ("disabled", 62.0, false)] {
         let mut button = Node::new("Button", Some(id));
-        button.properties.insert("x", Length(12.0).into());
-        button.properties.insert("y", Length(y).into());
-        button.properties.insert("width", Length(164.0).into());
-        button.properties.insert("height", Length(44.0).into());
-        button.properties.insert("border-width", Length(0.0).into());
-        button
-            .properties
-            .insert("background", xrack_runtime::Color(0).into());
-        button.properties.insert("enabled", enabled.into());
+        button.write_input("x", Length(12.0));
+        button.write_input("y", Length(y));
+        button.write_input("width", Length(164.0));
+        button.write_input("height", Length(44.0));
+        button.write_input("border-width", Length(0.0));
+        button.write_input("background", xrack_runtime::Color(0));
+        button.write_input("enabled", enabled);
         if enabled {
-            button.properties.insert("padding", Length(0.0).into());
+            button.write_input("padding", Length(0.0));
             let mut content = Node::new("ButtonContent", None);
             let mut surface = Node::new("Rectangle", None);
-            surface.properties.insert("width", Length(164.0).into());
-            surface.properties.insert("height", Length(44.0).into());
-            surface
-                .properties
-                .insert("background", xrack_runtime::Color(0x203047ff).into());
-            content.children.push(surface);
-            button.children.push(content);
+            surface.write_input("width", Length(164.0));
+            surface.write_input("height", Length(44.0));
+            surface.write_input("background", xrack_runtime::Color(0x203047ff));
+            content.push_child(surface);
+            button.push_child(content);
         }
-        window.children.push(button);
+        window.push_child(button);
     }
     let input = Interaction::default();
     let before = renderer.snapshot(&window, 220, 126, 1.0, &input).unwrap();
@@ -109,13 +103,11 @@ fn platform_text_scaling_remeasures_and_paints_both_execution_backends() {
 
     let mut window = Node::new("Window", None);
     let mut dialog = Node::new("Dialog", Some("dialog"));
-    dialog.properties.insert("open", true.into());
-    dialog
-        .properties
-        .insert("title", "Inspection date".to_owned().into());
-    dialog.properties.insert("font-size", Length(20.0).into());
-    dialog.children.push(Node::new("Calendar", None));
-    window.children.push(dialog);
+    dialog.write_input("open", true);
+    dialog.write_input("title", "Inspection date".to_owned());
+    dialog.write_input("font-size", Length(20.0));
+    dialog.push_child(Node::new("Calendar", None));
+    window.push_child(dialog);
     let before = renderer.layout(&window, Size::new(440.0, 520.0));
     let before_title = before.children[0].dialog_title_height(&window.children[0]);
     assert!(renderer.set_text_scale(1.8));
@@ -135,19 +127,15 @@ fn modal_titles_wrap_and_keep_their_ink_inside_the_reserved_header() {
     let mut renderer = test_renderer().unwrap();
     let mut window = Node::new("Window", None);
     let mut dialog = Node::new("Dialog", Some("details"));
-    dialog.properties.insert("open", true.into());
-    dialog.properties.insert("width", Length(222.0).into());
-    dialog.properties.insert("height", Length(236.0).into());
-    dialog.properties.insert(
+    dialog.write_input("open", true);
+    dialog.write_input("width", Length(222.0));
+    dialog.write_input("height", Length(236.0));
+    dialog.write_input(
         "title",
-        "Calibration review details for maintenance"
-            .to_owned()
-            .into(),
+        "Calibration review details for maintenance".to_owned(),
     );
-    dialog
-        .properties
-        .insert("color", xrack_runtime::Color(0xff00ffff).into());
-    window.children.push(dialog);
+    dialog.write_input("color", xrack_runtime::Color(0xff00ffff));
+    window.push_child(dialog);
     assert!(renderer.set_text_scale(2.6));
     let snapshot = renderer
         .snapshot(&window, 390, 600, 1.0, &Interaction::default())
@@ -181,19 +169,13 @@ fn group_titles_paint_two_lines_in_their_header() {
     ] {
         let mut window = Node::new("Window", None);
         let mut group = Node::new(kind, Some("settings"));
-        group.properties.insert("width", Length(268.0).into());
-        group.properties.insert("height", Length(160.0).into());
-        group
-            .properties
-            .insert("layout-direction", direction.into());
-        group.properties.insert("checkable", true.into());
-        group
-            .properties
-            .insert("title", "Inspection options".to_owned().into());
-        group
-            .properties
-            .insert("color", xrack_runtime::Color(0xff00ffff).into());
-        window.children.push(group);
+        group.write_input("width", Length(268.0));
+        group.write_input("height", Length(160.0));
+        group.write_input("layout-direction", direction);
+        group.write_input("checkable", true);
+        group.write_input("title", "Inspection options".to_owned());
+        group.write_input("color", xrack_runtime::Color(0xff00ffff));
+        window.push_child(group);
         let snapshot = renderer
             .snapshot(&window, 306, 194, 1.0, &Interaction::default())
             .unwrap();
@@ -270,16 +252,16 @@ fn large_text_data_rows_paint_complete_glyphs_and_elide_overflow() {
     for kind in ["TableCell", "TreeCell", "StandardListItem"] {
         let mut window = Node::new("Window", None);
         let mut row = Node::new(kind, Some("instrument"));
-        row.properties.insert("width", Length(126.0).into());
-        row.properties.insert("height", Length(36.0).into());
-        row.properties.insert("text", full.to_owned().into());
-        window.children.push(row);
+        row.write_input("width", Length(126.0));
+        row.write_input("height", Length(36.0));
+        row.write_input("text", full.to_owned());
+        window.push_child(row);
         assert!(renderer.set_text_scale(2.6));
         let actual = renderer.snapshot(&window, 144, 52, 1.0, &input).unwrap();
         let bounds = actual.layout.children[0].bounds;
         assert_eq!(bounds.height, 36.0);
 
-        let row = &mut window.children[0];
+        let row = &mut window.children_mut()[0];
         let editable = kind != "StandardListItem";
         let width = if editable {
             xrack_layout::text_editor_viewport(row, bounds).width
@@ -292,8 +274,7 @@ fn large_text_data_rows_paint_complete_glyphs_and_elide_overflow() {
                 .single_line_caret_x(row, bounds, draft, Some(&editor))
         };
         let actual_caret = editable.then(|| caret(&renderer, row));
-        row.properties
-            .insert("font-size", Length(f64::from(font)).into());
+        row.write_input("font-size", Length(f64::from(font)));
         assert!(renderer.set_text_scale(1.0));
         if let Some(actual) = actual_caret {
             assert!((actual - caret(&renderer, row)).abs() < 0.01);
@@ -302,7 +283,7 @@ fn large_text_data_rows_paint_complete_glyphs_and_elide_overflow() {
             renderer.text.advance_node(row, value)
         });
         assert!(shortened.ends_with('…'));
-        row.properties.insert("text", shortened.into_owned().into());
+        row.write_input("text", shortened.into_owned());
         let expected = renderer.snapshot(&window, 144, 52, 1.0, &input).unwrap();
         assert_same_pixels(&actual, &expected);
     }
@@ -320,34 +301,27 @@ fn large_text_toggles_fit_the_label_around_the_indicator() {
         ] {
             let mut window = Node::new("Window", None);
             let mut toggle = Node::new(kind, Some("toggle"));
-            toggle.properties.insert(
-                "layout-direction",
-                xrack_runtime::Value::LayoutDirection(direction),
-            );
-            toggle.properties.insert("width", Length(184.0).into());
-            toggle.properties.insert("height", Length(44.0).into());
+            toggle.write_input("layout-direction", direction);
+            toggle.write_input("width", Length(184.0));
+            toggle.write_input("height", Length(44.0));
             let full = "Include scheduled maintenance";
-            toggle.properties.insert("text", full.to_owned().into());
-            toggle.properties.insert("checked", true.into());
-            window.children.push(toggle);
+            toggle.write_input("text", full.to_owned());
+            toggle.write_input("checked", true);
+            window.push_child(toggle);
 
             assert!(renderer.set_text_scale(2.6));
             let actual = renderer.snapshot(&window, 194, 54, 1.0, &input).unwrap();
             let bounds = actual.layout.children[0].bounds;
             assert_eq!(bounds.height, 44.0);
-            let toggle = &mut window.children[0];
+            let toggle = &mut window.children_mut()[0];
             let label = xrack_layout::ToggleGeometry::new(toggle, bounds, direction).label;
-            toggle
-                .properties
-                .insert("font-size", Length(f64::from(font)).into());
+            toggle.write_input("font-size", Length(f64::from(font)));
             assert!(renderer.set_text_scale(1.0));
             let shortened = xrack_layout::elide_to_width(full, label.width, |value| {
                 renderer.text.advance_node(toggle, value)
             });
             assert!(shortened.ends_with('…'));
-            toggle
-                .properties
-                .insert("text", shortened.into_owned().into());
+            toggle.write_input("text", shortened.into_owned());
             let expected = renderer.snapshot(&window, 194, 54, 1.0, &input).unwrap();
             assert_same_pixels(&actual, &expected);
         }
@@ -361,24 +335,18 @@ fn fixed_height_buttons_paint_complete_scaled_lines_with_an_ellipsis() {
     for kind in ["Button", "ToolButton", "DialogButton"] {
         let mut window = Node::new("Window", None);
         let mut button = Node::new(kind, None);
-        button.properties.insert("width", Length(220.0).into());
-        button.properties.insert("height", Length(44.0).into());
-        button
-            .properties
-            .insert("text", "Review\nMore".to_owned().into());
-        window.children.push(button);
+        button.write_input("width", Length(220.0));
+        button.write_input("height", Length(44.0));
+        button.write_input("text", "Review\nMore".to_owned());
+        window.push_child(button);
         assert!(renderer.set_text_scale(2.6));
         let actual = renderer.snapshot(&window, 240, 60, 1.0, &input).unwrap();
         assert_eq!(actual.layout.children[0].bounds.height, 44.0);
 
-        let button = &mut window.children[0];
-        button.properties.insert("padding", Length(4.0).into());
-        button
-            .properties
-            .insert("font-size", Length(f64::from(36.0_f32 / 1.4)).into());
-        button
-            .properties
-            .insert("text", "Review…".to_owned().into());
+        let button = &mut window.children_mut()[0];
+        button.write_input("padding", Length(4.0));
+        button.write_input("font-size", Length(f64::from(36.0_f32 / 1.4)));
+        button.write_input("text", "Review…".to_owned());
         assert!(renderer.set_text_scale(1.0));
         let expected = renderer.snapshot(&window, 240, 60, 1.0, &input).unwrap();
         assert_same_pixels(&actual, &expected);
@@ -390,13 +358,13 @@ fn platform_text_scale_grows_tab_header_ink_and_leaves_room_for_close() {
     let mut renderer = test_renderer().unwrap();
     let mut window = Node::new("Window", None);
     let mut tabs = Node::new("TabWidget", None);
-    tabs.properties.insert("width", Length(248.0).into());
-    tabs.properties.insert("height", Length(134.0).into());
-    tabs.properties.insert("tabs-closable", true.into());
+    tabs.write_input("width", Length(248.0));
+    tabs.write_input("height", Length(134.0));
+    tabs.write_input("tabs-closable", true);
     let mut tab = Node::new("Tab", Some("draft"));
-    tab.properties.insert("title", "Draft".to_owned().into());
-    tabs.children.push(tab);
-    window.children.push(tabs);
+    tab.write_input("title", "Draft".to_owned());
+    tabs.push_child(tab);
+    window.push_child(tabs);
     let input = Interaction::default();
 
     let ink = |snapshot: &Snapshot| {

@@ -2,24 +2,26 @@
 //! Cooking, verification and loading the actual art are separate operations.
 mod animation;
 mod archive;
-mod source;
-pub use source::Source;
+#[cfg(not(xrack_compiler_data))]
+pub use crate::project::Source;
+#[cfg(not(xrack_compiler_data))]
 mod value;
 mod writer;
-pub use archive::{Pack, Writer};
+#[cfg(not(xrack_compiler_data))]
+pub use archive::Pack;
+pub use archive::Writer;
 mod material;
+#[cfg(not(xrack_compiler_data))]
 mod player;
+#[cfg(not(xrack_compiler_data))]
 pub use player::stage_player_assets;
 mod mesh;
 mod wire;
 
-use std::io;
 use xrack_runtime::scene3d::MeshImage;
 /// Typed literals indexed by compilation unit and slot. Executable
 /// behavior is always supplied by the compiled Rust program.
 pub type AotValues = Vec<(Vec<u64>, Vec<String>)>;
 pub type TextureEncoder = fn(&MeshImage) -> Result<Vec<u8>, String>;
 
-fn bad(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
+use crate::project::format::bad;

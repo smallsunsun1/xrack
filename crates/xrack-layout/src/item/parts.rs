@@ -1,4 +1,4 @@
-use super::{ArrangeContext, Item, ItemPaint, MeasureContext};
+use super::{ArrangeContext, ItemPaint, MeasureContext, TypedItem};
 use crate::{Size, grid::Placement, progress_fill_bounds, table::PaneClip};
 use std::rc::Rc;
 use xrack_runtime::ItemKind;
@@ -14,8 +14,9 @@ pub(super) fn indicator_paint(node: &Node) -> ItemPaint {
 
 pub(super) use xrack_runtime::items::Progress;
 
-impl Item for Progress {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Progress {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.progress(indicator_state(cx.node).unwrap_or(IndicatorState::Hidden))
     }
 
@@ -59,8 +60,9 @@ impl Item for Progress {
 
 pub(super) struct CalendarCells;
 
-impl Item for CalendarCells {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for CalendarCells {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -86,7 +88,8 @@ impl Item for CalendarCells {
 
 pub(super) struct SplitHandle;
 
-impl Item for SplitHandle {
+impl TypedItem for SplitHandle {
+    type Properties = xrack_runtime::CommonProperties;
     fn reserves_pointer_drag(&self, _node: &xrack_runtime::Node) -> bool {
         true
     }
@@ -103,15 +106,15 @@ impl Item for SplitHandle {
         ItemPaint::SplitHandle
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         let style = (cx.style)();
         use xrack_runtime::{CustomItemRect, Orientation};
         let active = cx.enabled && (cx.input.is_hovered(cx.path) || cx.input.is_focused(cx.path));
         let base = if active { style.hover } else { style.inset };
-        let color =
-            cx.node
-                .color("color")
-                .unwrap_or(if active { style.focus } else { style.divider });
+        let color = cx
+            .node
+            .color(xrack_runtime::PropertyId::COLOR)
+            .unwrap_or(if active { style.focus } else { style.divider });
         let bounds = cx.bounds;
         let orientation = cx.node.orientation();
         let custom = !cx.node.children.is_empty();

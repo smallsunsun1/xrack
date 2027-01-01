@@ -5,7 +5,7 @@ use crate::scene_edit::{
 use serde::Serialize;
 use xrack_layout::{LayoutNode, Point, PreparedFrame, Target};
 use xrack_runtime::{
-    Length, Node, Point2D, Point3D, Value, Vector3D,
+    Length, Node, Point2D, Point3D, Vector3D,
     scene3d::{
         SceneInputView, SceneSurfaceAnchor, inspect_scene_surface_anchor, inspect_scene_view,
         resolve_scene_surface_anchors,
@@ -166,7 +166,7 @@ impl SceneMeasurement {
             let (anchor, position) = inspect_scene_surface_anchor(view, extent, pixel)
                 .ok_or("Choose a mesh triangle with a stable surface to follow.")?;
             let node = match view.properties.get("model") {
-                Some(Value::SceneObjects(model)) => anchor
+                Some(xrack_runtime::PropertyRef::SceneObjects(model)) => anchor
                     .owner_row(model)
                     .and_then(|row| identify_surface_node(view, placed, row)),
                 _ => None,
@@ -234,7 +234,8 @@ impl SceneMeasurement {
         };
         let row = scene.row_key_at(&path);
         restored.viewport = Some(Target::from_node(path, view, false, row));
-        if let Some(Value::SceneObjects(model)) = view.properties.get("model") {
+        if let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model")
+        {
             let identities = self.points.iter().filter_map(|point| match point {
                 MeasurementPoint::Tracked { node, .. } => Some(node.as_ref()),
                 MeasurementPoint::Fixed(_) => None,

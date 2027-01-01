@@ -71,7 +71,7 @@ impl SceneEncoder {
             if let Some(draw) = &mut draw {
                 sealed = packets
                     .iter()
-                    .position(|p| p.phase.name == "display transform")
+                    .position(|p| p.phase.kind == crate::rdg::PassKind::DisplayTransform)
                     .map(|i| i + self.packets.len());
                 draw.bind_packets(self.packets.len(), &packets);
             }

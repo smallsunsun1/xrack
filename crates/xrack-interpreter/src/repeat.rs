@@ -916,10 +916,9 @@ impl Instance {
         } else {
             "current-index"
         };
-        node.properties.entry(property).or_insert(Value::Int(-1));
+        node.write_default_input(property, || -1_i64);
         if view.table.is_none() && view.row_key_field.is_some() {
-            node.properties
-                .insert(property, self.list_selection_index(view, &model)?.into());
+            node.write_input(property, self.list_selection_index(view, &model)?);
         }
         let state = self.repeat_state(view);
         node.set_model_stamp(model.stamp());
@@ -958,7 +957,7 @@ impl Instance {
         } else if view
             .bindings
             .iter()
-            .any(|binding| binding.id == Prop::MULTI_SELECT)
+            .any(|binding| binding.input.id() == Prop::MULTI_SELECT)
             && let Some(rows) = model.selection_rows()
         {
             state.list_selection.populate_list_scene(node, &rows);

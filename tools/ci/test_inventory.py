@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 import subprocess
 import sys
@@ -20,7 +21,16 @@ SPECIAL = {
 }
 
 
-def audit(data: bytes, workflow: str) -> list[str]:
+def bazel_test_roots(root: Path) -> set[str]:
+    """Bazel-only test crates live below Cargo's automatic test entry points."""
+    return {
+        f"//{source.parents[2].relative_to(root).as_posix()}:tests/bazel/{source.name}"
+        for source in root.glob("crates/*/tests/bazel/*.rs")
+    }
+
+
+def audit(data: bytes, workflow: str, roots: Iterable[str] = ()) -> list[str]:
+    missing = set(roots)
     groups: dict[str, list[str]] = defaultdict(list)
     tests: set[str] = set()
     errors: list[str] = []
@@ -31,6 +41,12 @@ def audit(data: bytes, workflow: str) -> list[str]:
         label = rule.attrib["name"]
         if rule.attrib["class"] != "test_suite":
             tests.add(label)
+            # A source may build both live and generated tests. Merely adding
+            # it to another rule's data or support files does not execute it.
+            missing.difference_update(
+                item.attrib["value"]
+                for item in rule.findall("./label[@name='crate_root']")
+            )
             continue
         if not label.startswith("//tests:ci_"):
             continue
@@ -46,6 +62,9 @@ def audit(data: bytes, workflow: str) -> list[str]:
             if name in ("packaging", "performance") and target not in labels:
                 errors.append(f"{target} must be listed directly in its workflow")
 
+    errors.extend(
+        f"{source} needs a Bazel test crate_root" for source in sorted(missing)
+    )
     if not tests:
         errors.append("no tests discovered")
     for key in sorted(tests | groups.keys()):
@@ -63,7 +82,7 @@ def main() -> int:
         [
             "bazel",
             "query",
-            "--lockfile_mode=update",
+            "--lockfile_mode=off",
             "--output=xml",
             "--noimplicit_deps",
             "--notool_deps",
@@ -75,7 +94,7 @@ def main() -> int:
         (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
         for filename in ("ci.yml", "ci-host.yml", "build-python.yml")
     )
-    errors = audit(data, workflow)
+    errors = audit(data, workflow, bazel_test_roots(ROOT))
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

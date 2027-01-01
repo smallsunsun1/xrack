@@ -1,9 +1,10 @@
 use super::{camera2d::Camera2DMapping, custom_item::CustomItemInstances};
+pub use crate::data::GeometryMetric;
 use crate::{
     Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, ScenePreloadRequests, VecModel,
     Vector3D, ViewportGpuStats,
     scene3d::{
-        BodyObservation, SceneModel, SceneQueryPanel, SceneTextureContact, SceneTextureSources,
+        SceneModel, SceneQueryPanel, SceneTextureContact, SceneTextureSources,
         camera::{CameraViewportMapping, SceneViewQuery},
         effect::PreloadTextures,
     },
@@ -19,48 +20,13 @@ use std::{
     },
 };
 
+use crate::scene3d::BodyObservation;
 thread_local! {
     static NEXT_SCROLL_TARGET: Cell<u64> = const { Cell::new(0) };
     static MODEL_BOUNDS_TARGETS: RefCell<BTreeMap<ModelBoundsTarget, RcWeak<Geometry>>> =
         RefCell::new(BTreeMap::new());
     static BODY_TARGETS: RefCell<BTreeMap<BodyStateTarget, RcWeak<Geometry>>> =
         RefCell::new(BTreeMap::new());
-}
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub enum GeometryMetric {
-    LayoutX,
-    LayoutY,
-    LayoutWidth,
-    LayoutHeight,
-    WindowX,
-    WindowY,
-    WindowWidth,
-    WindowHeight,
-    AvailableWidth,
-    AvailableHeight,
-    BaselineOffset,
-}
-
-impl GeometryMetric {
-    #[doc(hidden)]
-    pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "layout-x" => Self::LayoutX,
-            "layout-y" => Self::LayoutY,
-            "layout-width" => Self::LayoutWidth,
-            "layout-height" => Self::LayoutHeight,
-            "window-bounds-x" => Self::WindowX,
-            "window-bounds-y" => Self::WindowY,
-            "window-bounds-width" => Self::WindowWidth,
-            "window-bounds-height" => Self::WindowHeight,
-            "available-width" => Self::AvailableWidth,
-            "available-height" => Self::AvailableHeight,
-            "baseline-offset" => Self::BaselineOffset,
-            _ => return None,
-        })
-    }
 }
 
 #[derive(Default)]
@@ -381,7 +347,8 @@ impl GeometryHandle {
     pub(crate) fn observes_spatial_pose(&self) -> bool {
         self.0.spatial_pose.get().is_some()
     }
-
+}
+impl GeometryHandle {
     #[doc(hidden)]
     pub fn with_character_state(self) -> Self {
         self.with_physics_body_state()
@@ -467,7 +434,8 @@ impl GeometryHandle {
     pub fn character_air_jump_count(&self) -> i64 {
         self.read_body_state(BodyObservation::air_jump_count)
     }
-
+}
+impl GeometryHandle {
     #[doc(hidden)]
     pub fn with_spatial_bounds(self, local: bool, world: bool) -> Self {
         let observation = self.0.spatial_pose.get_or_init(Box::default);

@@ -349,9 +349,9 @@ fn window_scaling_keeps_all_material_inputs_and_light_positions() -> ResultBox {
         let mut scene = host.component().render();
         let mut stage = scene.find("keys").ok_or("missing stage")?.clone();
         let mut hall = scene.find("hall").ok_or("missing hall")?.clone();
-        hall.set_property("y", xrack_runtime::Length(64.).into());
-        stage.children = vec![hall];
-        scene.children = vec![stage];
+        hall.write_input("y", xrack_runtime::Length(64.));
+        stage.set_children(vec![hall]);
+        scene.set_children(vec![stage]);
         let image = gpu.snapshot(
             &scene,
             width as u32,

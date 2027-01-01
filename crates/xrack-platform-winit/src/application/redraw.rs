@@ -708,7 +708,8 @@ impl<C: Component> Application<C> {
             if let Some((path, object)) = inspector.spatial_selection_path() {
                 let node = scene.at_path(&path)?;
                 let item = layout.at_path(&path).filter(|item| item.visible)?;
-                let Some(xrack_runtime::Value::SceneObjects(model)) = node.properties.get("model")
+                let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                    node.properties.get("model")
                 else {
                     return None;
                 };

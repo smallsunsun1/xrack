@@ -75,17 +75,19 @@ pub fn qualify_global_dependency(component: &str, path: &str) -> String {
 }
 
 pub(super) fn check_composition(
-    components: &[(&ast::Component, Vec<LoweredMember>)],
+    components: &[CheckedComponent],
     source_files: &[String],
 ) -> Result<()> {
     let definitions: BTreeMap<_, _> = components
         .iter()
-        .map(|(c, members)| (c.name.as_str(), members.as_slice()))
+        .map(|checked| (checked.syntax().name.as_str(), checked.members()))
         .collect();
     let types = components
         .iter()
-        .map(|(c, members)| {
-            let instances = members
+        .map(|checked| {
+            let c = checked.syntax();
+            let instances = checked
+                .members()
                 .iter()
                 .filter_map(|m| match m {
                     LoweredMember::BeginElement {
@@ -100,7 +102,9 @@ pub(super) fn check_composition(
         .collect();
     check_cycles(&types, "component instantiation")?;
     let mut globals = Dependencies::new();
-    for (component, members) in components.iter().filter(|(component, _)| component.global) {
+    for checked in components.iter().filter(|checked| checked.syntax().global) {
+        let component = checked.syntax();
+        let members = checked.members();
         let mut edges = Dependencies::new();
         let mut links = BTreeMap::new();
         collect_bindings(

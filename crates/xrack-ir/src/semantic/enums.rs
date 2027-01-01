@@ -10,10 +10,7 @@ pub(super) fn enum_definition<'a>(
     };
     definition
         .filter(|record| !record.variants.is_empty())
-        .ok_or_else(|| Diagnostic {
-            span: selector.span,
-            message: "match requires a user-defined enum".into(),
-        })
+        .ok_or_else(|| Diagnostic::new(selector.span, "match requires a user-defined enum".into()))
 }
 
 pub(super) fn enum_variant<'a>(
@@ -26,9 +23,11 @@ pub(super) fn enum_variant<'a>(
         .iter()
         .enumerate()
         .find(|(_, decl)| decl.name == name.name)
-        .ok_or_else(|| Diagnostic {
-            span: name.span,
-            message: format!("unknown {} variant {}", definition.name, name.name),
+        .ok_or_else(|| {
+            Diagnostic::new(
+                name.span,
+                format!("unknown {} variant {}", definition.name, name.name),
+            )
         })?;
     scope.reference(name.span, &name.name, 0, result.1.span, &name.name);
     Ok(result)
@@ -75,9 +74,8 @@ pub(super) fn enum_pattern_fields<'a>(
                 .iter()
                 .enumerate()
                 .find(|(_, item)| item.name == field.name)
-                .ok_or_else(|| Diagnostic {
-                    span: field.span,
-                    message: format!("unknown payload field {}", field.name),
+                .ok_or_else(|| {
+                    Diagnostic::new(field.span, format!("unknown payload field {}", field.name))
                 })?;
             if pattern.shape == ast::EnumShape::Named {
                 scope.reference(field.span, &field.name, 0, declaration.span, &field.name);

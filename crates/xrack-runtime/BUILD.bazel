@@ -1,12 +1,32 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel:compiler_library.bzl", "compiler_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@crates//:defs.bzl", "all_crate_deps", "crate_deps")
 load("//bazel:vscode.bzl", "preview_sdk_sources")
 
 preview_sdk_sources()
 
-rust_library(
+# Build the same input schema as Cargo. The offline compiler profile does not
+# need component field layouts or their code generator.
+rust_binary(
+    name = "item_schema_generator",
+    srcs = ["build.rs"] + glob(["schema/*.rs"]),
+    crate_root = "build.rs",
+    edition = "2024",
+    deps = ["//crates/xrack-syntax:xrack_syntax"],
+)
+
+genrule(
+    name = "item_schema",
+    outs = ["item_properties.rs"],
+    cmd = "$(location :item_schema_generator) $@",
+    tools = [":item_schema_generator"],
+)
+
+compiler_library(
     name = "xrack_runtime",
-    srcs = glob(["src/**/*.rs"]),
+    runtime_inputs = [":item_schema"],
+    runtime_env = {"XRACK_ITEM_SCHEMA": "$(execpath :item_schema)"},
+    srcs = glob(["src/**/*.rs"], exclude = ["src/compiler_data.rs"]),
     compile_data = [
         "src/scene3d/sky_program.wgsl",
         "src/scene3d/sky_ray.wgsl",
@@ -14,13 +34,91 @@ rust_library(
     ],
     crate_name = "xrack_runtime",
     crate_root = "src/lib.rs",
+    data_deps = crate_deps([
+        "astc-decode",
+        "basisu",
+        "bcdec_rs",
+        "flate2",
+        "html5gum",
+        "lyon_tessellation",
+        "nalgebra",
+        "pulldown-cmark",
+        "svgtypes",
+        "texture2ddecoder",
+        "thiserror",
+        "tracing",
+        "unicode-bidi",
+        "unicode-segmentation",
+        "url",
+    ]),
+    data_root = "src/compiler_data.rs",
+    # Editing a component or a live host must not invalidate xrack_codegen_driver.
+    data_srcs = glob(
+        [
+            "src/compiler_data.rs",
+            "src/data/*.rs",
+            "src/host/image_animation.rs",
+            "src/host/image_asset.rs",
+            "src/input/document/blocks.rs",
+            "src/input/document/css.rs",
+            "src/input/document/font_css.rs",
+            "src/input/document/font_options.rs",
+            "src/input/document/images.rs",
+            "src/input/document/lists.rs",
+            "src/input/document/markup/mod.rs",
+            "src/input/document/paragraphs.rs",
+            "src/input/document/selectors.rs",
+            "src/input/document/tables.rs",
+            "src/input/document/typography.rs",
+            "src/input/style_runs.rs",
+            "src/input/styled_text.rs",
+            "src/scene/canvas_path*.rs",
+            "src/scene/scene_plan.rs",
+            "src/scene/visual_transform.rs",
+            "src/scene3d/assets.rs",
+            "src/scene3d/bounds.rs",
+            "src/scene3d/hierarchy/placement.rs",
+            "src/scene3d/material_shader.rs",
+            "src/scene3d/mesh/animation/mod.rs",
+            "src/scene3d/mesh/animation/overrides.rs",
+            "src/scene3d/mesh/basis.rs",
+            "src/scene3d/mesh/blocks.rs",
+            "src/scene3d/mesh/catalog.rs",
+            "src/scene3d/mesh/cubemap.rs",
+            "src/scene3d/mesh/data/**/*.rs",
+            "src/scene3d/mesh/indices.rs",
+            "src/scene3d/mesh/material/coverage.rs",
+            "src/scene3d/mesh/material/layers.rs",
+            "src/scene3d/mesh/material/mod.rs",
+            "src/scene3d/mesh/material/pixels.rs",
+            "src/scene3d/mesh/material/sampling.rs",
+            "src/scene3d/mesh/material_snapshot.rs",
+            "src/scene3d/mesh/morph.rs",
+            "src/scene3d/mesh/nodes.rs",
+            "src/scene3d/mesh/options.rs",
+            "src/scene3d/mesh/primitives.rs",
+            "src/scene3d/mesh/skin.rs",
+            "src/scene3d/mesh/texture_data/mod.rs",
+            "src/scene3d/particles/points.rs",
+            "src/scene3d/prepared/*.rs",
+            "src/scene3d/sky_textures.rs",
+            "src/scene3d/surface.rs",
+        ],
+        exclude = [
+            "src/scene3d/mesh/data/appearance.rs",
+            "src/scene3d/mesh/data/capture.rs",
+            "src/scene3d/mesh/data/procedural.rs",
+            "src/scene3d/mesh/data/spatial.rs",
+        ],
+    ),
     edition = "2024",
-    version = "0.17.0",
-    visibility = ["//visibility:public"],
-    deps = [
+    local_deps = [
         "//crates/xrack-core:xrack_core",
         "//crates/xrack-syntax:xrack_syntax",
-    ] + all_crate_deps(normal = True),
+    ],
+    version = "0.17.0",
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
 )
 
 rust_test(

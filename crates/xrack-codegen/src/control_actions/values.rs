@@ -7,13 +7,10 @@ impl<'a> Generator<'a> {
         behavior: Behavior,
         is_root: bool,
     ) -> Result<TokenStream, String> {
-        let (apply, ty) = if behavior == Behavior::DoubleSpinBox {
-            (
-                quote!(::xrack_runtime::decimal_spin_value_after),
-                Type::Float,
-            )
+        let (variant, ty) = if behavior == Behavior::DoubleSpinBox {
+            (quote!(Float), Type::Float)
         } else {
-            (quote!(::xrack_runtime::spin_value_after), Type::Int)
+            (quote!(Int), Type::Int)
         };
         let current = self.control_value(element, "value", ty)?;
         let set = self.set_control(element, &quote!(__xr_value))?;
@@ -26,7 +23,8 @@ impl<'a> Generator<'a> {
         )?;
         Ok(quote!({
             let ::xrack_runtime::ControlAction::Spin(action) = action else { return false; };
-            let Some(__xr_value) = #apply(node, action) else { return false; };
+            let ::core::option::Option::Some(::xrack_runtime::Value::#variant(__xr_value)) =
+                action.value_after(node) else { return false; };
             if !::xrack_runtime::spin_view_is_current(
                 node, action,
                 || #available,

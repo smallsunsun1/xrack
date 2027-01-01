@@ -1,5 +1,6 @@
 use crate::ItemKind;
 use crate::PropertyId as Prop;
+pub use crate::data::ViewIndex;
 use crate::{
     Date, ListSelectionKeys, Node, Orientation, Property, TableRows, Time, Value, VecModel,
 };
@@ -95,23 +96,7 @@ pub struct RowKey {
     pub(crate) scope: u64,
 }
 
-/// Direction of an index lookup between the source model and a displayed view.
-#[derive(Clone, Copy, Debug)]
-#[doc(hidden)]
-pub enum ViewIndex {
-    FromSource,
-    ToSource,
-}
-
 impl ViewIndex {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "view-index-for-source" => Some(Self::FromSource),
-            "source-index-for-view" => Some(Self::ToSource),
-            _ => None,
-        }
-    }
-
     pub fn try_query<E>(
         self,
         index: i64,
@@ -858,7 +843,7 @@ fn standard_list_rows_at<T: Clone + PartialEq>(
             let key = model.row_key(index)?;
             let mut item = Node::new(ItemKind::StandardListItem, None);
             item.set_row_key(Some(key));
-            item.properties.insert(Prop::TEXT, label(value).into());
+            item.write_input(Prop::TEXT, label(value));
             Some(item)
         })
         .collect()
@@ -1323,7 +1308,7 @@ fn standard_table_rows_at<T, const COLUMNS: usize>(
             let key = model.row_key(index)?;
             let (header, cells) = model.project_row(index, &project)?;
             let mut row = projected_table_row(key, header);
-            row.children.extend(
+            row.extend_children(
                 cells
                     .into_iter()
                     .zip(editors)
@@ -1338,16 +1323,16 @@ fn projected_table_row(key: RowKey, header: Option<String>) -> Node {
     let mut row = Node::new(ItemKind::TableRow, None);
     row.set_row_key(Some(key));
     if let Some(header) = header {
-        row.properties.insert("row-header-text", header.into());
+        row.write_input("row-header-text", header);
     }
     row
 }
 
 fn projected_table_cell(text: String, editor: Option<TableCellEditor>) -> Node {
     let mut cell = Node::new(ItemKind::TableCell, None);
-    cell.properties.insert(Prop::TEXT, text.into());
+    cell.write_input(Prop::TEXT, text);
     if editor.is_some() {
-        cell.properties.insert(Prop::EDITABLE, true.into());
+        cell.write_input(Prop::EDITABLE, true);
         cell.cell_view_mut().editor = editor;
     }
     cell
@@ -1542,7 +1527,7 @@ mod tests {
         let stamp = model.structure_stamp();
         let render = |index| {
             let mut node = Node::new(ItemKind::Label, None);
-            node.properties.insert("value", model.item(index).into());
+            node.write_input("value", model.item(index));
             Ok::<_, std::convert::Infallible>(node)
         };
 
@@ -1678,9 +1663,7 @@ mod tests {
         render(0..2, &[0, 2]);
         let mut first = render(0..2, &[0, 2]);
         let original = first[1].children[0].clone();
-        first[1].children[0]
-            .properties
-            .insert("text", "display-only edit".to_owned().into());
+        first[1].children_mut()[0].write_input("text", "display-only edit".to_owned());
         let second = render(1..3, &[0, 2]);
         assert_eq!(formatted.get(), 10);
         assert_eq!(second[0].row_key, model.row_key(1));

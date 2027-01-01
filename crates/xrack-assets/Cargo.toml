@@ -9,16 +9,21 @@ description = "Image and vector asset support for XRack UI"
 
 [features]
 default = ["render"]
-render = ["dep:base64", "dep:serde", "dep:serde_json", "dep:tokio", "dep:png", "dep:resvg", "dep:svgtypes", "dep:xrack-runtime"]
+project = ["dep:serde", "dep:serde_json"]
+shader = ["dep:naga", "dep:xrack-core"]
+render = ["project", "shader", "dep:base64", "dep:tokio", "dep:png", "dep:resvg", "dep:svgtypes", "dep:xrack-runtime"]
 
 [dependencies]
 base64 = { version = "=0.22.1", optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt"], optional = true }
-xrack-core.workspace = true
-naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in"] }
+xrack-core = { workspace = true, optional = true }
+naga = { optional = true, version = "=30.0.1", default-features = false, features = ["wgsl-in"] }
 png = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }
 svgtypes = { workspace = true, optional = true }
 xrack-runtime = { workspace = true, optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrack_compiler_data)'] }

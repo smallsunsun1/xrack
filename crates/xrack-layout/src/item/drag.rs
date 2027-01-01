@@ -1,4 +1,4 @@
-use super::{Item, ItemPaint};
+use super::{ItemPaint, TypedItem};
 use xrack_runtime::Node;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,8 +13,9 @@ pub(crate) fn role(node: &Node) -> Option<DragRole> {
 
 pub(super) struct DragArea(pub(super) DragRole);
 
-impl Item for DragArea {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for DragArea {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         let mut plan = cx.plain();
         plan.overlay.outline =
             matches!(self.0, DragRole::Target) && cx.input.is_drop_target(cx.node, cx.path);

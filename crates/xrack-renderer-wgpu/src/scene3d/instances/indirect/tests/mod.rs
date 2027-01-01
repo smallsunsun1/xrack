@@ -97,13 +97,13 @@ fn build_scene(count: usize, moved: Option<usize>, custom: bool, centered: bool)
         .collect();
     let model = record_objects(&RecordList::new("Row", records), |_| None, |_| None);
     let mut view = Node::new("SceneView3D", None);
-    view.properties.insert("width", Length(640.).into());
-    view.properties.insert("height", Length(360.).into());
-    view.properties.insert("camera-distance", Value::Float(9.));
-    view.properties.insert("camera-pitch", Value::Float(2.));
-    view.properties.insert("model", Value::SceneObjects(model));
+    view.write_input("width", Length(640.));
+    view.write_input("height", Length(360.));
+    view.write_input("camera-distance", 9.);
+    view.write_input("camera-pitch", 2.);
+    view.write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
     let mut window = Node::new("Window", None);
-    window.children.push(view);
+    window.push_child(view);
     window
 }
 fn setup() -> Result<Renderer> {
@@ -113,9 +113,9 @@ fn setup() -> Result<Renderer> {
     ))?)
 }
 fn camera(node: &mut Node, yaw: f64, cull: bool) {
-    let properties = &mut node.children[0].properties;
-    properties.insert("frustum-culling", Value::Bool(cull));
-    properties.insert("camera-yaw", Value::Float(yaw));
+    let target_node = &mut node.children_mut()[0];
+    target_node.write_input("frustum-culling", cull);
+    target_node.write_input("camera-yaw", yaw);
 }
 
 fn table_scene(
@@ -148,9 +148,8 @@ fn table_scene(
     );
     let model = record_objects(&RecordList::new("Group", vec![record]), |_| None, |_| None);
     let mut window = scene(1, false);
-    window.children[0]
-        .properties
-        .insert("model", Value::SceneObjects(model));
+    window.children_mut()[0]
+        .write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
     window
 }
 
@@ -195,7 +194,9 @@ fn parent_transform_composition_matches_cold_rows_and_resets_after_rotation() ->
         let before = renderer.scene_draw_stats();
         let actual = renderer.snapshot(&node, 640, 360, 1., &input)?.rgba;
         let after = renderer.scene_draw_stats();
-        let Some(Value::SceneObjects(model)) = node.children[0].properties.get("model") else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+            node.children[0].properties.get("model")
+        else {
             panic!("scene")
         };
         let objects = model.objects();
@@ -269,12 +270,12 @@ fn single_bounce_msaa_matches_general_composite_across_layouts() -> Result<()> {
     }
     renderer.set_render_quality(crate::RenderQuality::Native);
     let mut window = scene(360, false);
-    let view = &mut window.children[0];
-    view.set_property("screen-space-global-illumination", Value::Bool(true));
-    view.set_property("multisampling", Value::Bool(true));
-    view.set_property("ray-tracing", Value::Bool(false));
-    view.set_property("ssgi-simulated-bounce-enabled", Value::Bool(false));
-    view.set_property("scene-background", Value::Color(Color(0x172b44ff)));
+    let view = &mut window.children_mut()[0];
+    view.write_input("screen-space-global-illumination", true);
+    view.write_input("multisampling", true);
+    view.write_input("ray-tracing", false);
+    view.write_input("ssgi-simulated-bounce-enabled", false);
+    view.write_input("scene-background", Color(0x172b44ff));
     let input = Interaction::default();
     for compact in [true, false] {
         if !compact {
@@ -318,11 +319,11 @@ fn compact_diffuse_msaa_matches_full_metadata() -> Result<()> {
         return Ok(());
     }
     let mut window = scene(360, false);
-    let view = &mut window.children[0];
-    view.set_property("screen-space-global-illumination", Value::Bool(true));
-    view.set_property("ssgi-simulated-bounce-enabled", Value::Bool(true));
-    view.set_property("multisampling", Value::Bool(true));
-    view.set_property("scene-background", Value::Color(Color(0x172b44ff)));
+    let view = &mut window.children_mut()[0];
+    view.write_input("screen-space-global-illumination", true);
+    view.write_input("ssgi-simulated-bounce-enabled", true);
+    view.write_input("multisampling", true);
+    view.write_input("scene-background", Color(0x172b44ff));
     renderer.set_render_quality(crate::RenderQuality::Native);
     let input = Interaction::default();
     let render = |renderer: &mut Renderer| -> Result<Vec<u8>> {
@@ -348,7 +349,7 @@ fn compact_diffuse_msaa_matches_full_metadata() -> Result<()> {
         );
     }
     // Exercise a live switch on the same device with a deterministic raster view.
-    window.children[0].set_property("ray-tracing", Value::Bool(false));
+    window.children_mut()[0].write_input("ray-tracing", false);
     camera(&mut window, 6., true);
     let compact = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
     renderer.scene3d.sample_support.disable_compact_diffuse();
@@ -367,20 +368,17 @@ fn fused_supersampling_preserves_half_float_rounding_and_skips_effects() -> Resu
         return Ok(());
     }
     let mut window = scene(160, false);
-    let properties = &mut window.children[0].properties;
-    properties.insert("width", Length(768.).into());
-    properties.insert("height", Length(432.).into());
-    properties.insert("scene-background", Value::Color(Color(0x182432ff)));
-    properties.insert(
-        "scene-tone-map",
-        Value::SceneToneMap(xrack_runtime::SceneToneMap::None),
-    );
+    let target_node = &mut window.children_mut()[0];
+    target_node.write_input("width", Length(768.));
+    target_node.write_input("height", Length(432.));
+    target_node.write_input("scene-background", Color(0x182432ff));
+    target_node.write_input("scene-tone-map", xrack_runtime::SceneToneMap::None);
     let input = Interaction::default();
     renderer.set_render_quality(crate::RenderQuality::Native);
     for (scale, brightness) in [(2., 1.), (1.55, 1.), (2., 0.7)] {
-        let properties = &mut window.children[0].properties;
-        properties.insert("supersampling", Value::Float(scale));
-        properties.insert("scene-brightness", Value::Float(brightness));
+        let target_node = &mut window.children_mut()[0];
+        target_node.write_input("supersampling", scale);
+        target_node.write_input("scene-brightness", brightness);
         renderer.scene3d.postprocess.area_override = Some(false);
         let baseline = renderer.snapshot(&window, 768, 432, 1., &input)?.rgba;
         let stable = renderer.snapshot(&window, 768, 432, 1., &input)?.rgba;
@@ -408,22 +406,22 @@ fn fused_supersampling_preserves_half_float_rounding_and_skips_effects() -> Resu
 fn reconstruction_preserves_hdr_bloom_and_focus_on_explicit_requests() -> Result<()> {
     let mut renderer = setup()?;
     let mut window = scene(256, false);
-    let props = &mut window.children[0].properties;
-    props.insert("width", Length(1280.).into());
-    props.insert("height", Length(720.).into());
-    props.insert("scene-hdr", Value::Bool(true));
-    props.insert("scene-background", Value::Color(Color(0x283344ff)));
-    props.insert("ray-tracing", Value::Bool(false));
-    props.insert("scene-exposure", Value::Float(1.25));
-    props.insert("bloom", Value::Bool(true));
-    props.insert("depth-of-field", Value::Bool(true));
+    let target_node = &mut window.children_mut()[0];
+    target_node.write_input("width", Length(1280.));
+    target_node.write_input("height", Length(720.));
+    target_node.write_input("scene-hdr", true);
+    target_node.write_input("scene-background", Color(0x283344ff));
+    target_node.write_input("ray-tracing", false);
+    target_node.write_input("scene-exposure", 1.25);
+    target_node.write_input("bloom", true);
+    target_node.write_input("depth-of-field", true);
     let requested = matches!(
         std::env::var("XRACK_UPSCALER").as_deref(),
         Ok("dlss" | "temporal")
     );
     renderer.set_render_quality(crate::RenderQuality::Quality);
     for msaa in [false, true] {
-        window.children[0].set_property("multisampling", Value::Bool(msaa));
+        window.children_mut()[0].write_input("multisampling", msaa);
         camera(&mut window, if msaa { 4. } else { 0. }, true);
         let before = renderer.scene_draw_stats();
         let shot = renderer.snapshot(&window, 1280, 720, 1., &Interaction::default())?;
@@ -457,27 +455,18 @@ fn render_feature_reconstruction_keeps_view_histories_independent() -> Result<()
         RenderFeature::temporal_reconstruction(RenderQuality::Quality),
     )?;
     let mut root = scene(256, false);
-    let top = &mut root.children[0];
-    top.set_property("width", Length(1280.).into());
-    top.set_property("height", Length(720.).into());
-    top.set_property(
-        "scene-tone-map",
-        Value::SceneToneMap(xrack_runtime::SceneToneMap::None),
-    );
-    top.set_property("ray-tracing", Value::Bool(false));
-    top.set_property(
-        "render-extensions",
-        Value::StringList(vec!["quality/top".into()]),
-    );
+    let top = &mut root.children_mut()[0];
+    top.write_input("width", Length(1280.));
+    top.write_input("height", Length(720.));
+    top.write_input("scene-tone-map", xrack_runtime::SceneToneMap::None);
+    top.write_input("ray-tracing", false);
+    top.write_input("render-extensions", vec!["quality/top".to_owned()]);
     let mut bottom = top.clone();
-    bottom.set_property("y", Length(720.).into());
-    bottom.set_property("camera-yaw", Value::Float(36.));
-    bottom.set_property("scene-background", Value::Color(Color(0x481a59ff)));
-    bottom.set_property(
-        "render-extensions",
-        Value::StringList(vec!["quality/bottom".into()]),
-    );
-    root.children.push(bottom);
+    bottom.write_input("y", Length(720.));
+    bottom.write_input("camera-yaw", 36.);
+    bottom.write_input("scene-background", Color(0x481a59ff));
+    bottom.write_input("render-extensions", vec!["quality/bottom".to_owned()]);
+    root.push_child(bottom);
     let input = Interaction::default();
     let draw = |renderer: &mut Renderer, root: &Node, count, reused| -> Result<()> {
         let before = renderer.scene_draw_stats();
@@ -504,14 +493,14 @@ fn render_feature_reconstruction_keeps_view_histories_independent() -> Result<()
     let trimmed = renderer.scene3d.reconstruction.trim_history(both - 1);
     assert!(trimmed > 0 && trimmed < both);
     draw(&mut renderer, &root, 2, 1)?;
-    root.children[0].set_property("camera-yaw", Value::Float(64.));
+    root.children_mut()[0].write_input("camera-yaw", 64.);
     draw(&mut renderer, &root, 2, 1)?;
-    root.children[1].set_property("scene-effect-history-revision", Value::Int(7));
+    root.children_mut()[1].write_input("scene-effect-history-revision", 7_i64);
     draw(&mut renderer, &root, 2, 1)?;
-    root.children[0].set_property("visible", Value::Bool(false));
+    root.children_mut()[0].write_input("visible", false);
     draw(&mut renderer, &root, 1, 1)?;
     assert!(renderer.scene3d.reconstruction.history_bytes() < both);
-    root.children[0].set_property("visible", Value::Bool(true));
+    root.children_mut()[0].write_input("visible", true);
     draw(&mut renderer, &root, 2, 1)?;
     renderer.scene3d.reconstruction.finish(false);
     assert_eq!(renderer.scene3d.reconstruction.history_bytes(), 0);
@@ -522,9 +511,9 @@ fn render_feature_reconstruction_keeps_view_histories_independent() -> Result<()
         .contains(wgpu::Features::TIMESTAMP_QUERY)
     {
         renderer.set_render_quality(RenderQuality::Auto);
-        for view in &mut root.children {
-            view.set_property("render-extensions", Value::StringList(Vec::new()));
-            view.set_property("cache-rendering", Value::Bool(false));
+        for view in root.children_mut() {
+            view.write_input("render-extensions", Vec::<String>::new());
+            view.write_input("cache-rendering", false);
         }
         let before = renderer.scene_draw_stats().scale_samples;
         for _ in 0..6 {
@@ -545,15 +534,12 @@ fn reconstruction_uses_motion_and_discards_old_depth_on_cuts_and_preset_changes(
     let mut window = scene(256, false);
     let mut draw = |quality, moved, yaw| {
         let model = scene(256, moved);
-        window.children[0] = model.children[0].clone();
-        let props = &mut window.children[0].properties;
-        props.insert("width", Length(1280.).into());
-        props.insert("height", Length(720.).into());
-        props.insert("scene-background", Value::Color(Color(0x131f26ff)));
-        props.insert(
-            "scene-tone-map",
-            Value::SceneToneMap(xrack_runtime::SceneToneMap::None),
-        );
+        window.children_mut()[0] = model.children[0].clone();
+        let target_node = &mut window.children_mut()[0];
+        target_node.write_input("width", Length(1280.));
+        target_node.write_input("height", Length(720.));
+        target_node.write_input("scene-background", Color(0x131f26ff));
+        target_node.write_input("scene-tone-map", xrack_runtime::SceneToneMap::None);
         camera(&mut window, yaw, true);
         renderer.set_render_quality(quality);
         let before = renderer.scene_draw_stats();
@@ -648,9 +634,7 @@ fn relighting_reuses_only_valid_visibility() -> Result<()> {
             window = scene(4096, true);
         }
         camera(&mut window, yaw, true);
-        window.children[0]
-            .properties
-            .insert("ambient-intensity", Value::Float(0.3 + i as f64 * 0.09));
+        window.children_mut()[0].write_input("ambient-intensity", 0.3 + i as f64 * 0.09);
         let before = renderer.scene_draw_stats();
         let actual = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
         let after = renderer.scene_draw_stats();
@@ -866,10 +850,10 @@ fn compare_depth_and_shadows(
         adapter.backend, adapter.name, adapter.driver
     );
     let mut window = scene(4096, false);
-    let properties = &mut window.children[0].properties;
-    properties.insert("width", Length(f64::from(width)).into());
-    properties.insert("height", Length(f64::from(height)).into());
-    properties.insert("shadow-map-size", Value::Int(atlas));
+    let target_node = &mut window.children_mut()[0];
+    target_node.write_input("width", Length(f64::from(width)));
+    target_node.write_input("height", Length(f64::from(height)));
+    target_node.write_input("shadow-map-size", atlas);
     let input = Interaction::default();
     for (yaw, shadows, ao) in [
         (3., false, false),
@@ -879,10 +863,10 @@ fn compare_depth_and_shadows(
         (-9., false, true),
     ] {
         camera(&mut window, yaw, true);
-        let values = &mut window.children[0].properties;
-        values.insert("depth-prepass", Value::Bool(true));
-        values.insert("ambient-occlusion", Value::Bool(ao));
-        values.insert("shadows", Value::Bool(shadows));
+        let target_node = &mut window.children_mut()[0];
+        target_node.write_input("depth-prepass", true);
+        target_node.write_input("ambient-occlusion", ao);
+        target_node.write_input("shadows", shadows);
         let before = gpu.scene_draw_stats();
         eprintln!("Culled frame yaw={yaw} shadows={shadows} ao={ao}");
         let actual = gpu.snapshot(&window, width, height, 1., &input)?.rgba;
@@ -932,9 +916,7 @@ fn mixed_visibility_only_recomputes_dirty_runs() -> Result<()> {
             // the following cache hit and the next full camera dispatch.
             window = with_moved_row(4096, Some(3001), true);
         }
-        window.children[0]
-            .properties
-            .insert("ambient-intensity", Value::Float(0.3 + step as f64 * 0.09));
+        window.children_mut()[0].write_input("ambient-intensity", 0.3 + step as f64 * 0.09);
         camera(&mut window, yaw, true);
         let before = renderer.scene_draw_stats();
         let actual = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
@@ -980,18 +962,14 @@ fn two_views_never_alias_mixed_color_outputs() -> Result<()> {
     let input = Interaction::default();
     let mut window = with_data(4096, false, true);
     let mut second = window.children[0].clone();
-    second.properties.insert("y", Length(360.).into());
-    window.children.push(second);
+    second.write_input("y", Length(360.));
+    window.push_child(second);
     for angle in [12., -7.] {
         let mut expected = None;
         for enabled in [false, true] {
             camera(&mut window, angle, enabled);
-            window.children[1]
-                .properties
-                .insert("camera-yaw", Value::Float(angle + 48.));
-            window.children[1]
-                .properties
-                .insert("frustum-culling", Value::Bool(enabled));
+            window.children_mut()[1].write_input("camera-yaw", angle + 48.);
+            window.children_mut()[1].write_input("frustum-culling", enabled);
             let renderer = if enabled {
                 &mut renderer
             } else {
@@ -1032,10 +1010,10 @@ fn reordered_views_never_patch_another_light_set() -> Result<()> {
     }
     let mut window = scene(4096, false);
     camera(&mut window, 4., true);
-    window.children[0].set_property("ray-tracing", Value::Bool(false));
+    window.children_mut()[0].write_input("ray-tracing", false);
     let mut bottom = window.children[0].clone();
-    bottom.set_property("y", Length(360.).into());
-    window.children.push(bottom);
+    bottom.write_input("y", Length(360.));
+    window.push_child(bottom);
     let input = Interaction::default();
     let mut last = None;
     for (i, yaws) in [[35., -65.], [-65., 35.], [35., -65.]]
@@ -1045,12 +1023,9 @@ fn reordered_views_never_patch_another_light_set() -> Result<()> {
         // The last light set of frame N has the same direction as the first
         // set of N+1, but the ordinal's resident buffer has a different one.
         for (index, yaw) in yaws.into_iter().enumerate() {
-            let node = &mut window.children[index];
-            node.set_property("light-yaw", Value::Float(yaw));
-            node.set_property(
-                "ambient-intensity",
-                Value::Float(0.25 + (i * 2 + index) as f64 * 0.08),
-            );
+            let node = &mut window.children_mut()[index];
+            node.write_input("light-yaw", yaw);
+            node.write_input("ambient-intensity", 0.25 + (i * 2 + index) as f64 * 0.08);
         }
         let before = renderer.scene_draw_stats();
         let image = renderer.snapshot(&window, 640, 720, 1., &input)?.rgba;
@@ -1074,13 +1049,13 @@ fn second_camera_keeps_its_indirect_commands_when_only_the_main_camera_turns() -
     let mut reference = setup()?;
     let mut window = with_data(4096, false, true);
     let mut map = window.children[0].clone();
-    map.set_property("y", Length(360.).into());
-    map.set_property("camera-yaw", Value::Float(53.));
-    map.set_property("frustum-culling", Value::Bool(true));
-    window.children.push(map);
+    map.write_input("y", Length(360.));
+    map.write_input("camera-yaw", 53.);
+    map.write_input("frustum-culling", true);
+    window.push_child(map);
     for (i, angle) in [8., 13., -6.].into_iter().enumerate() {
         camera(&mut window, angle, true);
-        window.children[1].set_property("ambient-intensity", Value::Float(0.25 + i as f64 * 0.2));
+        window.children_mut()[1].write_input("ambient-intensity", 0.25 + i as f64 * 0.2);
         let before = gpu.scene_draw_stats();
         let pixels = gpu
             .snapshot(&window, 640, 720, 1., &Interaction::default())?
@@ -1098,8 +1073,8 @@ fn second_camera_keeps_its_indirect_commands_when_only_the_main_camera_turns() -
             );
         }
         let mut direct = window.clone();
-        for view in &mut direct.children {
-            view.set_property("frustum-culling", Value::Bool(false));
+        for view in direct.children_mut() {
+            view.write_input("frustum-culling", false);
         }
         assert!(
             pixels
@@ -1160,10 +1135,8 @@ fn benchmark_native_batches() -> Result<()> {
         for frame in 0..80 {
             if case == "lights" {
                 camera(&mut window, 1., true);
-                window.children[0].properties.insert(
-                    "ambient-intensity",
-                    Value::Float(0.3 + frame as f64 * 0.005),
-                );
+                window.children_mut()[0]
+                    .write_input("ambient-intensity", 0.3 + frame as f64 * 0.005);
             } else {
                 camera(&mut window, frame as f64 * 0.16 - 6.0, true);
             }
@@ -1291,13 +1264,13 @@ fn current_frame_occluder_keeps_edges_and_reveals_hidden_instances() -> Result<(
             .collect();
         let model = record_objects(&RecordList::new("Row", records), |_| None, |_| None);
         let mut root = scene(1, false);
-        let props = &mut root.children[0].properties;
-        props.insert("model", Value::SceneObjects(model));
-        props.insert("camera-pitch", Value::Float(0.));
-        props.insert("camera-reverse-depth", Value::Bool(reverse));
-        props.insert("shadows", Value::Bool(false));
+        let target_node = &mut root.children_mut()[0];
+        target_node.write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
+        target_node.write_input("camera-pitch", 0.);
+        target_node.write_input("camera-reverse-depth", reverse);
+        target_node.write_input("shadows", false);
         if curved {
-            props.insert("depth-prepass", true.into());
+            target_node.write_input("depth-prepass", true);
         }
         let before = renderer.scene_draw_stats();
         camera(&mut root, 0., true);
@@ -1385,10 +1358,10 @@ fn separated_rigid_actors_batch_in_orthographic_color_only() -> Result<()> {
     let model = record_objects(&RecordList::new("Actor", records), |_| None, |_| None);
     assert_eq!(model.objects().len(), 160);
     let mut window = scene(2, false);
-    let view = &mut window.children[0];
-    view.set_property("model", Value::SceneObjects(model));
-    view.set_property("camera-orthographic-height", Value::Float(12.));
-    view.set_property("camera-pitch", Value::Float(0.));
+    let view = &mut window.children_mut()[0];
+    view.write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
+    view.write_input("camera-orthographic-height", 12.);
+    view.write_input("camera-pitch", 0.);
     let mut baseline = setup()?;
     baseline.use_reference_batches()?;
     let mut actual = setup()?;
@@ -1499,12 +1472,18 @@ fn render_feature_native_groups_match_authored_views() -> Result<()> {
     let input = Interaction::default();
     let mut base = scene(360, false);
     camera(&mut base, 3., true);
-    base.children[0].set_properties([
-        ("shadow-map-size", Value::Int(128)),
-        ("ambient-intensity", Value::Float(0.6)),
-        ("ao-softness", Value::Float(12.)),
-        ("ssgi-simulated-bounce-enabled", Value::Bool(true)),
-        ("ray-tracing", Value::Bool(false)),
+    base.children_mut()[0].write_inputs([
+        ("shadow-map-size", xrack_runtime::PropertyValue::Int(128)),
+        (
+            "ambient-intensity",
+            xrack_runtime::PropertyValue::Float(0.6),
+        ),
+        ("ao-softness", xrack_runtime::PropertyValue::Float(12.)),
+        (
+            "ssgi-simulated-bounce-enabled",
+            xrack_runtime::PropertyValue::Bool(true),
+        ),
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(false)),
     ]);
     let _shadow = register_render_feature("test/shadow", RenderFeature::shadows(true))?;
     let _ao = register_render_feature("test/ao", RenderFeature::ambient_occlusion(true))?;
@@ -1517,7 +1496,7 @@ fn render_feature_native_groups_match_authored_views() -> Result<()> {
     let draw =
         |r: &mut Renderer, window: &Node| r.snapshot(window, 640, 360, 1., &input).map(|p| p.rgba);
     let mut registered = base.clone();
-    registered.children[0].set_property("cache-rendering", Value::Bool(true));
+    registered.children_mut()[0].write_input("cache-rendering", true);
     for (i, (gi, occlusion)) in [(false, 0.5), (true, 0.5), (true, 0.), (false, 0.)]
         .into_iter()
         .enumerate()
@@ -1529,11 +1508,16 @@ fn render_feature_native_groups_match_authored_views() -> Result<()> {
         if i == 3 {
             names.push("test/no-gi");
         }
-        registered.children[0].set_properties([
-            ("ssgi-occlusion", Value::Float(occlusion)),
+        registered.children_mut()[0].write_inputs([
+            (
+                "ssgi-occlusion",
+                xrack_runtime::PropertyValue::Float(occlusion),
+            ),
             (
                 "render-extensions",
-                Value::StringList(names.into_iter().map(str::to_owned).collect()),
+                xrack_runtime::PropertyValue::StringList(std::rc::Rc::new(
+                    names.into_iter().map(str::to_owned).collect(),
+                )),
             ),
         ]);
         let before = renderer.scene_draw_stats();
@@ -1567,21 +1551,27 @@ fn render_feature_native_groups_match_authored_views() -> Result<()> {
         );
         assert!(!registered.children[0].boolean("shadows", false));
         let mut authored = base.clone();
-        authored.children[0].set_properties([
-            ("shadows", Value::Bool(true)),
-            ("ambient-occlusion", Value::Bool(true)),
-            ("depth-prepass", Value::Bool(true)),
-            ("screen-space-global-illumination", Value::Bool(gi)),
-            ("ssgi-occlusion", Value::Float(occlusion)),
+        authored.children_mut()[0].write_inputs([
+            ("shadows", xrack_runtime::PropertyValue::Bool(true)),
+            (
+                "ambient-occlusion",
+                xrack_runtime::PropertyValue::Bool(true),
+            ),
+            ("depth-prepass", xrack_runtime::PropertyValue::Bool(true)),
+            (
+                "screen-space-global-illumination",
+                xrack_runtime::PropertyValue::Bool(gi),
+            ),
+            (
+                "ssgi-occlusion",
+                xrack_runtime::PropertyValue::Float(occlusion),
+            ),
         ]);
         let expected = draw(&mut renderer, &authored)?;
         assert!(pixels == expected, "native feature mismatch in case {i}");
     }
     drop(_gi);
-    registered.children[0].set_property(
-        "render-extensions",
-        Value::StringList(vec!["test/gi".into()]),
-    );
+    registered.children_mut()[0].write_input("render-extensions", vec!["test/gi".to_owned()]);
     let baseline = draw(&mut renderer, &registered)?;
     let live = register_render_feature("test/gi", RenderFeature::global_illumination(true))?;
     let before = renderer.scene_draw_stats().screen_indirect_resolves;
@@ -1607,11 +1597,11 @@ fn render_feature_geometry_path_is_view_local() -> Result<()> {
     )?;
     let mut window = scene(1, false);
     camera(&mut window, 0., false);
-    window.children[0].set_property("model", single_triangle()?);
+    window.children_mut()[0].write_input("model", single_triangle()?);
     check_geometry_path(renderer, window)
 }
 
-fn single_triangle() -> Result<Value> {
+fn single_triangle() -> Result<xrack_runtime::PropertyValue> {
     use xrack_runtime::{
         VecModel,
         scene3d::{SceneGeometryInput, SceneNodeDefinition, model_nodes},
@@ -1635,7 +1625,7 @@ fn single_triangle() -> Result<Value> {
         }
         .prepare(|_| None, true)
     });
-    Ok(Value::SceneObjects(model))
+    Ok(xrack_runtime::PropertyValue::SceneObjects(model))
 }
 
 fn check_geometry_path(mut renderer: Renderer, mut window: Node) -> Result<()> {
@@ -1646,10 +1636,7 @@ fn check_geometry_path(mut renderer: Renderer, mut window: Node) -> Result<()> {
     let expected = draw(&mut renderer, &window)?;
     assert!(expected.chunks_exact(4).any(|p| p != &expected[..4]));
     let mut hybrid = window.clone();
-    hybrid.children[0].set_property(
-        "render-extensions",
-        Value::StringList(vec!["test/hybrid".into()]),
-    );
+    hybrid.children_mut()[0].write_input("render-extensions", vec!["test/hybrid".to_owned()]);
     let before = renderer.scene_draw_stats().gpu_triangle_batches;
     assert!(draw(&mut renderer, &hybrid)? == expected);
     let after = renderer.scene_draw_stats().gpu_triangle_batches;
@@ -1658,10 +1645,13 @@ fn check_geometry_path(mut renderer: Renderer, mut window: Node) -> Result<()> {
     assert_eq!(renderer.scene_draw_stats().gpu_triangle_batches, after);
     // The screen-lighting MRTs consume the same single-sample color indices.
     for scene in [&mut window, &mut hybrid] {
-        scene.children[0].set_properties([
-            ("screen-space-global-illumination", Value::Bool(true)),
-            ("multisampling", Value::Bool(false)),
-            ("ray-tracing", Value::Bool(false)),
+        scene.children_mut()[0].write_inputs([
+            (
+                "screen-space-global-illumination",
+                xrack_runtime::PropertyValue::Bool(true),
+            ),
+            ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
+            ("ray-tracing", xrack_runtime::PropertyValue::Bool(false)),
         ]);
     }
     let baseline = draw(&mut renderer, &window)?;
@@ -1793,10 +1783,7 @@ fn feature_graph_executes_registered_views_and_scoped_native_callbacks() -> Resu
     assert_eq!(plan.passes.last().unwrap().name, "finish");
     let _reg = register_render_plugin("custom/typed", feature)?;
     let mut root = scene(3, false);
-    root.children[0].set_property(
-        "render-extensions",
-        Value::StringList(vec!["custom/typed".into()]),
-    );
+    root.children_mut()[0].write_input("render-extensions", vec!["custom/typed".to_owned()]);
     for i in 0..2 {
         events.borrow_mut().clear();
         camera(&mut root, i as f64, false);
@@ -1912,21 +1899,18 @@ fn render_feature_native_plugin_and_view_quality() -> Result<()> {
     let mut renderer = setup()?;
     renderer.set_render_quality(RenderQuality::Native);
     let mut root = scene(256, false);
-    let view = &mut root.children[0];
-    view.set_property("width", Length(1280.).into());
-    view.set_property("height", Length(720.).into());
-    view.set_property(
-        "scene-tone-map",
-        Value::SceneToneMap(xrack_runtime::SceneToneMap::None),
-    );
-    view.set_property("ray-tracing", Value::Bool(true));
-    view.set_property(
+    let view = &mut root.children_mut()[0];
+    view.write_input("width", Length(1280.));
+    view.write_input("height", Length(720.));
+    view.write_input("scene-tone-map", xrack_runtime::SceneToneMap::None);
+    view.write_input("ray-tracing", true);
+    view.write_input(
         "render-extensions",
-        Value::StringList(vec![
-            "test/plugin".into(),
-            "test/bloom".into(),
-            "test/ray-off".into(),
-        ]),
+        vec![
+            "test/plugin".to_owned(),
+            "test/bloom".to_owned(),
+            "test/ray-off".to_owned(),
+        ],
     );
     let input = Interaction::default();
     let (shot, report) =
@@ -1938,15 +1922,15 @@ fn render_feature_native_plugin_and_view_quality() -> Result<()> {
     assert_eq!(renderer.scene_draw_stats().ray_frames, 0);
     assert!(renderer.scene_draw_stats().bloom_passes > 0);
     let mut plain = root.clone();
-    plain.children[0].remove_property("render-extensions");
-    plain.children[0].set_properties([
-        ("ray-tracing", Value::Bool(false)),
-        ("bloom", Value::Bool(true)),
+    plain.children_mut()[0].remove_input("render-extensions");
+    plain.children_mut()[0].write_inputs([
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(false)),
+        ("bloom", xrack_runtime::PropertyValue::Bool(true)),
     ]);
     assert!(renderer.snapshot(&plain, 1280, 720, 1., &input)?.rgba == actual);
-    root.children[0].set_property(
+    root.children_mut()[0].write_input(
         "render-extensions",
-        Value::StringList(vec!["test/quality".into(), "test/ray-off".into()]),
+        vec!["test/quality".to_owned(), "test/ray-off".to_owned()],
     );
     let (shot, report) =
         crate::measure_render_features(|| renderer.snapshot(&root, 1280, 720, 1., &input));
@@ -1966,10 +1950,7 @@ fn render_feature_native_plugin_and_view_quality() -> Result<()> {
         Ok("off" | "0")
     ) {
         let _ray = register_render_feature("test/ray-on", RenderFeature::ray_tracing(true))?;
-        plain.children[0].set_property(
-            "render-extensions",
-            Value::StringList(vec!["test/ray-on".into()]),
-        );
+        plain.children_mut()[0].write_input("render-extensions", vec!["test/ray-on".to_owned()]);
         let (shot, report) =
             crate::measure_render_features(|| renderer.snapshot(&plain, 1280, 720, 1., &input));
         shot?;
@@ -2048,14 +2029,16 @@ fn rdg_forward_world_depth_rebinds_when_the_viewport_resizes() -> Result<()> {
             ..Default::default()
         })?;
         let mut root = screen::lit_scene(w, h, false)?;
-        root.children[0].set_properties([
-            ("scene-hdr", Value::Bool(true)),
-            ("multisampling", Value::Bool(false)),
-            ("fxaa", Value::Bool(false)),
-            ("bloom", Value::Bool(false)),
+        root.children_mut()[0].write_inputs([
+            ("scene-hdr", xrack_runtime::PropertyValue::Bool(true)),
+            ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
+            ("fxaa", xrack_runtime::PropertyValue::Bool(false)),
+            ("bloom", xrack_runtime::PropertyValue::Bool(false)),
             (
                 "render-extensions",
-                Value::StringList(vec![world.name().into()]),
+                xrack_runtime::PropertyValue::StringList(std::rc::Rc::new(vec![
+                    world.name().into(),
+                ])),
             ),
         ]);
         camera(&mut root, i as f64 * 3., true);
@@ -2241,7 +2224,7 @@ fn render_feature_fog_and_voxel_resume() -> Result<()> {
     let mut root = scene(32, false);
     // Ray sampling changes between frames even with accumulation disabled.
     // Compare the two raster fog paths with the same deterministic lighting.
-    root.children[0].set_property("ray-tracing", Value::Bool(false));
+    root.children_mut()[0].write_input("ray-tracing", false);
     let input = Interaction::default();
     let clean = renderer.snapshot(&root, 640, 360, 1., &input)?.rgba;
     let fog = RecordValue::new(
@@ -2256,15 +2239,15 @@ fn render_feature_fog_and_voxel_resume() -> Result<()> {
         .map(|(k, v)| (k.to_owned(), v))
         .collect(),
     );
-    root.children[0].set_property(
+    root.children_mut()[0].write_input(
         "fog-volumes",
-        Value::SceneFogVolumes(record_fog_volumes(&RecordList::new("Fog", vec![fog]))),
+        xrack_runtime::PropertyValue::SceneFogVolumes(record_fog_volumes(&RecordList::new(
+            "Fog",
+            vec![fog],
+        ))),
     );
     assert!(renderer.snapshot(&root, 640, 360, 1., &input)?.rgba != clean);
-    root.children[0].set_property(
-        "render-extensions",
-        Value::StringList(vec!["test/fog".into()]),
-    );
+    root.children_mut()[0].write_input("render-extensions", vec!["test/fog".to_owned()]);
     let (off, report) =
         crate::measure_render_features(|| renderer.snapshot(&root, 640, 360, 1., &input));
     let off = off?.rgba;
@@ -2292,14 +2275,14 @@ fn render_feature_fog_and_voxel_resume() -> Result<()> {
         history: 0.7,
         ..Default::default()
     })?;
-    root.children[0].remove_property("fog-volumes");
+    root.children_mut()[0].remove_input("fog-volumes");
     for (i, name) in ["test/off", "test/on", "test/off", "test/on"]
         .into_iter()
         .enumerate()
     {
-        root.children[0].set_property(
+        root.children_mut()[0].write_input(
             "render-extensions",
-            Value::StringList(vec![world.name().into(), name.into()]),
+            vec![world.name().into(), String::from(name)],
         );
         let before = world.statistics().probe_updates;
         let (shot, report) = crate::rdg::capture(|| renderer.snapshot(&root, 640, 360, 1., &input));
@@ -2361,8 +2344,8 @@ fn shared_skin_batches_recheck_live_poses_and_preserve_pixels() -> Result<()> {
     let mesh = skinned_triangle()?;
     let mut window = scene(2, false);
     camera(&mut window, 0., false);
-    window.children[0].set_property("camera-orthographic-height", Value::Float(12.));
-    window.children[0].set_property("camera-pitch", Value::Float(0.));
+    window.children_mut()[0].write_input("camera-orthographic-height", 12.);
+    window.children_mut()[0].write_input("camera-pitch", 0.);
     let mut actual = setup()?;
     let mut baseline = setup()?;
     baseline.use_reference_batches()?;
@@ -2403,7 +2386,8 @@ fn shared_skin_batches_recheck_live_poses_and_preserve_pixels() -> Result<()> {
         });
         assert_eq!(model.objects().len(), 160);
         assert!(model.objects().iter().all(|o| o.skin_palette().is_some()));
-        window.children[0].set_property("model", Value::SceneObjects(model));
+        window.children_mut()[0]
+            .write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
         let input = Interaction::default();
         let a = actual.scene_draw_stats().color_draws;
         let b = baseline.scene_draw_stats().color_draws;
@@ -2457,26 +2441,23 @@ fn game_window_handoff_preserves_hud_pixels_and_timing() -> Result<()> {
         view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
     });
     let mut root = scene(4096, false);
-    let view = &mut root.children[0];
-    view.set_property("width", Length(1280.).into());
-    view.set_property("height", Length(832.).into());
-    view.set_property("cache-rendering", Value::Bool(false));
+    let view = &mut root.children_mut()[0];
+    view.write_input("width", Length(1280.));
+    view.write_input("height", Length(832.));
+    view.write_input("cache-rendering", false);
     let mut hud = Node::new("Rectangle", None);
-    hud.set_property("width", Length(64.).into());
-    hud.set_property("height", Length(32.).into());
-    hud.set_property("color", Value::Color(Color(0xe82d50ff)));
-    root.children.push(hud);
+    hud.write_input("width", Length(64.));
+    hud.write_input("height", Length(32.));
+    hud.write_input("color", Color(0xe82d50ff));
+    root.push_child(hud);
     let input = Interaction::default();
     for yaw in [2., 5., -2., 7., 12.] {
         // Start with an untimed HDR frame. Its terminal transform belongs
         // to the worker. Later frames must preserve the timing path.
         let hdr = yaw == 2.;
         renderer.set_lod_timing_enabled(!hdr);
-        root.children[0].set_property("scene-hdr", Value::Bool(hdr));
-        root.children[0].set_property(
-            "scene-brightness",
-            Value::Float(if hdr { 0.86 } else { 1. }),
-        );
+        root.children_mut()[0].write_input("scene-hdr", hdr);
+        root.children_mut()[0].write_input("scene-brightness", if hdr { 0.86 } else { 1. });
         camera(&mut root, yaw, true);
         let layout = Rc::new(renderer.layout_with_input(&root, Size::new(1280., 832.), &input));
         let expected =
@@ -2557,8 +2538,10 @@ fn standalone_sprites_keep_the_resident_table_and_match_cold_draws() -> Result<(
     let mut window = table_scene(&table, 0., 0., 1., Color(0xffffffff));
     // Ray tracing consumes the full live geometry and deliberately opts out
     // of resident table replay, even on hardware where it is the default.
-    window.children[0].set_property("ray-tracing", Value::Bool(false));
-    let Some(Value::SceneObjects(model)) = window.children[0].properties.get("model") else {
+    window.children_mut()[0].write_input("ray-tracing", false);
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+        window.children[0].properties.get("model")
+    else {
         panic!("model");
     };
     assert!(model.table_projection().is_some(), "table did not project");
@@ -2569,9 +2552,9 @@ fn standalone_sprites_keep_the_resident_table_and_match_cold_draws() -> Result<(
     }
     .prepare(|_, _| None, |_, _, _| None, |_| None)
     .unwrap();
-    window.children[0].set_property(
+    window.children_mut()[0].write_input(
         "particle-emitters",
-        Value::SceneParticleEmitters(vec![emitter].into()),
+        xrack_runtime::PropertyValue::SceneParticleEmitters(vec![emitter].into()),
     );
     let input = Interaction::default();
     assert!(!crate::scene3d::particles::needs_live_geometry(
@@ -2579,7 +2562,7 @@ fn standalone_sprites_keep_the_resident_table_and_match_cold_draws() -> Result<(
     ));
     for (yaw, time) in [(1., 0.25), (2., 0.5), (3., 0.6)] {
         camera(&mut window, yaw, true);
-        window.children[0].set_property("particle-time", Value::Float(time));
+        window.children_mut()[0].write_input("particle-time", time);
         let actual = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
         let expected = setup()?.snapshot(&window, 640, 360, 1., &input)?.rgba;
         assert!(actual == expected, "sprite and table mismatch at yaw {yaw}");
@@ -2650,22 +2633,18 @@ fn benchmark_adaptive_scene() -> Result<()> {
     }
     let mut window = scene(2048, false);
     let mut hud = Node::new("Rectangle", None);
-    hud.properties.insert("width", Length(128.).into());
-    hud.properties.insert("height", Length(32.).into());
-    hud.properties
-        .insert("color", Value::Color(Color(0xe82d50ff)));
-    window.children.push(hud);
+    hud.write_input("width", Length(128.));
+    hud.write_input("height", Length(32.));
+    hud.write_input("color", Color(0xe82d50ff));
+    window.push_child(hud);
     let input = Interaction::default();
     for (width, height) in [(1920u32, 1080u32), (3840, 2160)] {
-        let view = &mut window.children[0];
-        view.set_property("width", Length(width as f64).into());
-        view.set_property("height", Length(height as f64).into());
-        view.set_property("cache-rendering", Value::Bool(false));
-        view.set_property("ray-tracing", Value::Bool(false));
-        view.set_property(
-            "render-extensions",
-            Value::StringList(vec!["bench/blur".into()]),
-        );
+        let view = &mut window.children_mut()[0];
+        view.write_input("width", Length(width as f64));
+        view.write_input("height", Length(height as f64));
+        view.write_input("cache-rendering", false);
+        view.write_input("ray-tracing", false);
+        view.write_input("render-extensions", vec!["bench/blur".to_owned()]);
         let target = engines[0].device.create_texture(&wgpu::TextureDescriptor {
             label: Some("RDG offscreen scene"),
             size: wgpu::Extent3d {
@@ -2688,7 +2667,7 @@ fn benchmark_adaptive_scene() -> Result<()> {
         ];
         let mut windows = [window.clone(), window.clone()];
         for (w, name) in windows.iter_mut().zip(names) {
-            w.children[0].set_property("render-extensions", Value::StringList(vec![name.into()]));
+            w.children_mut()[0].write_input("render-extensions", vec![String::from(name)]);
         }
         let frames = std::env::var("XRACK_RDG_SCENE_FRAMES")
             .ok()
@@ -2871,13 +2850,10 @@ fn specialization_unifies_ao_and_plugin_without_inspector() -> Result<()> {
     // AO runs at half resolution and requires at least 512² depth samples.
     let (w, h) = (1280, 864);
     let (mut root, models) = moving_ao_scene(w, h);
-    root.children[0].set_property(
-        "render-extensions",
-        Value::StringList(vec!["test/overlay".into()]),
-    );
+    root.children_mut()[0].write_input("render-extensions", vec!["test/overlay".to_owned()]);
     let mut issued = 0;
     for frame in 0..160 {
-        root.children[0].set_property("model", models[frame % 2].clone());
+        root.children_mut()[0].write_input("model", models[frame % 2].clone());
         renderer.snapshot(&root, w, h, 1., &input)?;
         let observations = renderer.specialization_feedback();
         let total: u32 = observations.iter().map(|v| v.accepted).sum();
@@ -2923,7 +2899,7 @@ fn specialization_unifies_ao_and_plugin_without_inspector() -> Result<()> {
     assert!(report.html().contains("test overlay"));
     let mut reference = setup()?;
     reference.set_render_quality(crate::RenderQuality::Native);
-    root.children[0].set_property("render-extensions", Value::StringList(vec![]));
+    root.children_mut()[0].write_input("render-extensions", Vec::<String>::new());
     let original = reference.snapshot(&root, w, h, 1., &input)?.rgba;
     assert!(original == pixels, "adaptive output changed");
     if let Some(dir) = std::env::var_os("XRACK_SPECIALIZATION_REPORT") {
@@ -2993,23 +2969,26 @@ fn transparent_overlay(ctx: &crate::SceneExtensionRender<'_>) -> wgpu::RenderPip
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn moving_ao_scene(w: u32, h: u32) -> (Node, [Value; 2]) {
+fn moving_ao_scene(w: u32, h: u32) -> (Node, [xrack_runtime::PropertyValue; 2]) {
     let mut root = scene(360, false);
-    root.children[0].set_properties([
+    root.children_mut()[0].write_inputs([
         ("width", Length(w as f64).into()),
         ("height", Length(h as f64).into()),
-        ("ambient-occlusion", Value::Bool(true)),
-        ("ao-softness", Value::Float(0.)),
-        ("ray-tracing", Value::Bool(false)),
-        ("shadows", Value::Bool(false)),
-        ("cache-rendering", Value::Bool(false)),
+        (
+            "ambient-occlusion",
+            xrack_runtime::PropertyValue::Bool(true),
+        ),
+        ("ao-softness", xrack_runtime::PropertyValue::Float(0.)),
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(false)),
+        ("shadows", xrack_runtime::PropertyValue::Bool(false)),
+        ("cache-rendering", xrack_runtime::PropertyValue::Bool(false)),
     ]);
     let models = [false, true].map(|moved| {
         scene(360, moved).children[0]
             .properties
             .get("model")
+            .map(xrack_runtime::PropertyRef::to_input)
             .unwrap()
-            .clone()
     });
     (root, models)
 }
@@ -3041,7 +3020,7 @@ fn benchmark_common_ao() -> Result<()> {
     let (mut root, models) = moving_ao_scene(width, height);
     let input = Interaction::default();
     // Create both SceneGpu instances without enrolling either AO policy.
-    root.children[0].set_property("ambient-occlusion", Value::Bool(false));
+    root.children_mut()[0].write_input("ambient-occlusion", false);
     for engine in &mut engines {
         engine.set_render_quality(crate::RenderQuality::Native);
         engine.snapshot(&root, width, height, 1., &input)?;
@@ -3053,7 +3032,7 @@ fn benchmark_common_ao() -> Result<()> {
         .unwrap()
         .occlusion
         .fixed_incremental();
-    root.children[0].set_property("ambient-occlusion", Value::Bool(true));
+    root.children_mut()[0].write_input("ambient-occlusion", true);
     let target = engines[0].device.create_texture(&wgpu::TextureDescriptor {
         label: Some("AO benchmark"),
         size: wgpu::Extent3d {
@@ -3075,7 +3054,7 @@ fn benchmark_common_ao() -> Result<()> {
         crate::GpuPassCapture::default(),
     ];
     for round in 0..128 {
-        root.children[0].set_property("model", models[1 - round % 2].clone());
+        root.children_mut()[0].write_input("model", models[1 - round % 2].clone());
         let first = (round + rotation) % 2;
         for i in [first, 1 - first] {
             let renderer = &mut engines[i];
@@ -3123,7 +3102,7 @@ fn benchmark_common_ao() -> Result<()> {
             .iter()
             .any(|v| v.family == "ambient occlusion" && v.settled)
     );
-    root.children[0].set_property("model", models[1].clone());
+    root.children_mut()[0].write_input("model", models[1].clone());
     let reference = engines[0].snapshot(&root, width, height, 1., &input)?.rgba;
     assert!(
         engines[1].snapshot(&root, width, height, 1., &input)?.rgba == reference,

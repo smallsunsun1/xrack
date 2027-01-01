@@ -123,27 +123,14 @@ pub type Session = CompilerSession<Native>;
 #[derive(Default)]
 pub struct Native {
     warnings: Vec<String>,
-    single_use: bool,
     times: BTreeMap<&'static str, u128>,
     codegen: codegen::units::ComponentCache,
     lowering: mlir::LoweringCache,
-    optimized: mlir::OptimizationCache,
 }
 
 impl Session {
-    /// Skip building snapshots for command-line invocations with no next request.
-    pub fn single_use() -> Self {
-        let mut session = Self::default();
-        session.backend.single_use = true;
-        session
-    }
-
     pub fn timings_us(&self) -> &BTreeMap<&'static str, u128> {
         &self.backend.times
-    }
-
-    pub fn reused_optimization(&self) -> bool {
-        self.backend.optimized.hit()
     }
 
     pub fn reused_lowering(&self) -> &BTreeSet<String> {
@@ -194,6 +181,10 @@ impl Session {
         native: Option<NativeOutput<'_>>,
     ) -> Result<Compilation, CompilerError> {
         self.backend.warnings.clear();
+        if let Some(cache) = &mut self.optimized {
+            cache.reset_hit();
+        }
+        self.backend.lowering.reset_reuse();
         self.backend.times.clear();
         let mut start = std::time::Instant::now();
         let mut mark = |stage| {
@@ -204,30 +195,29 @@ impl Session {
         };
         let entry = Path::new(filename);
         let specs = declared_units(entry, options.units)?;
-        let mut doc = self.cache.resolve_modular(source, entry, sources)?;
+        let mut doc = self
+            .frontend
+            .resolve(source, entry, ir::SourceContext::Modular(sources))?;
         select_component(&mut doc, options.component)?;
         mark("resolve");
-        let raw = if self.backend.single_use {
-            lower_raw(&doc, filename)?
+        let checked = self
+            .frontend
+            .analyze(&doc)
+            .map_err(|diagnostics| frontend_error(filename, diagnostics))?;
+        let raw = if self.optimized.is_none() {
+            mlir::lower_checked(&checked, filename)
         } else {
-            self.backend
-                .lowering
-                .lower(&doc, filename)
-                .map_err(|diagnostics| CompilerError::Diagnostics {
-                    filename: filename.into(),
-                    diagnostics,
-                })?
-        };
+            self.backend.lowering.lower(&checked, filename)
+        }
+        .map_err(|diagnostics| frontend_error(filename, diagnostics))?;
         mark("lower");
-        let (module, translations) =
-            xrack_resources::prepare_module_with(raw, entry, assets, &BTreeMap::new(), |module| {
-                if self.backend.single_use {
-                    module.optimize()
-                } else {
-                    self.backend.optimized.optimize(module)
-                }
-            })
-            .map_err(prepare_error)?;
+        let (module, translations) = prepare_resolved(
+            raw,
+            entry,
+            assets,
+            &BTreeMap::new(),
+            self.optimized.as_mut(),
+        )?;
         mark("optimize");
         let plan = if let Some(count) = options.panel_shards {
             if !separate_values || !panels.is_empty() || !specs.is_empty() {
@@ -272,7 +262,9 @@ impl Session {
             plan,
             options.pack,
             pack,
-            (!self.backend.single_use).then_some(&mut self.backend.codegen),
+            self.optimized
+                .is_some()
+                .then_some(&mut self.backend.codegen),
         )
         .map_err(CompilerError::Codegen)?;
         if let Some(destination) = native.filter(|config| config.runtime_values) {

@@ -5,7 +5,9 @@ use super::*;
 use std::cmp::Reverse;
 
 impl FrameGraph {
-    /// Enumerate the kernels in declaration order with this graph's pass IDs.
+    /// Enumerate kernels understood by the queue planner, in pass order.
+    /// Reflected dispatches without a native translation run on the primary
+    /// queue and are absent here. Device capabilities further limit overlap.
     pub fn kernels(&self) -> impl Iterator<Item = ProducerSpec<'_>> {
         self.tasks.iter().enumerate().filter_map(|(pass, task)| {
             let (wgsl, grid) = task.kernel()?;

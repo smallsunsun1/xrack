@@ -360,6 +360,7 @@ fn rdg_scene_executes_compiler_permutation_before_an_external_encoder_cut() -> R
         [result.all(Access::ColorLoad)],
         true,
     );
+    let ids = [g.screen_pass(0), g.screen_pass(1), g.screen_pass(2)];
     let mut prefix = FrozenScene::new(g, result, 3, None);
     let encoder = || d.create_command_encoder(&Default::default());
     let mut enc = encoder();
@@ -373,7 +374,7 @@ fn rdg_scene_executes_compiler_permutation_before_an_external_encoder_cut() -> R
     .into_iter()
     .enumerate()
     {
-        let _phase = deferred::pure(name, i, 3);
+        let _phase = deferred::screen(name, ids[i], Some([i, 3]));
         let view = target.create_view(&Default::default());
         let _draw = timing::render_pass(
             &mut enc,

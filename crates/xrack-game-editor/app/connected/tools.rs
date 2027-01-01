@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 use xrack_game_editor as studio;
-use xrack_runtime::{Component, DynamicChildren, SceneScope};
+use xrack_runtime::{ComponentExt, DynamicChildren, SceneScope};
 
 #[derive(Clone)]
 pub(super) struct Bundle {

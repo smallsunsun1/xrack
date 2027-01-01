@@ -3,6 +3,8 @@ pub(crate) mod custom_item;
 pub use custom_item::custom_item_context;
 mod builtin;
 mod paint_node;
+mod typed;
+pub(crate) use typed::TypedItem;
 pub mod visual;
 pub(crate) use builtin::item;
 use paint_node::PaintUpdate;
@@ -476,82 +478,4 @@ pub(crate) enum ItemAction {
 pub(crate) fn baseline(node: &Node, size: Size, text: &mut dyn LayoutServices) -> f32 {
     let value = item(node.kind).baseline(node, size, text);
     if value.is_finite() { value } else { 0.0 }
-}
-
-pub(crate) trait Item {
-    fn baseline(&self, _node: &Node, _size: Size, _text: &mut dyn LayoutServices) -> f32 {
-        0.0
-    }
-
-    /// Whether a transform-only edit can reuse this item's measured bounds.
-    fn reuses_placement(&self) -> bool {
-        false
-    }
-
-    fn contains(&self, item: ItemRef<'_, '_>, point: Point) -> bool {
-        item.local_rect().contains(point)
-    }
-
-    fn size_policy(&self, _node: &Node) -> SizePolicy {
-        SizePolicy::FILL
-    }
-
-    fn menu(&self) -> Option<&dyn menu::MenuItem> {
-        None
-    }
-
-    fn drag_role(&self) -> Option<drag::DragRole> {
-        None
-    }
-
-    fn reserves_pointer_drag(&self, _node: &Node) -> bool {
-        false
-    }
-
-    fn reading_order(&self, _node: &Node, _count: usize) -> Option<Vec<usize>> {
-        None
-    }
-
-    fn layout(&self) -> ItemLayout {
-        ItemLayout::Absolute
-    }
-
-    fn focusable(&self, _node: &Node) -> bool {
-        false
-    }
-
-    fn focus_bounds(&self, item: ItemRef<'_, '_>) -> Option<Rect> {
-        item.layout.visible.then_some(item.layout.bounds)
-    }
-
-    fn hit_behavior(&self, _node: &Node) -> HitBehavior {
-        HitBehavior::Normal
-    }
-
-    fn measure(&self, cx: &mut MeasureContext<'_>) -> Metrics {
-        cx.intrinsic(Size::default())
-    }
-
-    fn arrange(&self, _cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
-        None
-    }
-
-    /// Opt in only for descriptors derived solely from this node's own
-    /// properties. The renderer still draws content using current resources
-    /// and layout. Delegates always consult the live interaction state.
-    fn node_only_descriptor(&self) -> bool {
-        false
-    }
-
-    /// Every family supplies a node. Use shared surfaces for structural
-    /// items and retain only geometry or resource data that can go stale.
-    fn update_paint_node(&self, cx: PaintUpdate<'_>) -> visual::ItemPaintNode;
-
-    /// Cheap classification for input, layout, damage and batch admission.
-    /// Every family must choose a role, including structural items.
-    fn paint_role(&self, node: &Node) -> ItemPaint;
-
-    fn event(&self, _item: ItemRef<'_, '_>, _event: ItemEvent) -> Option<ItemAction> {
-        None
-    }
 }

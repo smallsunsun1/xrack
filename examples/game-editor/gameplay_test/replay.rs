@@ -317,7 +317,7 @@ fn replay_seek_checks_the_prefix_and_preserves_the_previous_world_on_cancel_or_e
 fn replay_ruler_and_transport_emit_identical_requests_in_live_and_compiled_studio()
 -> Result<(), Box<dyn std::error::Error>> {
     use studio_ui::Studio;
-    use xrack_runtime::{Component, LocaleContext};
+    use xrack_runtime::LocaleContext;
     use xrack_testing::{Size, UiDriver};
     let path = "crates/xrack-game-editor/ui/studio.xr";
     let mut preview = xrack_compiler::prepare_preview(

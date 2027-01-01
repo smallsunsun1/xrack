@@ -19,7 +19,7 @@ use xrack_painter::{Canvas, Paint, Path, renderer::WGPURenderer};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Node, StyledLink, StyledRun, StyledText, TextHorizontalAlignment, TextOverflow, TextStyle,
-    TextVerticalAlignment, TextWrap, Value,
+    TextVerticalAlignment, TextWrap,
 };
 
 impl TextSystem {
@@ -553,23 +553,23 @@ impl LayoutCache {
         let selection = selection_geometry && selectable;
         let (family, weight, italic) = system.font_attributes(Some(node));
         let horizontal = match node.properties.get("horizontal-alignment") {
-            Some(Value::TextHorizontalAlignment(value)) => *value,
+            Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(value)) => *value,
             _ if matches!(node.kind, ItemKind::Label | ItemKind::StyledText) => {
                 TextHorizontalAlignment::Start
             }
             _ => TextHorizontalAlignment::Left,
         };
         let vertical = match node.properties.get("vertical-alignment") {
-            Some(Value::TextVerticalAlignment(value)) => *value,
+            Some(xrack_runtime::PropertyRef::TextVerticalAlignment(value)) => *value,
             _ => TextVerticalAlignment::Top,
         };
         let wrap = match node.properties.get("wrap") {
-            Some(Value::TextWrap(value)) => *value,
+            Some(xrack_runtime::PropertyRef::TextWrap(value)) => *value,
             _ if node.kind == ItemKind::Label => TextWrap::NoWrap,
             _ => TextWrap::WordWrap,
         };
         let overflow = match node.properties.get("overflow") {
-            Some(Value::TextOverflow(value)) => *value,
+            Some(xrack_runtime::PropertyRef::TextOverflow(value)) => *value,
             _ => TextOverflow::Clip,
         };
         let mut key = LayoutKey {
@@ -626,7 +626,7 @@ impl LayoutCache {
         if document.has_typography()
             || matches!(
                 node.properties.get("horizontal-alignment"),
-                Some(Value::TextHorizontalAlignment(
+                Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(
                     TextHorizontalAlignment::Justify
                 ))
             )
@@ -978,7 +978,7 @@ impl LayoutCache {
         )
         .ok()?;
         let mut suffix_node = node.clone();
-        suffix_node.properties.insert("text", suffix.clone().into());
+        suffix_node.write_input("text", suffix.clone());
         let (tail, lines) = layout(
             system,
             &suffix_node,

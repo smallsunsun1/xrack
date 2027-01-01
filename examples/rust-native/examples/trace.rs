@@ -26,8 +26,8 @@ fn area_material(ink: Color) -> PaintMaterial {
     }
 }
 
-/// Two adjacent trapezoids share their top and bottom vertices. Only a
-/// change to the sample buffer or the available size rebuilds this mesh.
+/// Adjacent trapezoids share their top and bottom vertices. A change
+/// to the number of samples or the available size rebuilds this mesh.
 fn area_mesh(
     points: &[[f32; 2]],
     baseline: f32,
@@ -78,21 +78,67 @@ struct Trace {
     previous: RefCell<Option<(Rc<Samples>, [f32; 2])>>,
 }
 
+fn point(index: usize, sample: f32, count: usize, [w, h]: [f32; 2]) -> [f32; 2] {
+    let last = count.saturating_sub(1).max(1) as f32;
+    [5. + (w - 10.) * index as f32 / last, h * (1. - sample)]
+}
+
+// The x positions and indices are fixed while the sample count and size
+// stay the same. Updating the area leaves the previous snapshot intact.
+fn edit_samples(node: &mut PaintNode, old: &Samples, next: &Samples, size: [f32; 2]) -> bool {
+    let count = next.values.len();
+    if old.values.len() != count {
+        return false;
+    }
+    for (i, (&before, &sample)) in old.values.iter().zip(&next.values).enumerate() {
+        if before == sample {
+            continue;
+        }
+        let [x, y] = point(i, sample, count, size);
+        let Some(CustomItemDrawing::Mesh { geometry, .. }) = node.get_mut(AREA) else {
+            return false;
+        };
+        let v = PaintVertex::new(x, y).with_uv(y / size[1].max(1.), 0.);
+        if geometry.update_vertices(2 * i, &[v]).is_err() {
+            return false;
+        }
+        let Some(CustomItemDrawing::Polyline { points, .. }) = node.get_mut(LINE) else {
+            return false;
+        };
+        let Some(p) = points.get_mut(i) else {
+            return false;
+        };
+        *p = [x, y];
+        let Some(CustomItemDrawing::Circles { circles, .. }) = node.get_mut(MARKERS) else {
+            return false;
+        };
+        let Some(dot) = circles.get_mut(i) else {
+            return false;
+        };
+        dot[1] = y;
+    }
+    true
+}
+
 impl CustomItem for Trace {
     fn update_paint_node(&self, cx: PaintNodeContext<'_>, node: &mut PaintNode) {
         let data = self.samples.shared();
         let size = [cx.bounds.width, cx.bounds.height];
         let ink = if self.alternate.get() { PURPLE } else { TEAL };
-        if self
+        let current = self
             .previous
             .borrow()
             .as_ref()
-            .is_some_and(|(old, bounds)| Rc::ptr_eq(old, &data) && *bounds == size)
-            && node.len() == MARKERS + 1
-        {
+            .is_some_and(|(old, bounds)| {
+                *bounds == size
+                    && node.len() == MARKERS + 1
+                    && (Rc::ptr_eq(old, &data) || edit_samples(node, old, &data, size))
+            });
+        if current {
             node.set_material(AREA, area_material(ink));
             node.set_color(LINE, ink);
             node.set_color(MARKERS, ink);
+            self.previous.replace(Some((data, size)));
             return;
         }
         let [w, h] = size;
@@ -103,12 +149,11 @@ impl CustomItem for Trace {
                 Color(0xd5e3dcff),
             );
         }
-        let n = data.values.len().saturating_sub(1).max(1) as f32;
         let points: Vec<_> = data
             .values
             .iter()
             .enumerate()
-            .map(|(i, v)| [5. + (w - 10.) * i as f32 / n, h * (1. - v)])
+            .map(|(i, &v)| point(i, v, data.values.len(), size))
             .collect();
         let Ok(area) = area_mesh(&points, h) else {
             return;
@@ -215,4 +260,64 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
     xrack::run(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xrack::{GeometryHandle, ItemKind, Node};
+
+    #[test]
+    fn tint_shares_the_area_and_changed_samples_keep_the_mesh_stream() {
+        let samples_in = Property::new(samples(false));
+        let ink = Property::new(false);
+        let control: Rc<dyn CustomItem> = Rc::new(Trace {
+            samples: samples_in.clone(),
+            alternate: ink.clone(),
+            previous: RefCell::default(),
+        });
+        let handle = GeometryHandle::default();
+        let mut scene = Node::new(ItemKind::CustomItem, None);
+        scene.set_geometry_handle(&handle);
+        let mut draw = |revision, width| {
+            scene.write_input("revision", revision);
+            scene.with_custom_item_paint(&control, [width, 192.], true, 2., |paint, _| {
+                let CustomItemDrawing::Mesh { geometry, material } = &paint.drawings()[AREA] else {
+                    panic!("missing trace mesh")
+                };
+                let CustomItemDrawing::Polyline { points, .. } = &paint.drawings()[LINE] else {
+                    panic!("missing line")
+                };
+                let CustomItemDrawing::Circles { circles, .. } = &paint.drawings()[MARKERS] else {
+                    panic!("missing markers")
+                };
+                for (i, &p) in points.iter().enumerate() {
+                    assert_eq!(geometry.vertices()[i * 2].position, p);
+                    assert_eq!(&circles[i][..2], &p);
+                }
+                (geometry.clone(), material.clone())
+            })
+        };
+        let first = draw(0_i64, 596.);
+        ink.set(true);
+        let tinted = draw(1, 596.);
+        assert_ne!(first.1, tinted.1);
+        assert!(first.0.shares_storage_with(&tinted.0));
+        let mut data = samples(false);
+        data.values[3] = 0.25;
+        samples_in.set(data);
+        let patch = draw(2, 596.);
+        assert_eq!(first.0.stream_id(), patch.0.stream_id());
+        assert_eq!(first.0.indices(), patch.0.indices());
+        assert_ne!(first.0.vertices()[6], patch.0.vertices()[6]);
+        assert_eq!(first.0.vertices()[6], tinted.0.vertices()[6]);
+        samples_in.set(samples(true));
+        let changed = draw(3, 596.);
+        assert_eq!(first.0.stream_id(), changed.0.stream_id());
+        assert_ne!(draw(4, 600.).0.stream_id(), changed.0.stream_id());
+        let mut shorter = samples(true);
+        shorter.values.pop();
+        samples_in.set(shorter);
+        assert_eq!(draw(5, 600.).0.vertex_count(), changed.0.vertex_count() - 2);
+    }
 }

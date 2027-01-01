@@ -2,7 +2,7 @@
 use super::{
     archive::{Kind, Pack},
     bad,
-    wire::{Decoder, Encoder, Wire, choices, fields},
+    wire::Decoder,
 };
 use std::{
     collections::BTreeMap,
@@ -13,10 +13,6 @@ use xrack_runtime::{
     EmbeddedFonts, Image, ImageAnimation, ImageAnimationFrame, ImageFormat, TranslationCatalog,
     scene3d::*,
 };
-
-choices!(SkyUniformType {0=>Bool,1=>Int,2=>Uint,3=>Float,4=>Vec2,5=>Vec3,6=>Vec4,7=>Mat3});
-fields!(SkyUniformField { name, kind });
-choices!(ImageFormat {0=>Png,1=>Svg,2=>Rgba8});
 
 pub(super) struct Picture {
     size: [u32; 2],
@@ -95,14 +91,13 @@ pub(super) enum Value {
     Fonts(Vec<Vec<u8>>, OnceLock<Vec<&'static [u8]>>),
     Translations(String, BTreeMap<String, String>),
     Values(super::AotValues),
-    File(Vec<u8>),
 }
 
 impl Value {
     pub fn read(kind: Kind, bytes: Vec<u8>) -> Result<Self> {
         let mut r = Decoder::new(&bytes);
         let v = match kind {
-            Kind::File => return Ok(Self::File(bytes)),
+            Kind::File => return Err(bad("expected a typed view resource")),
             Kind::Mesh => Self::Mesh(r.field()?),
             Kind::Texture => {
                 if r.field()? {

@@ -148,6 +148,34 @@ fn leading_local_style_and_email_autolinks_survive_safe_html_export() {
 }
 
 #[test]
+fn markdown_literals_share_markup_validation_with_the_document_importer() {
+    for source in [
+        "**Read** <a name='here'></a><u>now</u>",
+        "<table><tr><td>One</td><td>Two</td></tr></table>",
+        "<p style='text-align:right'>Indexed <strong>value</strong></p>",
+    ] {
+        let literal = StyledText::from_markdown(source).unwrap();
+        let hosted = StyledText::from_markdown_with_inline_images(source, |_| {
+            panic!("unexpected image in {source}")
+        })
+        .unwrap();
+        assert_eq!(literal, hosted, "{source}");
+    }
+    for source in [
+        "<img src='unresolved.png'>",
+        "<script>unsupported</script>",
+        "<div><strong>unfinished",
+    ] {
+        assert!(StyledText::from_markdown(source).is_err(), "{source}");
+        assert!(
+            StyledText::from_markdown_with_inline_images(source, |_| Err("missing".into()))
+                .is_err(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn qt_selections_may_use_a_table_in_place_of_either_or_both_fragment_markers() {
     let table = "<table style='float:left'><tr><td><p>A</p></td></tr></table>";
     let paste = |body: &str, plain: &str| {

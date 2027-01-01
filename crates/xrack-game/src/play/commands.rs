@@ -134,6 +134,7 @@ impl SceneSystems {
         campaign: Option<&Campaign>,
         event: &GameplayCommand,
     ) -> io::Result<()> {
+        crate::app::check_committed_world(world)?;
         event.validate()?;
         Commands {
             world,

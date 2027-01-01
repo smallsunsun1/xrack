@@ -233,17 +233,14 @@ fn workspace_search_and_auto_import_use_indexed_exports_and_unsaved_names() {
             &format!("{}export component", edit["newText"].as_str().unwrap()),
         )
         .replace("car\r\n", "CardView {}\r\n");
-    let entry = xrack_parser::parse(&edited).unwrap();
     let buffers = BTreeMap::from([(widgets, "export component CardView inherits Rectangle {}")]);
-    let document = xrack_ir::modules::resolve_document(
-        entry,
-        &root.join("app.xr"),
-        None,
-        &buffers,
-        &mut BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let document = xrack_ir::FrontendSession::single_use()
+        .resolve(
+            &edited,
+            &root.join("app.xr"),
+            xrack_ir::SourceContext::Editor(buffers),
+        )
+        .unwrap();
     assert!(xrack_ir::semantic::resolve_symbols(&document).is_ok());
     std::fs::remove_dir_all(root).unwrap();
 }

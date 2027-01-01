@@ -153,6 +153,60 @@ fn native_tape_uses_the_same_commands_and_stable_placement_ids()
 }
 
 #[test]
+fn presentation_errors_finish_actor_events_but_never_mask_a_script_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    struct Host {
+        scene: SceneWorld,
+        commits: usize,
+        actor_ticks: Vec<u64>,
+        reject: bool,
+    }
+    impl SceneHost for Host {
+        fn access(&mut self) -> SceneAccess<'_> {
+            self.scene.access()
+        }
+        fn simulate(&mut self) -> Result<(), GameError> {
+            self.scene.app.step()?;
+            Err(GameError::Presentation("frame rejected".into()))
+        }
+        fn actor_events(&mut self) -> Result<(), GameError> {
+            self.actor_ticks.push(self.scene.clock().tick);
+            if self.reject {
+                return Err(GameError::Host("actor failed".into()));
+            }
+            Ok(())
+        }
+        fn committed(&mut self) -> Result<(), GameError> {
+            self.commits += 1;
+            Ok(())
+        }
+    }
+    let mut host = Host {
+        scene: SceneWorld::start(&arena()?, &modules()?)?,
+        commits: 0,
+        actor_ticks: Vec::new(),
+        reject: false,
+    };
+    assert!(matches!(
+        step_scene(&mut host),
+        Err(GameError::Presentation(_))
+    ));
+    assert_eq!(host.scene.clock().tick, 1);
+    assert_eq!(host.actor_ticks, [1]);
+    assert_eq!(host.commits, 1);
+    assert!(!host.scene.app.failed());
+    host.reject = true;
+    assert!(
+        matches!(step_scene(&mut host), Err(GameError::Host(message)) if message == "actor failed")
+    );
+    assert_eq!(host.scene.clock().tick, 1);
+    assert_eq!(host.commits, 1);
+    assert_eq!(host.actor_ticks, [1, 2]);
+    assert!(host.scene.app.failed());
+    Ok(())
+}
+
+#[test]
 fn host_cannot_skip_a_tick_and_publish_actor_events() -> Result<(), Box<dyn std::error::Error>> {
     struct BadHost(SceneWorld);
     impl SceneHost for BadHost {
@@ -286,7 +340,7 @@ fn native_session_owns_trial_injection_branching_and_failure_pause()
         branch.step_checked()?;
         assert_eq!(branch.finish_recording()?.ticks(), 2);
         let mut changed = SceneWorld::start(&map, &modules)?;
-        changed.replay_actions("arena", tape)?;
+        changed.replay_actions("arena", tape.clone())?;
         let foe = changed.layer.entity(2).unwrap();
         // Values above maximum health are clamped by the combat timer.
         changed.app.world.get_mut::<Vitals>(foe).unwrap().health /= 2;
@@ -298,6 +352,22 @@ fn native_session_owns_trial_injection_branching_and_failure_pause()
                 .contains("difference at frame 1")
         );
         assert!(changed.is_paused() && !changed.is_replaying());
+        assert!(changed.app.failed());
+        assert_eq!(changed.clock().tick, 0);
+        assert!(changed.checkpoint(&map, &modules).is_err());
+        assert!(changed.step_checked().is_err());
+        assert!(changed.record_actions("arena", mode).is_err());
+        assert!(changed.replay_actions("arena", tape).is_err());
+        assert!(!changed.is_recording() && !changed.is_replaying());
+        assert!(
+            changed
+                .issue(&order)
+                .unwrap_err()
+                .to_string()
+                .contains("incomplete simulation tick")
+        );
+        assert!(changed.roster(&modules).spawn(1).is_err());
+        assert_eq!(changed.clock().tick, 0);
     }
     Ok(())
 }

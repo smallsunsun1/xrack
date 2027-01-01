@@ -111,7 +111,7 @@ impl<'a> Generator<'a> {
     ) -> Result<(), String> {
         if xrack_resources::visual::keyed_list(view) {
             let index = list_selection_index_method(element_key(view)?);
-            out.extend(quote!(#name.properties.insert("current-index", self.#index().into());));
+            out.extend(quote!(#name.write_input(::xrack_runtime::PropertyId::CURRENT_INDEX, self.#index());));
         }
         if list_multi_selection(view)
             && let Some(model) = model
@@ -129,7 +129,7 @@ impl<'a> Generator<'a> {
             out.extend(quote! {
                 if #name.list_view().metrics.is_some_and(|list| list.row_count == 0) {
                     #content
-                    #name.children.push(#child);
+                    #name.push_child(#child);
                 }
             });
         }
@@ -182,7 +182,7 @@ impl<'a> Generator<'a> {
                 sort: self.__state.#sort.get(|| None),
                 column_widths: self.__state.#widths.get(::std::vec::Vec::new).into(),
             });
-            #name.table_columns_mut().order = #column_order;
+            #name.set_table_column_order(&(#column_order));
             #name.list_view_mut().row_heights = #geometry;
             self.__state.#selection.populate_scene(&mut #name, #model);
         });

@@ -1,3 +1,4 @@
+pub use crate::data::KeyPhase;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EventResult {
     Accept,
@@ -39,37 +40,4 @@ pub struct WheelEvent {
     pub lines_y: f64,
     pub is_line: bool,
     pub modifiers: KeyModifiers,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyPhase {
-    CapturePressed,
-    CaptureReleased,
-    Pressed,
-    Released,
-}
-
-impl KeyPhase {
-    #[doc(hidden)]
-    pub const ALL: [Self; 4] = [
-        Self::CapturePressed,
-        Self::CaptureReleased,
-        Self::Pressed,
-        Self::Released,
-    ];
-
-    #[doc(hidden)]
-    pub const fn handler(self) -> &'static str {
-        match self {
-            Self::CapturePressed => "capture-key-pressed",
-            Self::CaptureReleased => "capture-key-released",
-            Self::Pressed => "key-pressed",
-            Self::Released => "key-released",
-        }
-    }
-
-    #[doc(hidden)]
-    pub const fn mask(self) -> u8 {
-        1 << self as u8
-    }
 }

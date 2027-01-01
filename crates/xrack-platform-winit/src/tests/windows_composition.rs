@@ -43,14 +43,14 @@ struct Editor {
 impl Component for Editor {
     fn render(&self) -> Node {
         let mut field = Node::new("TextArea", Some("draft"));
-        field.set_property("document-revision", self.revision.into());
+        field.write_input("document-revision", self.revision);
         field.set_editable_styled_text(self.value.clone());
         let mut root = Node::new("Window", None);
         for node in [&mut root, &mut field] {
-            node.set_property("width", xrack_runtime::Length(560.).into());
-            node.set_property("height", xrack_runtime::Length(160.).into());
+            node.write_input("width", xrack_runtime::Length(560.));
+            node.write_input("height", xrack_runtime::Length(160.));
         }
-        root.children.push(field);
+        root.push_child(field);
         root
     }
     fn dispatch(&mut self, _: &str, _: &str) -> bool {

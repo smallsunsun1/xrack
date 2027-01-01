@@ -47,9 +47,9 @@ impl ComboPopupHandle {
     pub fn surface(&self, content: Option<Node>) -> Node {
         let open = content.is_some();
         let mut node = content.unwrap_or_else(|| Node::new(ItemKind::PopupWindow, None));
-        node.kind = ItemKind::PopupWindow;
-        node.properties.insert(Prop::OPEN, Value::Bool(open));
-        node.properties.insert(Prop::FOCUS, Value::Bool(true));
+        node.set_kind(ItemKind::PopupWindow);
+        node.write_input(Prop::OPEN, open);
+        node.write_input(Prop::FOCUS, true);
         node.set_combo_popup_handle(Some(Self {
             state: self.state.clone(),
             session: Some(self.state.session.get()),
@@ -403,17 +403,17 @@ impl ComboItems {
         }
     }
 
-    pub fn snapshot(&self, index: i64, value: Option<&Value>) -> ComboModel {
+    pub fn snapshot(&self, index: i64, value: Option<&Value>) -> ChoiceSnapshot {
         self.changes.track();
         let structure = self.rows.structure();
         let index = self.selected_index(index, value);
         let selected = index.and_then(|index| Some((index, self.rows.label(index)?)));
-        ComboModel {
+        ChoiceSnapshot(ChoiceSource::Records(RecordChoices {
             items: self.clone(),
             structure,
             revision: self.revision.get(),
             selected,
-        }
+        }))
     }
 
     pub fn count(&self) -> usize {
@@ -460,25 +460,36 @@ impl ComboItems {
     /// Use the selection already read for the scene when projecting record options.
     #[doc(hidden)]
     pub fn populate_scene(&self, node: &mut Node) {
-        let index = node.int(Prop::CURRENT_INDEX).unwrap_or(0);
-        let snapshot = self.snapshot(index, node.properties.get(Prop::CURRENT_VALUE));
-        node.properties
-            .insert(Prop::MODEL, Value::ComboModel(snapshot));
+        if let Some(props) = node.combo_box_properties() {
+            let snapshot = self.snapshot(
+                props
+                    .declared_index
+                    .unwrap_or(crate::ComboBoxProperties::DEFAULT_INDEX),
+                props.current_value.as_deref(),
+            );
+            node.set_choice_snapshot(snapshot);
+        }
     }
 }
 
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct ComboModel {
+struct RecordChoices {
     items: ComboItems,
     structure: (u64, u64),
     revision: u64,
     selected: Option<(usize, String)>,
 }
 
-impl fmt::Debug for ComboModel {
+impl RecordChoices {
+    fn current(&self) -> bool {
+        self.items.stamp() == (self.structure, self.revision)
+    }
+}
+
+impl fmt::Debug for RecordChoices {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ComboModel")
+        f.debug_struct("RecordChoices")
             .field("structure", &self.structure)
             .field("revision", &self.revision)
             .field("selected", &self.selected)
@@ -486,7 +497,7 @@ impl fmt::Debug for ComboModel {
     }
 }
 
-impl PartialEq for ComboModel {
+impl PartialEq for RecordChoices {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.items.rows, &other.items.rows)
             && self.structure == other.structure
@@ -495,24 +506,110 @@ impl PartialEq for ComboModel {
     }
 }
 
-fn model(node: &Node) -> Option<&ComboModel> {
-    match node.properties.get(Prop::MODEL) {
-        Some(Value::ComboModel(model)) => Some(model),
-        _ => None,
+/// Inputs of a prepared choice control. Labels and the selected record are
+/// frozen with the frame. Popup rows are looked up on the live model and
+/// must pass the source and revision checks before a selection is submitted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChoiceSnapshot(ChoiceSource);
+
+#[derive(Clone, Debug, PartialEq)]
+enum ChoiceSource {
+    Strings {
+        labels: Vec<String>,
+        stamp: Option<(u64, u64)>,
+    },
+    Records(RecordChoices),
+}
+
+impl ChoiceSnapshot {
+    pub fn from_model(source: VecModel<String>) -> Self {
+        let stamp = source.edit_stamp();
+        Self::strings(source.into_snapshot(), Some(stamp))
+    }
+    pub(crate) fn strings(labels: Vec<String>, stamp: Option<(u64, u64)>) -> Self {
+        Self(ChoiceSource::Strings { labels, stamp })
+    }
+
+    pub fn string_labels(&self) -> Option<&[String]> {
+        match &self.0 {
+            ChoiceSource::Strings { labels, .. } => Some(labels),
+            ChoiceSource::Records(_) => None,
+        }
+    }
+
+    pub(crate) fn property_ref(&self) -> crate::PropertyRef<'_> {
+        match &self.0 {
+            ChoiceSource::Strings { labels, .. } => crate::PropertyRef::StringList(labels),
+            ChoiceSource::Records(_) => crate::PropertyRef::Choice(self),
+        }
+    }
+
+    pub(crate) fn dynamic_value(&self) -> Option<Value> {
+        self.string_labels()
+            .map(|labels| Value::StringList(labels.to_vec()))
+    }
+
+    pub(crate) fn stamp(&self) -> Option<(u64, u64)> {
+        match &self.0 {
+            ChoiceSource::Strings { stamp, .. } => *stamp,
+            ChoiceSource::Records(_) => None,
+        }
+    }
+
+    fn records(&self) -> Option<&RecordChoices> {
+        match &self.0 {
+            ChoiceSource::Records(rows) => Some(rows),
+            ChoiceSource::Strings { .. } => None,
+        }
     }
 }
 
+impl crate::ComboBoxProperties {
+    pub fn selected_index(&self) -> Option<usize> {
+        let model = self.model.as_deref()?;
+        if let Some(rows) = model.records() {
+            return rows.selected.as_ref().map(|(index, _)| *index);
+        }
+        let labels = model.string_labels()?;
+        match self.current_value.as_deref() {
+            Some(Value::String(text)) => labels.iter().position(|item| item == text),
+            Some(_) => None,
+            None => usize::try_from(self.declared_index.unwrap_or(Self::DEFAULT_INDEX))
+                .ok()
+                .filter(|&i| i < labels.len()),
+        }
+    }
+
+    pub fn current_text(&self) -> &str {
+        let Some(model) = self.model.as_deref() else {
+            return "";
+        };
+        if let Some(rows) = model.records() {
+            return rows.selected.as_ref().map_or("", |(_, label)| label);
+        }
+        self.selected_index()
+            .and_then(|i| model.string_labels()?.get(i))
+            .map_or("", String::as_str)
+    }
+
+    pub(crate) fn refresh_selection(&mut self) {
+        let Some(rows) = self.model.as_deref().and_then(ChoiceSnapshot::records) else {
+            return;
+        };
+        let next = rows.items.snapshot(
+            self.declared_index.unwrap_or(Self::DEFAULT_INDEX),
+            self.current_value.as_deref(),
+        );
+        self.model = Some(Rc::new(next));
+    }
+}
+
+fn model(node: &Node) -> Option<&RecordChoices> {
+    node.combo_box_properties()?.model.as_deref()?.records()
+}
+
 pub fn combo_index(node: &Node) -> Option<usize> {
-    if let Some(model) = model(node) {
-        return model.selected.as_ref().map(|(index, _)| *index);
-    }
-    let model = node.strings(Prop::MODEL);
-    if let Some(value) = node.text(Prop::CURRENT_VALUE) {
-        model.iter().position(|item| item == value)
-    } else {
-        let index = usize::try_from(node.int(Prop::CURRENT_INDEX).unwrap_or(0)).ok()?;
-        (index < model.len()).then_some(index)
-    }
+    node.combo_box_properties()?.selected_index()
 }
 
 fn string_combo_index(model: &VecModel<String>, index: i64, value: Option<&str>) -> Option<usize> {
@@ -597,10 +694,8 @@ impl ComboStateModel {
 }
 
 pub fn combo_text(node: &Node) -> &str {
-    if let Some(model) = model(node) {
-        return model.selected.as_ref().map_or("", |(_, label)| label);
-    }
-    combo_index(node).map_or("", |index| node.strings(Prop::MODEL)[index].as_str())
+    node.combo_box_properties()
+        .map_or("", crate::ComboBoxProperties::current_text)
 }
 
 pub fn combo_count(node: &Node) -> usize {
@@ -965,11 +1060,12 @@ pub fn try_prepare_combo_input_with_live_draft<E>(
         if (action == ControlAction::AcceptComboText && !editable)
             || reads.changed()
             || !model_current()?
+            || model(node).is_some_and(|rows| !rows.current())
             || reads.changed()
         {
             return Ok(None);
         }
-        Ok(match action {
+        let prepared = match action {
             ControlAction::Select(index) => {
                 combo_selection(node, index).map(|selection| ComboInput::Select {
                     selection,
@@ -997,7 +1093,12 @@ pub fn try_prepare_combo_input_with_live_draft<E>(
                 })
             }
             _ => None,
-        })
+        };
+        // A row projection or the linked draft may itself change a model.
+        if reads.changed() || model(node).is_some_and(|rows| !rows.current()) {
+            return Ok(None);
+        }
+        Ok(prepared)
     })
 }
 
@@ -1098,7 +1199,7 @@ impl Node {
     pub fn combo_selection_is_current(&self, property: &str, value: &Value) -> bool {
         self.properties
             .get(property)
-            .is_some_and(|shown| same_combo_value(shown, value))
+            .is_some_and(|shown| shown == value.property_ref() || matches!((shown,value),(crate::PropertyRef::Float(a), Value::Float(b)) if a.is_nan() && b.is_nan()))
     }
 
     #[doc(hidden)]
@@ -1128,8 +1229,14 @@ impl Node {
 
     #[doc(hidden)]
     pub fn set_string_combo_model(&mut self, source: VecModel<String>) {
-        self.set_model_stamp(Some(source.edit_stamp()));
-        self.properties.insert(Prop::MODEL, source.into());
+        self.set_choice_snapshot(ChoiceSnapshot::from_model(source));
+    }
+
+    #[doc(hidden)]
+    pub fn set_choice_snapshot(&mut self, snapshot: ChoiceSnapshot) {
+        if self.kind == ItemKind::ComboBox {
+            self.write_input(Prop::MODEL, crate::PropertyValue::Choice(Rc::new(snapshot)));
+        }
     }
 }
 
@@ -1161,6 +1268,7 @@ pub fn combo_row_index(node: &Node, key: RowKey) -> Option<usize> {
 pub struct ChoiceIdentity {
     pub label: String,
     pub record: Option<(RowKey, Value)>,
+    revision: Option<((u64, u64), u64)>,
 }
 
 pub fn choice_identity(node: &Node, index: usize) -> Option<ChoiceIdentity> {
@@ -1168,6 +1276,7 @@ pub fn choice_identity(node: &Node, index: usize) -> Option<ChoiceIdentity> {
         return Some(ChoiceIdentity {
             label: crate::search_suggestion(node, index)?.to_owned(),
             record: None,
+            revision: None,
         });
     }
     let label = combo_label(node, index)?.into_owned();
@@ -1175,5 +1284,17 @@ pub fn choice_identity(node: &Node, index: usize) -> Option<ChoiceIdentity> {
         Some(model) => Some((model.items.rows.key(index)?, model.items.rows.value(index)?)),
         None => None,
     };
-    Some(ChoiceIdentity { label, record })
+    let revision = if let Some(rows) = model(node) {
+        if !rows.current() {
+            return None;
+        }
+        Some((rows.structure, rows.revision))
+    } else {
+        node.model_stamp().map(|stamp| (stamp, 0))
+    };
+    Some(ChoiceIdentity {
+        label,
+        record,
+        revision,
+    })
 }

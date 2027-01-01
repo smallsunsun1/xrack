@@ -802,7 +802,7 @@ mod tests {
     fn appended_fragments_share_complete_chunks_and_keep_old_layouts() {
         let mut node = Node::new("StyledText", None);
         let document = StyledText::from_plain_text("text");
-        node.properties.insert("text", document.clone().into());
+        node.write_input("text", document.clone());
         let plan =
             StyledTextLayout::new(&node, &document, Size::new(80.0, 40.0), 12.0, |_, _| 24.0);
         let template = &plan.fragments[0];
@@ -850,7 +850,7 @@ mod tests {
         let document =
             StyledText::from_markdown(&"prefix [link](route) suffix\n\n".repeat(325)).unwrap();
         let mut node = Node::new("StyledText", None);
-        node.properties.insert("text", document.clone().into());
+        node.write_input("text", document.clone());
         let plan = StyledTextLayout::new(
             &node,
             &document,
@@ -906,7 +906,7 @@ mod tests {
     fn paragraph_placement_and_slice_edits_keep_earlier_snapshots_independent() {
         let mut node = Node::new("StyledText", None);
         let document = StyledText::from_plain_text("first");
-        node.properties.insert("text", document.clone().into());
+        node.write_input("text", document.clone());
         let plan =
             StyledTextLayout::new(&node, &document, Size::new(80.0, 40.0), 12.0, |_, _| 24.0);
         let fragments = Arc::new(plan.fragments.into_vec());

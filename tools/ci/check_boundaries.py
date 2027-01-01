@@ -26,6 +26,25 @@ FORBIDDEN = {
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
+    "//examples/ironwood:simulate_core": [
+        GAME_EDITOR,
+        "//crates/xrack-game-editor:headless",
+        GAME,  # This variant includes the Studio protocol.
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-mlir:xrack_mlir",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+    ],
+    "//crates/xrack-assets:project_reader": [
+        RUNTIME,
+        GAME,
+        GAME_EDITOR,
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-mlir:xrack_mlir",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+    ],
     "//examples/ironwood:simulate": [
         "//examples/ironwood:ironwood_ui",
         "//examples/ironwood:ironwood_ui_live",
@@ -45,6 +64,9 @@ FORBIDDEN = {
         "//crates/xrack-parser:xrack_parser",
     ],
     DRIVER: [
+        RUNTIME,
+        GAME,
+        ECS,
         "//crates/xrack-testing:xrack_testing",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-layout:xrack_layout",
@@ -100,8 +122,14 @@ def violations() -> list[str]:
         [
             "bazel",
             "cquery",
-            "--lockfile_mode=update",
+            "--lockfile_mode=off",
             "--noimplicit_deps",
+            'filter("rapier3d|^//crates/xrack-runtime:src/'
+            "((world|native|node|component|controls|views|items|scene3d/physics)/"
+            "|(lib|value|input/document/editor|host/image_playback|scene3d/hierarchy/mod)[.]rs$)"
+            "|^//crates/xrack-(assets:src/(live|pool|native/archive/reader)"
+            '|scene-import:src/(host|library)|resources:src/lightmap_bake)[.]rs$", '
+            f"deps({DRIVER})) union "
             'filter("^//crates/xrack-(ecs|game|macros|game-editor):", deps(//crates/xrack:xrack))'
             ' union filter("^//crates/xrack-game-editor:(desktop|studio_ui|connected_ui)$",'
             f" deps({GAME_EDITOR}) union deps(//examples/ironwood:game_host))",

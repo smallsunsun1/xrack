@@ -42,7 +42,7 @@ enum Slot {
     Child(usize),
     Named(Cow<'static, str>, usize),
     Row(RowKey, usize),
-    Mount(RowKey),
+    Mount(crate::loader::LoaderId),
 }
 
 type Address = (Option<SceneNodeId>, Slot);
@@ -263,7 +263,7 @@ impl SceneIndex {
         let parent = Some((id, node.kind));
         for (index, child) in node.materialized_children() {
             let slot = if let Some(mount) = child.loader_mount() {
-                Slot::Mount(mount.key)
+                Slot::Mount(mount.id)
             } else if let Some(row) = child.routing_row_key() {
                 let occurrence = occurrences.entry(row).or_insert(0);
                 let slot = Slot::Row(row, *occurrence);
@@ -367,9 +367,9 @@ mod tests {
             for _ in 0..n {
                 let mut leaf = Node::new("Rectangle", Some("tile"));
                 leaf.mark_paint_only_background();
-                group.children.push(leaf);
+                group.push_child(leaf);
             }
-            root.children.push(group);
+            root.push_child(group);
         }
         root
     }
@@ -395,7 +395,7 @@ mod tests {
         assert!(index.node_at(&[1]).is_none());
         row.child_at_mut(3)
             .unwrap()
-            .set_property("background", Color(0x123456ff).into());
+            .write_input("background", Color(0x123456ff));
         assert_eq!(index.synchronize(&row, 1).paint, 1);
     }
 
@@ -405,9 +405,7 @@ mod tests {
         let mut index = SceneIndex::default();
         assert_eq!(index.synchronize(&root, 0).inserted, 111);
         let id = index.node_at(&[9, 9]);
-        root.children[4].children[6]
-            .properties
-            .insert("background", Color(0x123456ff).into());
+        root.children_mut()[4].children_mut()[6].write_input("background", Color(0x123456ff));
         let sample = crate::update_profile::measure(|| {
             let changes = index.synchronize(&root, 0);
             assert_eq!((changes.paint, changes.measure), (1, 0));
@@ -426,10 +424,8 @@ mod tests {
             && e.target == "tile"
             && e.source.as_deref() == Some("paint")));
         // A structural edit after a paint edit must not swallow the paint.
-        root.children[0].children[1]
-            .properties
-            .insert("background", Color(0xffffffff).into());
-        root.children[9].children.pop();
+        root.children_mut()[0].children_mut()[1].write_input("background", Color(0xffffffff));
+        root.children_mut()[9].pop_child();
         let changes = index.synchronize(&root, 0);
         assert_eq!((changes.removed, changes.paint), (1, 1));
         assert_eq!(index.node_at(&[9, 9]), None);
@@ -445,9 +441,8 @@ mod tests {
         rebuilt.synchronize(&root, 0);
         let mut timings = [Vec::new(), Vec::new()];
         for j in 0..110 {
-            let leaf = &mut root.children[j % 100].children[(j * 7) % 100];
-            leaf.properties
-                .insert("background", Color(0x123400ff + (j as u32) * 256).into());
+            let leaf = &mut root.children_mut()[j % 100].children_mut()[(j * 7) % 100];
+            leaf.write_input("background", Color(0x123400ff + (j as u32) * 256));
             let mut result = [SceneChanges::default(); 2];
             for k in [j % 2, 1 - j % 2] {
                 let start = std::time::Instant::now();
@@ -475,18 +470,18 @@ mod tests {
         let mut scene = Node::new("ListView", None);
         for index in 0..2 {
             let mut row = Node::new("ListRow", None);
-            row.row_key = model.row_key(index);
-            scene.children.push(row);
+            row.set_row_key(model.row_key(index));
+            scene.push_child(row);
         }
         let mut index = SceneIndex::default();
         assert_eq!(index.synchronize(&scene, 0).inserted, 3);
         let first = index.node_at(&[0]);
-        scene.children.swap(0, 1);
+        scene.children_mut().swap(0, 1);
         assert_eq!(index.synchronize(&scene, 0).moved, 2);
         assert_eq!(index.node_at(&[1]), first);
-        let temporarily_removed = scene.children.pop().unwrap();
+        let temporarily_removed = scene.pop_child().unwrap();
         assert_eq!(index.synchronize(&scene, 0).removed, 1);
-        scene.children.push(temporarily_removed);
+        scene.push_child(temporarily_removed);
         assert_eq!(index.synchronize(&scene, 0).inserted, 1);
         assert_ne!(index.node_at(&[1]), first);
     }
@@ -497,8 +492,7 @@ mod tests {
         node.mark_paint_only_background();
         let mut index = SceneIndex::default();
         index.synchronize(&node, 0);
-        node.properties
-            .insert("background", Color(0xff0000ff).into());
+        node.write_input("background", Color(0xff0000ff));
         let changes = index.synchronize(&node, 0);
         assert_eq!(changes.paint, 1);
         assert_eq!(changes.measure, 0);
@@ -508,12 +502,12 @@ mod tests {
     #[test]
     fn names_and_parent_instance_qualify_a_retained_node() {
         let mut view = Node::new("Window", None);
-        view.children.push(Node::new("Rectangle", Some("first")));
-        view.children.push(Node::new("Rectangle", Some("second")));
+        view.push_child(Node::new("Rectangle", Some("first")));
+        view.push_child(Node::new("Rectangle", Some("second")));
         let mut index = SceneIndex::default();
         index.synchronize(&view, 0);
         let id = index.node_at(&[0]);
-        view.children.swap(0, 1);
+        view.children_mut().swap(0, 1);
         assert_eq!(index.synchronize(&view, 0).moved, 2);
         assert_eq!(index.node_at(&[1]), id);
         index.synchronize(&view, 1);
@@ -527,21 +521,21 @@ mod tests {
         let model = Rc::new(VecModel::from(vec!["one", "two"]));
         let mut view = Node::new("ListView", None);
         let mut row = Node::new("ListRow", None);
-        row.row_key = model.row_key(0);
-        row.children.push(Node::new("Text", None));
+        row.set_row_key(model.row_key(0));
+        row.push_child(Node::new("Text", None));
         view.set_row_locator(Some(crate::ListRowLocator::new(model.clone())));
-        view.children.push(row.clone());
+        view.push_child(row.clone());
         let mut index = SceneIndex::default();
         index.synchronize(&view, 0);
         let id = index.node_at(&[0, 0]);
-        view.children.clear();
+        view.truncate_children(0);
         assert_eq!(index.synchronize(&view, 0).pooled_rows, 1);
         assert!(index.node_at(&[0, 0]).is_none());
-        view.children.push(row);
+        view.push_child(row);
         assert_eq!(index.synchronize(&view, 0).reused_rows, 1);
         assert_eq!(index.node_at(&[0, 0]), id);
         model.remove(0);
-        view.children.clear();
+        view.truncate_children(0);
         assert_eq!(index.synchronize(&view, 0).removed, 2);
     }
 }

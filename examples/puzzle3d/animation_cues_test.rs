@@ -333,7 +333,8 @@ fn a_spatial_emitter_uses_the_baked_gltf_source_or_a_handwritten_override() -> T
     let mut aot = animation_cues_ui::MotionSourceProbe::new();
     fn samples(root: &Node) -> TestResult<Vec<[f32; 8]>> {
         let child = root.find("nozzle").ok_or("no nozzle")?;
-        let Some(Value::SceneParticleEmitters(group)) = child.properties.get("particle-emitters")
+        let Some(xrack_runtime::PropertyRef::SceneParticleEmitters(group)) =
+            child.properties.get("particle-emitters")
         else {
             return Ok(Vec::new());
         };

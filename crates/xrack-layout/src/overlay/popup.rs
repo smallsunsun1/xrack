@@ -1,5 +1,5 @@
 use crate::{FontScale, Rect, Size, TextMeasurer, linear};
-use xrack_runtime::{Node, PopupPlacement, Value};
+use xrack_runtime::{Node, PopupPlacement};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PopupTypography {
@@ -59,7 +59,7 @@ pub(crate) fn bounds(
     let x = anchor.x + node.length("x").unwrap_or(0.0);
     let y = anchor.y + node.length("y").unwrap_or(0.0);
     let placement = match node.properties.get("placement") {
-        Some(Value::PopupPlacement(value)) => *value,
+        Some(xrack_runtime::PropertyRef::PopupPlacement(value)) => *value,
         _ => PopupPlacement::Below,
     };
     let below = y + anchor.height + gap;

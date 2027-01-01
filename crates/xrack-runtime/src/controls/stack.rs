@@ -1,4 +1,5 @@
 use crate::Property;
+pub use crate::data::StackNavigationMethod;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -29,18 +30,6 @@ pub enum StackNavigation<'a> {
     ResetToWithArguments(&'a [String], &'a [String]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum StackNavigationMethod {
-    Push,
-    Pop,
-    Replace,
-    PopTo,
-    Reset,
-    PushPages,
-    ResetTo,
-}
-
 #[doc(hidden)]
 pub enum StackNavigationArgument<'a> {
     None,
@@ -51,23 +40,6 @@ pub enum StackNavigationArgument<'a> {
 }
 
 impl StackNavigationMethod {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "push" => Self::Push,
-            "pop" => Self::Pop,
-            "replace" => Self::Replace,
-            "pop-to" => Self::PopTo,
-            "reset" => Self::Reset,
-            "push-pages" => Self::PushPages,
-            "reset-to" => Self::ResetTo,
-            _ => return None,
-        })
-    }
-
-    pub fn uses_path(self) -> bool {
-        matches!(self, Self::PushPages | Self::ResetTo)
-    }
-
     pub fn action(self, argument: StackNavigationArgument<'_>) -> Option<StackNavigation<'_>> {
         use StackNavigationArgument::{Path, PathWithArguments, Route, RouteWithArgument};
         Some(match (self, argument) {

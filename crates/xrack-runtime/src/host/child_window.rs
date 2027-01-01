@@ -1,27 +1,11 @@
 use crate::Component;
+pub use crate::data::SecondaryWindowCommand;
 use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub enum SecondaryWindowCommand {
-    Show,
-    Hide,
-    Close,
-}
-
 impl SecondaryWindowCommand {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "show" => Self::Show,
-            "hide" => Self::Hide,
-            "close" => Self::Close,
-            _ => return None,
-        })
-    }
-
     pub fn try_apply<E>(
         self,
         visible: impl FnOnce() -> Result<bool, E>,

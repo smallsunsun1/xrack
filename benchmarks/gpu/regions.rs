@@ -11,53 +11,53 @@ const WARM: u32 = 24;
 const FRAMES: u32 = 120;
 
 fn sprites(mut root: Node) -> Node {
-    root.children.clear();
+    root.truncate_children(0);
     let mut sprite = Node::new(ItemKind::Sprite2D, None);
-    sprite.set_property("width", Length(14.).into());
-    sprite.set_property("height", Length(14.).into());
-    sprite.set_property(
+    sprite.write_input("width", Length(14.));
+    sprite.write_input("height", Length(14.));
+    sprite.write_input(
         "source",
-        Value::Image(Image::Embedded {
+        Image::Embedded {
             format: ImageFormat::Rgba8,
             size: [2, 2],
             bytes: &[
                 255, 180, 55, 255, 92, 186, 224, 255, 55, 119, 255, 220, 240, 255, 255, 255,
             ],
-        }),
+        },
     );
     for index in 0..800 {
         let mut child = sprite.clone();
-        child.set_property("x", Length((index % 40 * 16) as f64).into());
-        child.set_property("y", Length((index / 40 * 18) as f64).into());
-        root.children.push(child);
+        child.write_input("x", Length((index % 40 * 16) as f64));
+        child.write_input("y", Length((index / 40 * 18) as f64));
+        root.push_child(child);
     }
     root
 }
 
 fn sprite_layers(mut root: Node) -> Node {
-    root.children.clear();
+    root.truncate_children(0);
     for group in 0..3 {
         let mut layer = sprites(Node::new(ItemKind::Rectangle, None));
-        layer.set_property("width", Length(640.).into());
-        layer.set_property("height", Length(360.).into());
-        for sprite in &mut layer.children {
-            sprite.set_property("width", Length(14. - 3. * group as f64).into());
-            sprite.set_property("height", Length(14. - 3. * group as f64).into());
+        layer.write_input("width", Length(640.));
+        layer.write_input("height", Length(360.));
+        for sprite in layer.children_mut() {
+            sprite.write_input("width", Length(14. - 3. * group as f64));
+            sprite.write_input("height", Length(14. - 3. * group as f64));
         }
-        root.children.push(layer);
+        root.push_child(layer);
     }
     root
 }
 
 fn move_column(layer: &mut Node, tick: u32, column: usize) {
     for (i, sprite) in layer
-        .children
+        .children_mut()
         .iter_mut()
         .enumerate()
         .skip(column)
         .step_by(40)
     {
-        sprite.set_property("x", Length(((tick * 5 + i as u32) % 620) as f64).into());
+        sprite.write_input("x", Length(((tick * 5 + i as u32) % 620) as f64));
     }
 }
 
@@ -115,13 +115,13 @@ fn run(device: RenderDevice, name: &str, check: bool) -> Result {
         if name == "sprites" {
             move_column(&mut root, tick, 0);
         } else if name == "sprite-layers" {
-            for (layer, group) in root.children.iter_mut().enumerate() {
+            for (layer, group) in root.children_mut().iter_mut().enumerate() {
                 move_column(group, tick, layer * 11);
             }
         } else {
-            root.children[1].set_property("x", Length((tick * 3) as f64).into());
+            root.children_mut()[1].write_input("x", Length((tick * 3) as f64));
             if name.ends_with("moving") {
-                root.children[0].set_property("camera-yaw", Value::Float(tick as f64));
+                root.children_mut()[0].write_input("camera-yaw", tick as f64);
             }
         }
         let frame = cache.prepare(Rc::new(root.clone()), size, &input, |s| {
@@ -241,7 +241,7 @@ fn compare_world_and_hud(raster_only: bool) -> Result {
     let size = Size::new(640., 360.);
     let mut cache = FrameCache::default();
     if raster_only {
-        scene.children[0].set_property("ray-tracing", false.into());
+        scene.children_mut()[0].write_input("ray-tracing", false);
     }
     let mut last_world = Vec::new();
     let height = scene.children[0]
@@ -249,13 +249,13 @@ fn compare_world_and_hud(raster_only: bool) -> Result {
         .ok_or("missing world height")?;
     let world_bytes = height as usize * check.width() as usize * 4;
     for i in 0..13 {
-        scene.children[1].set_property("x", Length(15. * i as f64).into());
+        scene.children_mut()[1].write_input("x", Length(15. * i as f64));
         match i {
             5 => {
-                scene.children[0].set_property("camera-yaw", Value::Float(27.));
+                scene.children_mut()[0].write_input("camera-yaw", 27.);
             }
             9 => {
-                scene.children[0].set_property("cache-rendering", false.into());
+                scene.children_mut()[0].write_input("cache-rendering", false);
             }
             _ => {}
         }
@@ -281,7 +281,7 @@ fn compare_world_and_hud(raster_only: bool) -> Result {
         );
         assert_eq!(after.color_draws == before.color_draws, hit);
         let mut uncached = scene.clone();
-        uncached.children[0].set_property("cache-rendering", false.into());
+        uncached.children_mut()[0].write_input("cache-rendering", false);
         // Skip the same ray submissions on both devices. A live draw
         // would take a new stochastic sample and age its history differently.
         // The world occupies an opaque top band. Independently repaint the
@@ -289,7 +289,7 @@ fn compare_world_and_hud(raster_only: bool) -> Result {
         let reuse_world = hit && after.ray_frames > 0;
         if reuse_world {
             assert!(uncached.children[1].length("y").unwrap() >= height);
-            uncached.children.remove(0);
+            uncached.remove_child(0);
         }
         let layout = Rc::new(reference.layout(&uncached, size));
         reference.draw_window_prepared(&uncached, &layout, &check, 1., &input, &transitions)?;
@@ -353,10 +353,10 @@ fn inline_cache_restores_only_the_world_in_both_backends() -> Result {
             .enumerate()
         {
             let root = Rc::make_mut(&mut scene);
-            root.children[1].set_property("y", Length(66.).into());
-            let view = &mut root.children[0];
-            view.set_property("width", Length(560.).into());
-            view.set_property("x", Length(if step < 5 { 22. } else { 29. }).into());
+            root.children_mut()[1].write_input("y", Length(66.));
+            let view = &mut root.children_mut()[0];
+            view.write_input("width", Length(560.));
+            view.write_input("x", Length(if step < 5 { 22. } else { 29. }));
             let renderer = &mut views[i];
             let placed = Rc::new(renderer.layout(root, size));
             let before = renderer.scene_draw_stats();
@@ -374,7 +374,7 @@ fn inline_cache_restores_only_the_world_in_both_backends() -> Result {
             );
             assert_eq!(after.color_draws == before.color_draws, hit);
             if i == 0 {
-                root.children[0].set_property("cache-rendering", false.into());
+                root.children_mut()[0].write_input("cache-rendering", false);
                 oracle.draw_window_prepared(root, &placed, &reference, 1., &input, &transitions)?;
             }
             assert!(
@@ -407,7 +407,7 @@ fn exhausted_budgets_keep_the_direct_route_and_allow_recovery() -> Result {
         if step == 8 {
             renderer.set_managed_gpu_budget(None);
         }
-        root.children[1].set_property("x", Length(step as f64).into());
+        root.children_mut()[1].write_input("x", Length(step as f64));
         let layout = Rc::new(renderer.layout(&root, Size::new(640., 360.)));
         let before = renderer.scene_draw_stats();
         renderer.draw_window_prepared(
@@ -456,18 +456,15 @@ fn color_instances_preserve_sprite_edges_order_and_filtering() -> Result {
         (800, false),
     ] {
         let mut root = sprites(frame_regions_ui::Regions::new().render());
-        root.children.truncate(size);
-        for (i, sprite) in root.children.iter_mut().enumerate() {
-            sprite.set_property("flip-x", (i % 3 == 1).into());
-            sprite.set_property("flip-y", (i % 5 == 2).into());
+        root.truncate_children(size);
+        for (i, sprite) in root.children_mut().iter_mut().enumerate() {
+            sprite.write_input("flip-x", (i % 3 == 1));
+            sprite.write_input("flip-y", (i % 5 == 2));
             if i % 3 == 1 {
-                sprite.set_property("x", Length(((i % 40) as f64 * 16. - 7.).max(0.)).into());
+                sprite.write_input("x", Length(((i % 40) as f64 * 16. - 7.).max(0.)));
             }
             if smooth {
-                sprite.set_property(
-                    "image-rendering",
-                    Value::ImageRendering(xrack_runtime::ImageRendering::Smooth),
-                );
+                sprite.write_input("image-rendering", xrack_runtime::ImageRendering::Smooth);
             }
         }
         let placed = renderer.layout(&root, Size::new(640., 360.));
@@ -514,7 +511,7 @@ fn moving_sprites_with_alpha_and_overlap_match_the_uncached_frame() -> Result {
     let mut cache = FrameCache::default();
     let mut last = None;
     for (i, x) in [0., -8., 12.5, 29., 633., 0.].into_iter().enumerate() {
-        scene.children[0].set_property("x", Length(x).into());
+        scene.children_mut()[0].write_input("x", Length(x));
         let frame = cache.prepare(Rc::new(scene.clone()), size, &input, |s| {
             let layout = window.layout(&s, size);
             (s, layout)
@@ -554,67 +551,67 @@ fn sprite_layers_reuse_separate_runs_without_crossing_painter_order() -> Result 
     oracle.set_display_batching_enabled(false);
     let (actual, reference) = (target(&renderer), target(&oracle));
     let mut root = frame_regions_ui::Regions::new().render();
-    root.children.clear();
+    root.truncate_children(0);
     for group in 0..3 {
         let mut layer = sprites(Node::new(ItemKind::Rectangle, None));
-        layer.children.truncate(128);
-        layer.set_property("width", Length(640.).into());
-        layer.set_property("height", Length(128.).into());
-        layer.set_property("y", Length(44. * group as f64).into());
+        layer.truncate_children(128);
+        layer.write_input("width", Length(640.));
+        layer.write_input("height", Length(128.));
+        layer.write_input("y", Length(44. * group as f64));
         if group == 1 {
             // Force the middle layer to fall back after preparing most sprites.
-            layer.children[116].set_property("opacity", Value::Float(0.7));
+            layer.children_mut()[116].write_input("opacity", 0.7);
         }
         if group == 2 {
-            for sprite in &mut layer.children {
-                sprite.set_property(
+            for sprite in layer.children_mut() {
+                sprite.write_input(
                     "source",
-                    Value::Image(Image::Embedded {
+                    Image::Embedded {
                         format: ImageFormat::Rgba8,
                         size: [1, 1],
                         bytes: &[238, 112, 87, 160],
-                    }),
+                    },
                 );
             }
         }
-        root.children.push(layer);
+        root.push_child(layer);
     }
     let size = Size::new(640., 360.);
     let input = Interaction::default();
     for step in 0..12 {
         match step {
             1 => {
-                root.children[2].children[77].set_property("x", Length(38.).into());
+                root.children_mut()[2].children_mut()[77].write_input("x", Length(38.));
             }
             2 => {
-                root.children[1].children[116].set_property("opacity", Value::Float(1.));
+                root.children_mut()[1].children_mut()[116].write_input("opacity", 1.);
             }
-            3 => root.children.swap(0, 2),
+            3 => root.children_mut().swap(0, 2),
             4 => {
-                root.children[0].set_property("y", Length(8.).into());
+                root.children_mut()[0].write_input("y", Length(8.));
             }
             5 => {
-                root.children.remove(1);
+                root.remove_child(1);
             }
             7 => {
-                root.children[1].set_property("clip", true.into());
-                root.children[1].set_property("width", Length(323.).into());
+                root.children_mut()[1].write_input("clip", true);
+                root.children_mut()[1].write_input("width", Length(323.));
             }
             8 => {
-                root.children[1].set_property("width", Length(478.).into());
-                root.children[1].set_property("border-radius", Length(14.).into());
+                root.children_mut()[1].write_input("width", Length(478.));
+                root.children_mut()[1].write_input("border-radius", Length(14.));
             }
             9 => {
-                root.children[1].set_property("opacity", Value::Float(0.5));
+                root.children_mut()[1].write_input("opacity", 0.5);
             }
             10 => {
-                root.children[1].set_property("width", Length(640.).into());
-                root.children[1].set_property("opacity", Value::Float(1.));
-                root.children[1].set_property("clip", false.into());
-                root.children[1].set_property("border-radius", Length(0.).into());
+                root.children_mut()[1].write_input("width", Length(640.));
+                root.children_mut()[1].write_input("opacity", 1.);
+                root.children_mut()[1].write_input("clip", false);
+                root.children_mut()[1].write_input("border-radius", Length(0.));
             }
             11 => {
-                root.children[1].children[67].set_property("flip-y", true.into());
+                root.children_mut()[1].children_mut()[67].write_input("flip-y", true);
             }
             _ => {}
         }
@@ -649,40 +646,40 @@ fn sprite_cache_checks_order_source_and_frame_edits() -> Result {
     oracle.set_display_batching_enabled(false);
     let (actual, reference) = (target(&renderer), target(&oracle));
     let mut root = sprites(frame_regions_ui::Regions::new().render());
-    root.children.truncate(128);
+    root.truncate_children(128);
     let size = Size::new(640., 360.);
     let input = Interaction::default();
     let original = root.children[80].clone();
     for step in 0..8 {
         match step {
             1 => {
-                root.children[80].set_property("x", Length(3.).into());
+                root.children_mut()[80].write_input("x", Length(3.));
             }
             2 => {
-                root.children[80].set_property("flip-x", true.into());
+                root.children_mut()[80].write_input("flip-x", true);
             }
             3 => {
-                root.children[80].set_property("frame-columns", Value::Int(2));
-                root.children[80].set_property("frame-index", Value::Int(1));
+                root.children_mut()[80].write_input("frame-columns", 2_i64);
+                root.children_mut()[80].write_input("frame-index", 1_i64);
             }
             4 => {
-                root.children.swap(0, 80);
+                root.children_mut().swap(0, 80);
             }
             5 => {
-                root.children[110].set_property(
+                root.children_mut()[110].write_input(
                     "source",
-                    Value::Image(Image::Embedded {
+                    Image::Embedded {
                         format: ImageFormat::Rgba8,
                         size: [1, 1],
                         bytes: &[255, 0, 0, 128],
-                    }),
+                    },
                 );
             }
             6 => {
-                root.children[110] = original.clone();
+                root.children_mut()[110] = original.clone();
             }
             7 => {
-                root.children[108].set_property("opacity", Value::Float(0.5));
+                root.children_mut()[108].write_input("opacity", 0.5);
             }
             _ => {}
         }
@@ -720,15 +717,25 @@ fn retained_tile_cells_invalidate_on_live_model_and_uv_edits() -> Result {
     let mut reference = Renderer::with_device(gpu)?;
     let (shown, expected) = (target(&renderer), target(&reference));
     let mut root = sprites(frame_regions_ui::Regions::new().render());
-    let source = root.children[0].properties.get("source").unwrap().clone();
+    let source = root.children[0]
+        .properties
+        .get("source")
+        .map(xrack_runtime::PropertyRef::to_input)
+        .unwrap();
     let cells = xrack_runtime::VecModel::from(vec![0i64; 200]);
     let transforms = xrack_runtime::VecModel::from(vec![0i64; 200]);
     let mut node = Node::new(ItemKind::TileMap2D, None);
-    node.set_property("source", source);
-    node.set_property("map-columns", Value::Int(20));
-    node.set_property("tiles", Value::IntModel(cells.clone()));
-    node.set_property("tile-transforms", Value::IntModel(transforms.clone()));
-    root.children = vec![node];
+    node.write_input("source", source);
+    node.write_input("map-columns", 20_i64);
+    node.write_input(
+        "tiles",
+        xrack_runtime::PropertyValue::IntModel(std::rc::Rc::new(cells.clone())),
+    );
+    node.write_input(
+        "tile-transforms",
+        xrack_runtime::PropertyValue::IntModel(std::rc::Rc::new(transforms.clone())),
+    );
+    root.set_children(vec![node]);
     let mut last = None;
     for step in 0..7 {
         match step {
@@ -739,7 +746,7 @@ fn retained_tile_cells_invalidate_on_live_model_and_uv_edits() -> Result {
                 assert!(cells.set_row(27, -1));
             }
             6 => {
-                root.children[0].set_property("x", Length(5.).into());
+                root.children_mut()[0].write_input("x", Length(5.));
             }
             _ => {}
         }
@@ -755,9 +762,11 @@ fn retained_tile_cells_invalidate_on_live_model_and_uv_edits() -> Result {
             u64::from(step == 2 || step == 4)
         );
         let mut cold = root.clone();
-        cold.children[0].set_property(
+        cold.children_mut()[0].write_input(
             "tiles",
-            Value::IntList((0..200).map(|i| cells.row(i).unwrap()).collect()),
+            (0..200)
+                .map(|i| cells.row(i).unwrap())
+                .collect::<Vec<i64>>(),
         );
         reference.draw_with_layout(&cold, &layout, &expected, 1., &Interaction::default())?;
         let pixels = gpu_readback::read_texture(&renderer, &shown)?;
@@ -911,7 +920,11 @@ fn large_tile_layers_patch_visible_pages_and_keep_translucent_order() -> Result 
     let mut reference = Renderer::with_device(gpu)?;
     let (actual, expected) = (target(&renderer), target(&reference));
     let mut root = sprites(frame_regions_ui::Regions::new().render());
-    let source = root.children[0].properties.get("source").unwrap().clone();
+    let source = root.children[0]
+        .properties
+        .get("source")
+        .map(xrack_runtime::PropertyRef::to_input)
+        .unwrap();
     // The camera shows 128 x 72 cells in each of two larger maps. Exercise
     // a page boundary, UV changes and a write wholly outside the window.
     let mut values = vec![0i64; 256 * 128];
@@ -919,24 +932,30 @@ fn large_tile_layers_patch_visible_pages_and_keep_translucent_order() -> Result 
     let cells = xrack_runtime::VecModel::from(values.clone());
     let axes = xrack_runtime::VecModel::from(flips.clone());
     let mut layer = Node::new(ItemKind::TileMap2D, None);
-    layer.set_property("source", source);
-    layer.set_property("width", Length(640.).into());
-    layer.set_property("height", Length(360.).into());
-    layer.set_property("map-columns", Value::Int(256));
-    layer.set_property("tile-width", Length(5.).into());
-    layer.set_property("tile-height", Length(5.).into());
-    layer.set_property("tiles", Value::IntModel(cells.clone()));
-    layer.set_property("tile-transforms", Value::IntModel(axes.clone()));
+    layer.write_input("source", source);
+    layer.write_input("width", Length(640.));
+    layer.write_input("height", Length(360.));
+    layer.write_input("map-columns", 256_i64);
+    layer.write_input("tile-width", Length(5.));
+    layer.write_input("tile-height", Length(5.));
+    layer.write_input(
+        "tiles",
+        xrack_runtime::PropertyValue::IntModel(std::rc::Rc::new(cells.clone())),
+    );
+    layer.write_input(
+        "tile-transforms",
+        xrack_runtime::PropertyValue::IntModel(std::rc::Rc::new(axes.clone())),
+    );
     let mut overlay = layer.clone();
-    overlay.set_property(
+    overlay.write_input(
         "source",
-        Value::Image(Image::Embedded {
+        Image::Embedded {
             format: ImageFormat::Rgba8,
             size: [1, 1],
             bytes: &[224, 80, 23, 87],
-        }),
+        },
     );
-    root.children = vec![layer, overlay];
+    root.set_children(vec![layer, overlay]);
     let size = Size::new(640., 360.);
     let mut previous = None;
     for step in 0..7 {
@@ -982,9 +1001,9 @@ fn large_tile_layers_patch_visible_pages_and_keep_translucent_order() -> Result 
             "step {step}"
         );
         let mut cold = root.clone();
-        for item in &mut cold.children {
-            item.set_property("tiles", Value::IntList(values.clone()));
-            item.set_property("tile-transforms", Value::IntList(flips.clone()));
+        for item in cold.children_mut() {
+            item.write_input("tiles", values.clone());
+            item.write_input("tile-transforms", flips.clone());
         }
         reference.draw_with_layout(&cold, &layout, &expected, 1., &Interaction::default())?;
         let pixels = gpu_readback::read_texture(&renderer, &actual)?;

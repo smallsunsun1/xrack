@@ -30,7 +30,7 @@ impl<'a> Generator<'a> {
         let mut local_handlers = TokenStream::new();
         for handler in element.children_of(OperationKind::Handler) {
             let event = handler.attr("name")?;
-            if xrack_runtime::supports_untyped_dispatch(kind, event) {
+            if kind.supports_untyped_dispatch(event) {
                 let statements = self.statements(handler)?;
                 handlers.extend(quote!(([#(#path),*], #event) => { #statements true },));
                 // Routed clicks already have a named arm. Keep their handler in

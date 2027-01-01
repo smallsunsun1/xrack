@@ -1,5 +1,6 @@
 //! Bounded local file reads shared by resource loaders.
-use crate::MAX_ASSET_BYTES;
+
+pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 use std::{
     collections::BTreeSet,
     fs::File,

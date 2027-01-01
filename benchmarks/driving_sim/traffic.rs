@@ -64,24 +64,22 @@ fn configure_common_lighting(view: &mut Node) {
         "fog-near",
         "fog-far",
     ] {
-        view.properties.remove(name);
+        view.remove_input(name);
     }
-    view.properties.insert("shadows", Value::Bool(false));
-    view.properties
-        .insert("ambient-intensity", Value::Float(0.0));
-    view.properties
-        .insert("render-mode", Value::from("offscreen".to_owned()));
+    view.write_input("shadows", false);
+    view.write_input("ambient-intensity", 0.0);
+    view.write_input("render-mode", "offscreen".to_owned());
 }
 
-fn view(mut scene: Node) -> Node {
-    let mut view = scene.children.remove(0);
+fn view(mut scene: Node) -> Result<Node, &'static str> {
+    let mut view = scene
+        .remove_child(0)
+        .ok_or("missing traffic scene viewport")?;
     for name in ["x", "y", "clip", "background"] {
-        view.properties.remove(name);
+        view.remove_input(name);
     }
     configure_common_lighting(&mut view);
-    let mut root = Node::new(ItemKind::Window, None);
-    root.children.push(view);
-    root
+    Ok(Node::builder(ItemKind::Window, None).child(view).build())
 }
 use xrack_runtime::scene3d::{InstancePool3D, InstanceTableRow};
 use xrack_runtime::{Point3D, Quaternion3D, Vector3D};
@@ -209,8 +207,9 @@ impl App {
     }
 }
 fn highlight(scene: &mut Node, index: usize) {
-    let viewport = &mut scene.children[0];
-    let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+    let viewport = &mut scene.children_mut()[0];
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = viewport.properties.get("model")
+    else {
         panic!("missing model")
     };
     let id = model
@@ -219,7 +218,7 @@ fn highlight(scene: &mut Node, index: usize) {
         .map(|(_, _, head)| head.id.clone())
         .unwrap_or_default();
     assert!(!id.is_empty());
-    viewport.set_property("selected-object", Value::from(id));
+    viewport.write_input("selected-object", id);
 }
 
 fn counts(renderer: &Renderer) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
@@ -332,14 +331,14 @@ fn interpreted() -> Result<App, Box<dyn std::error::Error>> {
     Ok(App::Dynamic(program.create("Traffic")?))
 }
 fn mixed_view(app: &mut App, phase: u32) -> Result<Node, Box<dyn std::error::Error>> {
-    let mut scene = view(app.scene(true)?);
-    let viewport = &mut scene.children[0];
-    viewport.set_property("width", xrack_runtime::Length(960.).into());
-    viewport.set_property("height", xrack_runtime::Length(540.).into());
-    viewport.set_property("shadows", Value::Bool(phase != 0));
-    viewport.set_property("shadow-map-size", Value::Int(256));
-    viewport.set_property("depth-prepass", Value::Bool(phase == 2));
-    viewport.set_property("ambient-occlusion", Value::Bool(phase == 2));
+    let mut scene = view(app.scene(true)?)?;
+    let viewport = &mut scene.children_mut()[0];
+    viewport.write_input("width", xrack_runtime::Length(960.));
+    viewport.write_input("height", xrack_runtime::Length(540.));
+    viewport.write_input("shadows", phase != 0);
+    viewport.write_input("shadow-map-size", 256_i64);
+    viewport.write_input("depth-prepass", phase == 2);
+    viewport.write_input("ambient-occlusion", phase == 2);
     Ok(scene)
 }
 
@@ -510,18 +509,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             [i as usize % 6];
                     app.range(first, copies)?;
                 }
-                let mut scene = view(app.scene(true)?);
+                let mut scene = view(app.scene(true)?)?;
                 if options.select {
                     highlight(&mut scene, i as usize % 10);
                 }
                 if options.shadows {
-                    scene.children[0].set_property("shadows", true.into());
-                    scene.children[0].set_property("shadow-map-size", Value::Int(512));
+                    scene.children_mut()[0].write_input("shadows", true);
+                    scene.children_mut()[0].write_input("shadow-map-size", 512_i64);
                 }
                 if options.hiz {
-                    scene.children[0]
-                        .properties
-                        .insert("depth-prepass", true.into());
+                    scene.children_mut()[0].write_input("depth-prepass", true);
                 }
                 times.push(a.elapsed().as_nanos());
                 Some(scene)
@@ -560,7 +557,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     queue.submit(&mut renderer, &scene, 2., &input, i)?;
                 }
-                if let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model")
+                if let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                    scene.children[0].properties.get("model")
                 {
                     expanded += u32::from(model.geometry_materialized());
                 }
@@ -719,11 +717,9 @@ fn traffic_material_counts_and_pixels_match_both_backends() -> Result<(), Box<dy
                 App::Native(component) => component.set_covered(covered),
                 App::Dynamic(component) => component.set("covered", Value::Bool(covered))?,
             }
-            let mut scene = view(app.scene(true)?);
+            let mut scene = view(app.scene(true)?)?;
             if hiz {
-                scene.children[0]
-                    .properties
-                    .insert("depth-prepass", true.into());
+                scene.children_mut()[0].write_input("depth-prepass", true);
             }
             let before = renderer.scene_draw_stats();
             let actual = renderer.snapshot(&scene, 3840, 2160, 2., &input)?;
@@ -775,9 +771,7 @@ fn traffic_material_counts_and_pixels_match_both_backends() -> Result<(), Box<dy
                 assert_eq!(&rows[..60], &[1000; 60]);
                 assert_eq!(rows[60], 0);
             }
-            scene.children[0]
-                .properties
-                .insert("frustum-culling", Value::Bool(false));
+            scene.children_mut()[0].write_input("frustum-culling", false);
             let expected = reference.snapshot(&scene, 3840, 2160, 2., &input)?;
             assert!(
                 actual.rgba == expected.rgba,
@@ -815,8 +809,8 @@ fn indexed_base_maps_match_individual_material_bindings() -> Result<(), Box<dyn 
     {
         native.wide(wide)?;
         dynamic.wide(wide)?;
-        let scene = view(native.scene(true)?);
-        let runtime = view(dynamic.scene(true)?);
+        let scene = view(native.scene(true)?)?;
+        let runtime = view(dynamic.scene(true)?)?;
         let mut expected_pixels = None;
         for (renderer, frame) in [(&mut aot, &scene), (&mut interpreter, &runtime)] {
             let before = renderer.scene_draw_stats();
@@ -837,7 +831,7 @@ fn indexed_base_maps_match_individual_material_bindings() -> Result<(), Box<dyn 
                     assert_eq!(after.resident_table_views - before.resident_table_views, 1);
                     assert_eq!(after.resident_table_rows - before.resident_table_rows, 10_004);
                     assert_eq!(after.resident_table_runs - before.resident_table_runs, 14);
-                    let Some(Value::SceneObjects(model)) = frame.children[0].properties.get("model") else {
+                    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = frame.children[0].properties.get("model") else {
                         panic!("missing scene model");
                     };
                     assert!(!model.geometry_materialized(), "expanded the final geometry at step {step}");
@@ -880,19 +874,19 @@ fn resident_poses_match_live_depth_ao_and_casters() -> Result<(), Box<dyn std::e
     {
         let mut reference = None;
         for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut drawers) {
-            let mut scene = view(app.scene(true)?);
-            let v = &mut scene.children[0];
+            let mut scene = view(app.scene(true)?)?;
+            let v = &mut scene.children_mut()[0];
             for (k, val) in [
                 ("depth-prepass", depth),
                 ("ambient-occlusion", ao),
                 ("shadows", shadow),
             ] {
-                v.set_property(k, val.into());
+                v.write_input(k, val);
             }
-            v.set_property("shadow-map-size", Value::Int(256));
-            v.set_property("ambient-intensity", Value::Float(0.4));
-            v.set_property("width", xrack_runtime::Length(640.).into());
-            v.set_property("height", xrack_runtime::Length(360.).into());
+            v.write_input("shadow-map-size", 256_i64);
+            v.write_input("ambient-intensity", 0.4);
+            v.write_input("width", xrack_runtime::Length(640.));
+            v.write_input("height", xrack_runtime::Length(360.));
             let before = renderer.scene_draw_stats();
             let shadows_before = renderer.scene_shadow_passes();
             let actual = renderer
@@ -990,21 +984,27 @@ fn resident_selection_and_windows_keep_logical_identity() -> Result<(), Box<dyn 
         let mut prior = None;
         for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut renderers) {
             app.range(first, copies)?;
-            let mut scene = view(app.scene(true)?);
-            let viewport = &mut scene.children[0];
-            viewport.set_property("width", xrack_runtime::Length(960.).into());
-            viewport.set_property("height", xrack_runtime::Length(540.).into());
-            let Some(Value::SceneObjects(model)) = viewport.properties.get("model").cloned() else {
+            let mut scene = view(app.scene(true)?)?;
+            let viewport = &mut scene.children_mut()[0];
+            viewport.write_input("width", xrack_runtime::Length(960.));
+            viewport.write_input("height", xrack_runtime::Length(540.));
+            let Some(Value::SceneObjects(model)) = viewport
+                .properties
+                .get("model")
+                .and_then(xrack_runtime::PropertyRef::to_value)
+            else {
                 panic!("missing model")
             };
             let model = scenes.combine_scenes(&model, &marker);
-            viewport.set_property("model", Value::SceneObjects(model.clone()));
+            viewport.write_input(
+                "model",
+                xrack_runtime::PropertyValue::SceneObjects(model.clone()),
+            );
             let unselected = scene.clone();
             if step == 2 || step == 4 {
                 let reference = marker.node_reference(0);
                 assert!(!reference.is_empty());
-                scene.children[0]
-                    .set_property("selected-nodes", Value::StringList(vec![reference]));
+                scene.children_mut()[0].write_input("selected-nodes", vec![reference]);
             } else if step != 5 {
                 highlight(&mut scene, step);
             }
@@ -1106,24 +1106,25 @@ fn resident_views_share_only_matching_poses() -> Result<(), Box<dyn std::error::
             .into_iter()
             .enumerate()
         {
-            let mut scene = view(app.scene(true)?);
-            let viewport = &mut scene.children[0];
-            viewport.set_property("width", xrack_runtime::Length(640.).into());
-            viewport.set_property("height", xrack_runtime::Length(360.).into());
+            let mut scene = view(app.scene(true)?)?;
+            let viewport = &mut scene.children_mut()[0];
+            viewport.write_input("width", xrack_runtime::Length(640.));
+            viewport.write_input("height", xrack_runtime::Length(360.));
             let mut right = viewport.clone();
-            right.set_property("x", xrack_runtime::Length(640.).into());
+            right.write_input("x", xrack_runtime::Length(640.));
             // Also change the second frustum while sharing the first
             // viewport's pose. The output buffers must stay view-local.
             let orbit = step >= 4;
             if orbit {
-                right.set_property("camera", Value::String(String::new()));
-                right.set_property("camera-orthographic-height", Value::Float(164.));
-                right.set_property("camera-distance", Value::Float(450.));
-                right.set_property("camera-yaw", Value::Float(17.));
+                right.write_input("camera", String::new());
+                right.write_input("camera-orthographic-height", 164.);
+                right.write_input("camera-distance", 450.);
+                right.write_input("camera-yaw", 17.);
             }
-            scene.children.push(right);
+            scene.push_child(right);
             if distinct {
-                let Some(Value::SceneObjects(model)) = scene.children[1].properties.get("model")
+                let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                    scene.children[1].properties.get("model")
                 else {
                     panic!("missing model")
                 };
@@ -1136,7 +1137,7 @@ fn resident_views_share_only_matching_poses() -> Result<(), Box<dyn std::error::
                     .2
                     .id
                     .clone();
-                scene.children[1].set_property("selected-object", Value::String(id));
+                scene.children_mut()[1].write_input("selected-object", id);
             }
             let before = renderer.scene_draw_stats();
             let image = renderer.snapshot(&scene, 1280, 360, 1., &input)?.rgba;
@@ -1214,21 +1215,22 @@ fn pool_edits_shadows_and_budget_match_fresh_geometry() -> Result<(), Box<dyn st
             let shadow = (3..=7).contains(&step);
             let (start, count) = if step == 3 { (10, 960) } else { (0, 1000) };
             app.range(start, count)?;
-            let mut scene = view(app.scene(true)?);
+            let mut scene = view(app.scene(true)?)?;
             if step == 2 || step == 7 {
                 highlight(&mut scene, 1);
             }
-            let viewport = &mut scene.children[0];
-            viewport.set_property("width", xrack_runtime::Length(640.).into());
-            viewport.set_property("height", xrack_runtime::Length(360.).into());
-            viewport.set_property("shadows", shadow.into());
-            viewport.set_property("shadow-map-size", Value::Int(256));
+            let viewport = &mut scene.children_mut()[0];
+            viewport.write_input("width", xrack_runtime::Length(640.));
+            viewport.write_input("height", xrack_runtime::Length(360.));
+            viewport.write_input("shadows", shadow);
+            viewport.write_input("shadow-map-size", 256_i64);
             let before = renderer.scene_draw_stats();
             let image = renderer.snapshot(&scene, 640, 360, 1., &input)?.rgba;
             let after = renderer.scene_draw_stats();
             let metal = renderer.device.adapter_info().backend == wgpu::Backend::Metal;
             if metal && (1..=7).contains(&step) {
-                let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model")
+                let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                    scene.children[0].properties.get("model")
                 else {
                     panic!()
                 };
@@ -1320,22 +1322,24 @@ fn resident_growth_preserves_slots_shadow_and_picking() -> Result<(), Box<dyn st
         for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut drawers) {
             app.publish(&mut pool)?;
             app.range(0, 2000)?;
-            let mut scene = view(app.scene(true)?);
+            let mut scene = view(app.scene(true)?)?;
             let shadow = step >= 2;
             let gpu_fit = shadow && step != 5;
             renderer.set_gpu_shadow_fitting(gpu_fit);
             if step == 1 || step == 4 {
                 highlight(&mut scene, 2);
             }
-            let view = &mut scene.children[0];
-            view.set_property("shadows", shadow.into());
-            view.set_property("shadow-map-size", Value::Int(256));
-            view.set_property("width", xrack_runtime::Length(640.).into());
-            view.set_property("height", xrack_runtime::Length(360.).into());
+            let view = &mut scene.children_mut()[0];
+            view.write_input("shadows", shadow);
+            view.write_input("shadow-map-size", 256_i64);
+            view.write_input("width", xrack_runtime::Length(640.));
+            view.write_input("height", xrack_runtime::Length(360.));
             let before = renderer.scene_draw_stats();
             let image = renderer.snapshot(&scene, 640, 360, 1., &input)?.rgba;
             let after = renderer.scene_draw_stats();
-            let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model") else {
+            let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                scene.children[0].properties.get("model")
+            else {
                 panic!()
             };
             if step > 0 && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
@@ -1396,16 +1400,16 @@ fn alternating_pools_retain_local_rows_and_camera_occlusion_is_independent()
                 App::Native(ui) => ui.set_fleet(table.clone()),
                 App::Dynamic(ui) => ui.set("fleet", Value::InstanceTable3D(table.clone()))?,
             }
-            let mut scene = view(app.scene(true)?);
+            let mut scene = view(app.scene(true)?)?;
             let fit = tick >= 4 && !tick.is_multiple_of(2);
             renderer.set_gpu_shadow_fitting(fit);
-            let v = &mut scene.children[0];
-            v.set_property("width", xrack_runtime::Length(640.).into());
-            v.set_property("height", xrack_runtime::Length(360.).into());
-            v.set_property("shadows", Value::Bool(tick >= 4));
-            v.set_property("shadow-map-size", Value::Int(256));
+            let v = &mut scene.children_mut()[0];
+            v.write_input("width", xrack_runtime::Length(640.));
+            v.write_input("height", xrack_runtime::Length(360.));
+            v.write_input("shadows", tick >= 4);
+            v.write_input("shadow-map-size", 256_i64);
             let depth = tick == 9;
-            v.set_property("depth-prepass", Value::Bool(depth));
+            v.write_input("depth-prepass", depth);
             let before = renderer.scene_draw_stats();
             let output = renderer
                 .snapshot(&scene, 640, 360, 1., &Interaction::default())?
@@ -1465,7 +1469,7 @@ fn mixed_lod_uses_level_materials_and_keeps_ordinary_siblings()
     for step in 0..3 {
         let mut expected = None;
         for (app, renderer) in [&mut aot, &mut interpreter].into_iter().zip(&mut drawers) {
-            let scene = view(app.scene(true)?);
+            let scene = view(app.scene(true)?)?;
             let before = renderer.scene_draw_stats();
             let output = renderer
                 .snapshot(&scene, 3840, 2160, 2., &Interaction::default())?
@@ -1474,7 +1478,7 @@ fn mixed_lod_uses_level_materials_and_keeps_ordinary_siblings()
             if renderer.device.adapter_info().backend == wgpu::Backend::Metal {
                 assert!(after.gpu_lod_batches - before.gpu_lod_batches > 11);
                 if step > 0 {
-                    let Some(Value::SceneObjects(model)) =
+                    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
                         scene.children[0].properties.get("model")
                     else {
                         panic!("missing fleet")
@@ -1529,7 +1533,7 @@ fn predicted_chunks_publish_to_both_hosts_and_expire_under_pressure()
     let mut renderers = [first, Renderer::with_device(device)?];
     let mut expected = None;
     for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut renderers) {
-        let root = view(app.scene(false)?);
+        let root = view(app.scene(false)?)?;
         let lens = SceneCamera::for_view(&root.children[0], [1920., 1080.])
             .ok_or("missing traffic lens")?;
         let catalog = (0..100).map(|key| {
@@ -1568,7 +1572,7 @@ fn predicted_chunks_publish_to_both_hosts_and_expire_under_pressure()
             App::Native(ui) => ui.set_fleet(table),
             App::Dynamic(ui) => ui.set("fleet", Value::InstanceTable3D(table))?,
         }
-        let scene = view(app.scene(true)?);
+        let scene = view(app.scene(true)?)?;
         let image = renderer
             .snapshot(&scene, 960, 540, 1., &Interaction::default())?
             .rgba;
@@ -1617,7 +1621,8 @@ fn mixed_lod_shadows_and_early_depth_match_reference_across_cache_resets()
             let image = renderer.snapshot(&scene, 960, 540, 1., &input)?.rgba;
             let now = renderer.scene_draw_stats();
             if tick > 0 && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
-                let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model")
+                let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                    scene.children[0].properties.get("model")
                 else {
                     panic!()
                 };

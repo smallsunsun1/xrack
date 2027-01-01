@@ -790,13 +790,13 @@ impl Tiles {
             let [x, y] = groups(&levels[if fused { prefix.depth - 1 } else { i }]);
             // A fused dispatch owns the extract and all reductions it
             // replaces. Reserve the original timestamps before deferral.
-            const REDUCTIONS: [&str; super::MAX_LEVELS - 1] =
-                ["Bloom reduce"; super::MAX_LEVELS - 1];
+            const REDUCTIONS: [crate::rdg::PassKind; super::MAX_LEVELS - 1] =
+                [crate::rdg::PassKind::BloomReduce; super::MAX_LEVELS - 1];
             let _stage = crate::viewport_gpu_timing::deferred::group(
                 if i == 0 {
-                    "Bloom extract"
+                    crate::rdg::PassKind::BloomExtract
                 } else {
-                    "Bloom reduce"
+                    crate::rdg::PassKind::BloomReduce
                 },
                 if fused {
                     &REDUCTIONS[..prefix.depth - 1]

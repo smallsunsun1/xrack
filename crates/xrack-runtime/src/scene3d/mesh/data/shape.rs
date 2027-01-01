@@ -37,6 +37,19 @@ impl PartialEq for Mesh3D {
 }
 
 impl Mesh3D {
+    pub(crate) fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        match self {
+            Self::Box => ([-0.5; 3], [0.5; 3]),
+            Self::Sphere => ([-1.0; 3], [1.0; 3]),
+            Self::Imported(mesh) => {
+                let rest = (mesh.min, mesh.max);
+                mesh.model_blend
+                    .as_deref()
+                    .map_or(rest, |pose| pose.bounds(rest))
+            }
+        }
+    }
+
     #[doc(hidden)]
     pub fn with_node_catalog(mut self, catalog: Arc<MeshNodeCatalog>) -> Self {
         if let Self::Imported(data) = &mut self {

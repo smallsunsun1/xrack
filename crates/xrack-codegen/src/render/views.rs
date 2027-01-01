@@ -17,7 +17,7 @@ impl<'a> Generator<'a> {
         } = site;
         if kind == Some(ItemKind::StandardButton) {
             out.extend(quote! {
-                #name.properties.entry("kind").or_insert(::xrack_runtime::StandardButtonKind::Ok.into());
+                #name.write_default_input("kind", || ::xrack_runtime::StandardButtonKind::Ok);
             });
         }
         let popup_value = kind.and_then(picker_value);
@@ -154,7 +154,7 @@ impl<'a> Generator<'a> {
             out.extend(quote! {
                 let __xr_table_model = ::std::rc::Rc::new(self.#rows());
                 if __xr_table_model.positions().projected() {
-                    #name.set_property("movable-rows", ::xrack_runtime::Value::Bool(false));
+                    #name.write_input("movable-rows", false);
                 }
                 #name.list_view_mut().metrics = Some(::xrack_runtime::ListMetrics {
                     row_count: ::xrack_runtime::ListModel::row_count(&*__xr_table_model), first_row: 0,
@@ -163,8 +163,8 @@ impl<'a> Generator<'a> {
                 if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) || #name.boolean("pasteable", false) {
                     #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_table_model.clone())));
                 }
-                #name.set_property("__standard-table", ::xrack_runtime::Value::Bool(true));
-                #name.properties.entry("follow-current").or_insert(::xrack_runtime::Value::Bool(true));
+                #name.write_input("__standard-table", true);
+                #name.write_default_input("follow-current", || true);
             });
             self.render_table_header(element, scope, out, next, name, &quote!(&*__xr_table_model))?;
             self.render_view_empty_state(element, scope, out, next, name, None)?;
@@ -219,7 +219,7 @@ impl<'a> Generator<'a> {
                 out.extend(quote! {
                     let __xr_view_model = ::std::rc::Rc::new(#rows);
                     if __xr_view_model.positions().projected() {
-                        #name.set_property("movable-rows", ::xrack_runtime::Value::Bool(false));
+                        #name.write_input("movable-rows", false);
                     }
                     #name.list_view_mut().metrics = Some(::xrack_runtime::ListMetrics {
                         row_count: ::xrack_runtime::ListModel::row_count(&*__xr_view_model), first_row: 0,

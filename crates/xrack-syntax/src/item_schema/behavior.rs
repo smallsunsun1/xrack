@@ -1,6 +1,6 @@
 //! The behavior of a declaration is independent of its visual style. Runtime
 //! scene nodes can have a different kind from the source (e.g. picker dialogs).
-use super::Capability;
+use super::{Capability, EventParameters, EventRoute};
 use crate::{ast::Type, builtins::ItemKind};
 
 /// Storage shared by both execution backends. Conditional cases are resolved
@@ -231,6 +231,31 @@ impl ItemKind {
         self.declaration().behavior
     }
 
+    /// A named dispatch carries no payload and cannot consume a result.
+    /// A single control may expose both plain and typed notifications.
+    pub fn supports_untyped_dispatch(self, name: &str) -> bool {
+        let Some(event) = self.declaration().event(name) else {
+            return false;
+        };
+        if !matches!(event.parameters, EventParameters::Fixed([]))
+            || event.result.is_some()
+            || !matches!(event.route, EventRoute::Control | EventRoute::Pointer)
+        {
+            return false;
+        }
+        match self.behavior() {
+            ControlBehavior::CustomItem => matches!(
+                name,
+                "clicked" | "moved" | "double-clicked" | "press-and-hold"
+            ),
+            ControlBehavior::SwipeDelegate if name == "clicked" => true,
+            behavior => {
+                !behavior.uses_typed_actions()
+                    || matches!(name, "scrolled" | "flicked" | "refresh-requested")
+            }
+        }
+    }
+
     pub const fn is_focus_target(self) -> bool {
         let declaration = self.declaration();
         declaration.has(Capability::Focusable) || declaration.has(Capability::ForwardFocus)
@@ -238,5 +263,37 @@ impl ItemKind {
 
     pub const fn accepts_navigation(self) -> bool {
         matches!(self, Self::RangeThumb) || self.behavior().accepts_navigation()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untyped_dispatch_never_loses_arguments_or_return_values() {
+        for kind in ItemKind::language_items() {
+            for event in kind.declaration().events {
+                if kind.supports_untyped_dispatch(event.name) {
+                    assert_eq!(
+                        event.parameters,
+                        EventParameters::Fixed(&[]),
+                        "{kind:?}.{}",
+                        event.name
+                    );
+                    assert!(event.result.is_none(), "{kind:?}.{}", event.name);
+                    assert!(matches!(
+                        event.route,
+                        EventRoute::Control | EventRoute::Pointer
+                    ));
+                }
+            }
+        }
+        assert!(ItemKind::Button.supports_untyped_dispatch("clicked"));
+        assert!(ItemKind::CheckBox.supports_untyped_dispatch("toggled"));
+        assert!(!ItemKind::Expander.supports_untyped_dispatch("expanded-changed"));
+        assert!(!ItemKind::CheckBox.supports_untyped_dispatch("check-state-changed"));
+        assert!(!ItemKind::Window.supports_untyped_dispatch("close-requested"));
+        assert!(!ItemKind::Button.supports_untyped_dispatch("not-an-event"));
     }
 }

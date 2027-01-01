@@ -2722,11 +2722,8 @@ fn check_retained_viewport_typography(
                 "../../../examples/puzzle3d/fonts/xrack-outline-example.ttf"
             )]);
         let bundled_scene = |mut scene: Node| {
-            scene.set_embedded_fonts(&FONTS);
-            scene.properties.insert(
-                "default-font-family",
-                String::from("XRack Outline Example").into(),
-            );
+            scene.set_embedded_fonts(Some(&FONTS));
+            scene.write_input("default-font-family", String::from("XRack Outline Example"));
             scene
         };
         let input = Interaction::default();
@@ -2975,15 +2972,13 @@ fn canvas_retained_viewport_ignores_fully_transparent_frames()
                 .ok_or("missing Canvas drawing")?;
             if transparent_ancestor {
                 let mut parent = Node::new(ItemKind::Rectangle, None);
-                parent.properties.insert("width", Length(64.0).into());
-                parent.properties.insert("height", Length(32.0).into());
-                parent.properties.insert("opacity", 0.0.into());
-                parent.children.push(scene.children.remove(index));
-                scene.children.insert(index, parent);
+                parent.write_input("width", Length(64.0));
+                parent.write_input("height", Length(32.0));
+                parent.write_input("opacity", 0.0);
+                parent.push_child(scene.remove_child(index).unwrap());
+                scene.insert_child(index, parent);
             } else {
-                scene.children[index]
-                    .properties
-                    .insert("opacity", 0.0.into());
+                scene.children_mut()[index].write_input("opacity", 0.0);
             }
             let clear = renderer.snapshot(&scene, 64, 32, 1.0, &Interaction::default())?;
             assert_eq!(clear.pixel(16, 10), clear.pixel(60, 25));
@@ -3042,15 +3037,13 @@ fn canvas_named_texture_keeps_its_local_viewport_outside_window_clips()
         dynamic.set("frame-width", HostValue::Length(Length(width)))?;
         for mut scene in [aot.render(), dynamic.try_render()?.as_ref().clone()] {
             let parent = scene
-                .children
+                .children_mut()
                 .first_mut()
                 .ok_or("missing parent of Canvas source")?;
-            parent.properties.insert("y", Length(y).into());
-            parent.properties.insert("clip", true.into());
-            parent
-                .properties
-                .insert("border-width", Length(border).into());
-            parent.properties.insert("border-color", Color(0).into());
+            parent.write_input("y", Length(y));
+            parent.write_input("clip", true);
+            parent.write_input("border-width", Length(border));
+            parent.write_input("border-color", Color(0));
             let frame = renderer.snapshot(&scene, 84, 20, 1.0, &input)?;
             let label = format!("parent y={y}, border={border}");
             assert_eq!(
@@ -3111,26 +3104,20 @@ fn canvas_texture_only_history_requires_a_submitted_texture()
                 .ok_or("missing Canvas drawing")?;
             if texture_only_ancestor {
                 let mut parent = Node::new(ItemKind::Rectangle, None);
-                parent.properties.insert("width", Length(33.25).into());
-                parent.properties.insert("height", Length(17.25).into());
-                parent.children.push(scene.children.remove(slot));
-                scene.children.insert(slot, parent);
+                parent.write_input("width", Length(33.25));
+                parent.write_input("height", Length(17.25));
+                parent.push_child(scene.remove_child(slot).unwrap());
+                scene.insert_child(slot, parent);
             }
-            scene.children[slot]
-                .properties
-                .insert("texture-source", name.to_owned().into());
-            scene.children[slot]
-                .properties
-                .insert("texture-only", true.into());
+            scene.children_mut()[slot].write_input("texture-source", name.to_owned());
+            scene.children_mut()[slot].write_input("texture-only", true);
             if sampled {
                 let mut image = Node::new(ItemKind::Image, None);
-                image.properties.insert("x", Length(40.0).into());
-                image.properties.insert("width", Length(20.0).into());
-                image.properties.insert("height", Length(10.0).into());
-                image
-                    .properties
-                    .insert("texture-input", name.to_owned().into());
-                scene.children.push(image);
+                image.write_input("x", Length(40.0));
+                image.write_input("width", Length(20.0));
+                image.write_input("height", Length(10.0));
+                image.write_input("texture-input", name.to_owned());
+                scene.push_child(image);
             }
             Ok(scene)
         };
@@ -3224,24 +3211,20 @@ fn canvas_retained_viewport_applies_the_current_clip_only_to_live_children()
                 .iter()
                 .position(|child| child.element_id() == Some("drawing"))
                 .ok_or("missing Canvas drawing")?;
-            let canvas = &mut scene.children[canvas_index];
-            canvas
-                .properties
-                .insert("border-width", Length(border).into());
-            canvas.properties.insert("border-color", Color(0).into());
+            let canvas = &mut scene.children_mut()[canvas_index];
+            canvas.write_input("border-width", Length(border));
+            canvas.write_input("border-color", Color(0));
             let child = canvas
-                .children
+                .children_mut()
                 .iter_mut()
                 .find(|child| child.kind == ItemKind::Image)
                 .ok_or("missing live Canvas child")?;
             // Use solid ink to check the child clip independently of texture capture.
             let mut marker = Node::new(ItemKind::Rectangle, None);
-            marker.properties.insert("width", Length(8.0).into());
-            marker.properties.insert("height", Length(8.0).into());
-            marker
-                .properties
-                .insert("background", Color(0xff0000ff).into());
-            marker.properties.insert("z", 1.0.into());
+            marker.write_input("width", Length(8.0));
+            marker.write_input("height", Length(8.0));
+            marker.write_input("background", Color(0xff0000ff));
+            marker.write_input("z", 1.0);
             *child = marker;
             let retained = renderer.snapshot(&scene, 64, 32, 1.0, &Interaction::default())?;
             let pixel = retained.pixel(0, 0).ok_or("missing replayed corner")?;
@@ -3263,12 +3246,12 @@ fn canvas_retained_viewport_applies_the_current_clip_only_to_live_children()
                 ("border-width", 2.0),
                 ("border-radius", 4.0),
             ] {
-                ancestor.properties.insert(name, Length(value).into());
+                ancestor.write_input(name, Length(value));
             }
-            ancestor.properties.insert("clip", true.into());
-            ancestor.properties.insert("border-color", Color(0).into());
-            ancestor.children.push(scene.children.remove(canvas_index));
-            scene.children.insert(canvas_index, ancestor);
+            ancestor.write_input("clip", true);
+            ancestor.write_input("border-color", Color(0));
+            ancestor.push_child(scene.remove_child(canvas_index).unwrap());
+            scene.insert_child(canvas_index, ancestor);
             let composed = renderer.snapshot(&scene, 64, 32, 1.0, &Interaction::default())?;
             assert_eq!(composed.pixel(0, 0), first.pixel(60, 25));
             let actual = composed.pixel(3, 8).ok_or("missing clipped Canvas pixel")?;
@@ -3337,9 +3320,9 @@ fn canvas_viewport_intersection_uses_the_measured_width() -> Result<(), Box<dyn 
                     .iter()
                     .position(|child| child.element_id() == Some("drawing"))
                     .ok_or("missing Canvas drawing")?;
-                let drawing = &mut scene.children[index];
+                let drawing = &mut scene.children_mut()[index];
                 assert_eq!(drawing.length("canvas-viewport-w"), Some(requested as f32));
-                drawing.properties.insert("width", Length(measured).into());
+                drawing.write_input("width", Length(measured));
                 if let Some(x) = probe {
                     // Readback keeps the saved bitmap's coordinates when the
                     // window is scaling it to a smaller viewport.
@@ -3818,14 +3801,12 @@ fn canvas_retained_viewport_preserves_the_original_border_inset()
             let mut old = Vec::new();
             for mut scene in [aot.render(), dynamic.try_render()?.as_ref().clone()] {
                 let drawing = scene
-                    .children
+                    .children_mut()
                     .iter_mut()
                     .find(|child| child.element_id() == Some("drawing"))
                     .ok_or("missing Canvas drawing")?;
-                drawing
-                    .properties
-                    .insert("border-width", Length(4.0).into());
-                drawing.properties.insert("border-color", Color(0).into());
+                drawing.write_input("border-width", Length(4.0));
+                drawing.write_input("border-color", Color(0));
                 let frame = renderer.snapshot(&scene, 64, 32, 1.0, &input)?;
                 assert_eq!(frame.pixel(1, 8), frame.pixel(62, 24));
                 assert_ne!(frame.pixel(12, 8), frame.pixel(62, 24));

@@ -55,10 +55,7 @@ fn check_text(scenes: &[PreviewScene; 2], id: &str, expected: &str) -> Result<()
     for scene in scenes {
         let (root, layout, _) = scene.inspect_frame().ok_or("missing cockpit frame")?;
         let (node, _) = item(root, layout, id).ok_or_else(|| format!("missing text {id}"))?;
-        assert_eq!(
-            node.properties.get("text"),
-            Some(&Value::from(expected.to_owned()))
-        );
+        assert_eq!(node.text("text"), Some(expected));
     }
     Ok(())
 }
@@ -66,7 +63,8 @@ fn check_text(scenes: &[PreviewScene; 2], id: &str, expected: &str) -> Result<()
 fn viewport_scene(scene: &PreviewScene) -> Result<(&SceneModel, &LayoutNode), String> {
     let (root, layout, _) = scene.inspect_frame().ok_or("missing cockpit frame")?;
     let (viewport, layout) = item(root, layout, "viewport").ok_or("missing viewport")?;
-    let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = viewport.properties.get("model")
+    else {
         return Err("missing prepared driving scene".into());
     };
     Ok((model, layout))
@@ -103,13 +101,11 @@ fn dense_vehicle_clipping_switches_pipelines_without_stale_pixels()
         .clone();
     replay_scene::configure_common_lighting(&mut viewport);
     for property in ["x", "y", "background", "clip"] {
-        viewport.properties.remove(property);
+        viewport.remove_input(property);
     }
-    viewport
-        .properties
-        .insert("cache-rendering", Value::Bool(false));
+    viewport.write_input("cache-rendering", false);
     let mut window = Node::new(ItemKind::Window, None);
-    window.children.push(viewport);
+    window.push_child(viewport);
 
     let device = pollster::block_on(RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -117,11 +113,11 @@ fn dense_vehicle_clipping_switches_pipelines_without_stale_pixels()
     ))?;
     let mut renderer = Renderer::with_device(device)?;
     let mut render = |normal: Option<f64>| -> Result<Vec<u8>, String> {
-        let props = &mut window.children[0].properties;
+        let target_node = &mut window.children_mut()[0];
         if let Some(x) = normal {
-            props.insert("section-normal", Value::Vector3D(Vector3D::new(x, 0., 0.)));
+            target_node.write_input("section-normal", Vector3D::new(x, 0., 0.));
         } else {
-            props.remove("section-normal");
+            target_node.remove_input("section-normal");
         }
         Ok(renderer
             .snapshot(&window, 1174, 550, 1., &Default::default())?
@@ -912,8 +908,10 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
         let (root, layout, _) = scene.inspect_frame().ok_or("missing cockpit frame")?;
         let (rear, rear_layout) = item(root, layout, "viewport").ok_or("missing rear viewport")?;
         let (top, top_layout) = item(root, layout, "parking-top").ok_or("missing top viewport")?;
-        let (Some(Value::SceneObjects(rear_model)), Some(Value::SceneObjects(top_model))) =
-            (rear.properties.get("model"), top.properties.get("model"))
+        let (
+            Some(xrack_runtime::PropertyRef::SceneObjects(rear_model)),
+            Some(xrack_runtime::PropertyRef::SceneObjects(top_model)),
+        ) = (rear.properties.get("model"), top.properties.get("model"))
         else {
             return Err("parking viewports did not receive a model".into());
         };
@@ -1017,7 +1015,7 @@ fn recorded_playback_and_reload_share_track_identity() -> Result<(), Box<dyn std
         .set("selected", Value::from("track-C01".to_owned()))?;
 
     let scene = |node: &Node| -> Result<std::sync::Arc<SceneModel>, String> {
-        let Some(Value::SceneObjects(model)) = node
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = node
             .children
             .iter()
             .flat_map(|panel| &panel.children)

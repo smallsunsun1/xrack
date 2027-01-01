@@ -12,8 +12,8 @@ use workbench_ui::{
 use xrack_layout::{Interaction, Point, Size, ViewportObservers};
 use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{
-    Color, ColorScheme, Component, Image, ImageFormat, Length, LoadedImage, LocaleContext,
-    StyledLink, StyledRun, StyledText, TextStyle, TreeCommand,
+    Color, ColorScheme, Component, ComponentExt, Image, ImageFormat, Length, LoadedImage,
+    LocaleContext, StyledLink, StyledRun, StyledText, TextStyle, TreeCommand,
 };
 
 fn transcript_benchmark_window(rows: usize) -> Result<AgentWorkbench, Box<dyn std::error::Error>> {
@@ -241,7 +241,10 @@ fn transcript_gpu_benchmark() -> Result<(), Box<dyn std::error::Error>> {
                         "\n\n渲染和交互测试需要分别执行。".repeat(frame / 6),
                     ))?
                 } else {
-                    writeln!(long_reply, "**输出 {pass}** · `tests/rendering/gpu/gpu_test.rs:5`\n")?;
+                    writeln!(
+                        long_reply,
+                        "**输出 {pass}** · `tests/rendering/gpu/gpu_test.rs:5`\n"
+                    )?;
                     file_references::transcript_document(&long_reply, Some(&mut linked_markdown))
                 };
                 entries.set_row(last, reply);

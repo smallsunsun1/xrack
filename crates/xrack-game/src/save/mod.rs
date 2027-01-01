@@ -143,6 +143,7 @@ impl SceneSave {
         registry: &Registry,
         time: FixedTime,
     ) -> io::Result<Self> {
+        crate::app::check_committed_world(world)?;
         let step_ns =
             u64::try_from(time.delta.as_nanos()).map_err(|_| invalid("invalid time step"))?;
         let mut rows = Vec::with_capacity(map.objects.len());

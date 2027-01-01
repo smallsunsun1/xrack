@@ -4,7 +4,7 @@
 //! Rust. Operators, reads, callbacks and control flow use normal AOT emitters.
 use super::*;
 use std::cell::RefCell;
-use xrack_resources::literal::Literal as Scalar;
+use xrack_mlir::literal::Literal as Scalar;
 
 #[derive(Default)]
 pub(in crate::units) struct Pool {
@@ -39,7 +39,7 @@ impl Bank<'_> {
     }
 
     pub(crate) fn literal(self, spelling: &str, kind: Type) -> Result<TokenStream, String> {
-        Ok(match xrack_resources::literal::decode(&kind, spelling)? {
+        Ok(match xrack_mlir::literal::decode(&kind, spelling)? {
             Scalar::Int(v) => {
                 let bits = self.word(v as u64);
                 quote!((#bits as ::core::primitive::i64))

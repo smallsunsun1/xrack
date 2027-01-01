@@ -30,7 +30,7 @@ use std::{
 use xrack_game_editor::ProjectDocument as Document;
 use xrack_game_editor::ipc::frames::Lease;
 use xrack_game_editor::ipc::{self as wire, Input, Reply, Request, invalid};
-use xrack_runtime::{Component, Image, ImageFormat, LoadedImage, LocaleContext};
+use xrack_runtime::{ComponentExt, Image, ImageFormat, LoadedImage, LocaleContext};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Transport {

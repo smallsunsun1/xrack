@@ -27,17 +27,14 @@ impl Instance {
             node.set_render_plan(element.render_plan);
         }
         if let Some(literals) = &element.literal_properties {
-            if node.properties.is_empty() {
-                node.properties.clone_from(literals);
-            } else {
-                node.set_properties(literals.entries().map(|(key, value)| (key, value.clone())));
-            }
+            node.apply_literals(literals)
+                .map_err(|err| evaluation(err.to_string()))?;
         }
         for binding in &element.bindings {
             if binding.prepared_literal {
                 continue;
             }
-            let id = binding.id;
+            let id = binding.input.id();
             let name = id.name();
             if xrack_syntax::builtins::item_text_submission_rule(node.kind, name)
                 || element.state_bindings.contains_key(name)
@@ -71,7 +68,10 @@ impl Instance {
                     }
                 }
                 _ if is_instance => {
-                    node.set_instance_layout_property(id, scene_value(value));
+                    binding
+                        .input
+                        .write(node, value)
+                        .map_err(|err| evaluation(err.to_string()))?;
                 }
                 Plan::Combo => {
                     let Value::StringModel(model) = value else {
@@ -85,7 +85,7 @@ impl Instance {
                         Value::IntList(cells) => cells.into(),
                         _ => return Err(evaluation("expected integer tile cells")),
                     };
-                    node.set_property(id, Value::tile_stream(model));
+                    node.write_input(id, xrack_runtime::PropertyValue::tile_stream(model));
                 }
                 Plan::ModelList => Self::bind_model_list(id, value, node)?,
                 Plan::RandomInstances => Self::bind_random_instances(id, value, node)?,
@@ -104,7 +104,7 @@ impl Instance {
                             ));
                         }
                     };
-                    node.set_property(id, Value::SceneObjects(model));
+                    node.write_input(id, xrack_runtime::PropertyValue::SceneObjects(model));
                 }
                 Plan::Lights => Self::bind_lights(id, value, node)?,
                 Plan::Emitters => self.bind_emitters(id, value, node)?,
@@ -114,9 +114,9 @@ impl Instance {
                     let Value::RecordList(records) = value else {
                         return Err(evaluation("expected particle birth keys"));
                     };
-                    node.set_property(
+                    node.write_input(
                         id,
-                        Value::SceneParticleTrack(
+                        xrack_runtime::PropertyValue::from(
                             self.program()
                                 .scene_projections
                                 .record_emission_track(&records),
@@ -141,7 +141,10 @@ impl Instance {
                 | Plan::Settings
                 | Plan::GameActions
                 | Plan::PreloadModel => {
-                    node.set_property(id, scene_value(value));
+                    binding
+                        .input
+                        .write(node, value)
+                        .map_err(|err| evaluation(err.to_string()))?;
                 }
                 Plan::Wheel => unreachable!("wheel models are resolved before value evaluation"),
             }
@@ -156,9 +159,9 @@ impl Instance {
         let Value::RecordList(records) = value else {
             return Err(evaluation("expected Model3D record list"));
         };
-        let prepared = xrack_runtime::scene3d::prepare_spatial_model_list(id.name(), &records)
+        let prepared = xrack_runtime::scene3d::prepare_spatial_model_list(id, &records)
             .ok_or_else(|| evaluation("unknown Model3D record-list property"))?;
-        node.set_property(id, prepared);
+        node.write_input(id, prepared);
 
         Ok(())
     }
@@ -169,7 +172,7 @@ impl Instance {
         let table = xrack_runtime::InstanceTable3D::from_random(
             xrack_runtime::scene3d::SceneRandomInstances::from_record(&settings),
         );
-        node.set_property(id, Value::InstanceTable3D(table));
+        node.write_input(id, table);
 
         Ok(())
     }
@@ -188,20 +191,22 @@ impl Instance {
             fonts,
         )
         .and_then(xrack_runtime::scene3d::SceneGeometryInput::into_spatial);
-        node.set_property(id, Value::SpatialGeometry(geometry));
+        node.write_input(id, xrack_runtime::PropertyValue::from(geometry));
 
         Ok(())
     }
 
     fn bind_material(&self, id: Prop, value: Value, node: &mut Node) -> Result<()> {
         let style = if id == Prop::MATERIAL {
-            Value::SpatialMaterial(self.program().material_style(&value).map(Arc::new))
+            xrack_runtime::PropertyValue::SpatialMaterial(
+                self.program().material_style(&value).map(Arc::new),
+            )
         } else {
             let Value::Record(record) = value else {
                 return Err(evaluation("expected a material slots record"));
             };
             let assets = &self.program().scene_assets;
-            Value::SpatialMaterialSlots(
+            xrack_runtime::PropertyValue::SpatialMaterialSlots(
                 xrack_runtime::scene3d::SceneMaterialBinding::palette_from_record(
                     &record,
                     &|key| assets.textures.get(key).cloned(),
@@ -211,7 +216,7 @@ impl Instance {
                 .into(),
             )
         };
-        node.set_property(id, style);
+        node.write_input(id, style);
 
         Ok(())
     }
@@ -220,9 +225,11 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a scene light record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneLights(xrack_runtime::scene3d::record_lights(&model)),
+            xrack_runtime::PropertyValue::SceneLights(xrack_runtime::scene3d::record_lights(
+                &model,
+            )),
         );
 
         Ok(())
@@ -231,35 +238,37 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a particle emitter record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneParticleEmitters(xrack_runtime::scene3d::record_particles(
-                &model,
-                &self.program().scene_projections,
-                |key| self.program().scene_assets.meshes.get(key).cloned(),
-                |key, scale| {
-                    let program = self.program();
-                    program
-                        .scene_projections
-                        .particle_surface(key, scale, |key| {
+            xrack_runtime::PropertyValue::SceneParticleEmitters(
+                xrack_runtime::scene3d::record_particles(
+                    &model,
+                    &self.program().scene_projections,
+                    |key| self.program().scene_assets.meshes.get(key).cloned(),
+                    |key, scale| {
+                        let program = self.program();
+                        program
+                            .scene_projections
+                            .particle_surface(key, scale, |key| {
+                                program.scene_assets.meshes.get(key).cloned()
+                            })
+                    },
+                    |key, scale, shuffle| {
+                        let program = self.program();
+                        program
+                            .scene_projections
+                            .particle_points(key, scale, shuffle, |key| {
+                                program.scene_assets.point_clouds.get(key).cloned()
+                            })
+                    },
+                    |key| {
+                        let program = self.program();
+                        program.scene_projections.particle_model(key, |key| {
                             program.scene_assets.meshes.get(key).cloned()
                         })
-                },
-                |key, scale, shuffle| {
-                    let program = self.program();
-                    program
-                        .scene_projections
-                        .particle_points(key, scale, shuffle, |key| {
-                            program.scene_assets.point_clouds.get(key).cloned()
-                        })
-                },
-                |key| {
-                    let program = self.program();
-                    program
-                        .scene_projections
-                        .particle_model(key, |key| program.scene_assets.meshes.get(key).cloned())
-                },
-            )),
+                    },
+                ),
+            ),
         );
 
         Ok(())
@@ -269,9 +278,9 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a particle instance model record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneParticleInstanceModels(
+            xrack_runtime::PropertyValue::SceneParticleInstanceModels(
                 self.program()
                     .scene_projections
                     .record_particle_instance_models(&model),
@@ -285,27 +294,29 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a particle affector record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneParticleAffectors(xrack_runtime::scene3d::record_particle_affectors(
-                &model,
-                |key, scale| {
-                    let program = self.program();
-                    program
-                        .scene_projections
-                        .particle_surface(key, scale, |key| {
-                            program.scene_assets.meshes.get(key).cloned()
-                        })
-                },
-                |key, scale, shuffle| {
-                    let program = self.program();
-                    program
-                        .scene_projections
-                        .particle_points(key, scale, shuffle, |key| {
-                            program.scene_assets.point_clouds.get(key).cloned()
-                        })
-                },
-            )),
+            xrack_runtime::PropertyValue::SceneParticleAffectors(
+                xrack_runtime::scene3d::record_particle_affectors(
+                    &model,
+                    |key, scale| {
+                        let program = self.program();
+                        program
+                            .scene_projections
+                            .particle_surface(key, scale, |key| {
+                                program.scene_assets.meshes.get(key).cloned()
+                            })
+                    },
+                    |key, scale, shuffle| {
+                        let program = self.program();
+                        program
+                            .scene_projections
+                            .particle_points(key, scale, shuffle, |key| {
+                                program.scene_assets.point_clouds.get(key).cloned()
+                            })
+                    },
+                ),
+            ),
         );
 
         Ok(())
@@ -315,11 +326,11 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a path waypoint record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::ScenePathPoints(xrack_runtime::scene3d::ScenePathPoints::from_records(
-                &model,
-            )),
+            xrack_runtime::PropertyValue::from(
+                xrack_runtime::scene3d::ScenePathPoints::from_records(&model),
+            ),
         );
 
         Ok(())
@@ -328,9 +339,9 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a section plane record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneSectionPlanes(Arc::new(
+            xrack_runtime::PropertyValue::SceneSectionPlanes(Arc::new(
                 xrack_runtime::scene3d::SectionPlanes::from_records(&model),
             )),
         );
@@ -341,9 +352,11 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a fog volume record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneFogVolumes(xrack_runtime::scene3d::record_fog_volumes(&model)),
+            xrack_runtime::PropertyValue::SceneFogVolumes(
+                xrack_runtime::scene3d::record_fog_volumes(&model),
+            ),
         );
 
         Ok(())
@@ -356,7 +369,7 @@ impl Instance {
         let meshes = program.scene_projections.preload_meshes(&sources, |key| {
             program.scene_assets.meshes.get(key).cloned()
         });
-        node.set_property(id, Value::ScenePreloadMeshes(meshes));
+        node.write_input(id, xrack_runtime::PropertyValue::from(meshes));
 
         Ok(())
     }
@@ -365,12 +378,13 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a texture preload record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::ScenePreloadTextures(xrack_runtime::scene_effect::record_preload_textures(
-                &model,
-                &|key| self.program().scene_assets.textures.get(key).cloned(),
-            )),
+            xrack_runtime::PropertyValue::ScenePreloadTextures(
+                xrack_runtime::scene_effect::record_preload_textures(&model, &|key| {
+                    self.program().scene_assets.textures.get(key).cloned()
+                }),
+            ),
         );
 
         Ok(())
@@ -380,9 +394,9 @@ impl Instance {
         let Value::Record(record) = value else {
             return Err(evaluation("expected a viewport model selection record"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneRenderModels(
+            xrack_runtime::PropertyValue::from(
                 xrack_runtime::scene_effect::CaptureModels::from_view_record(&record),
             ),
         );
@@ -393,20 +407,22 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a scene capture record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneCaptures(xrack_runtime::scene_effect::record_captures(
-                &model,
-                |key| self.program().scene_assets.textures.get(key).cloned(),
-                |key| {
-                    self.program()
-                        .scene_assets
-                        .material_shaders
-                        .get(key)
-                        .cloned()
-                },
-                |key| self.program().scene_assets.environments.get(key).cloned(),
-            )),
+            xrack_runtime::PropertyValue::SceneCaptures(
+                xrack_runtime::scene_effect::record_captures(
+                    &model,
+                    |key| self.program().scene_assets.textures.get(key).cloned(),
+                    |key| {
+                        self.program()
+                            .scene_assets
+                            .material_shaders
+                            .get(key)
+                            .cloned()
+                    },
+                    |key| self.program().scene_assets.environments.get(key).cloned(),
+                ),
+            ),
         );
 
         Ok(())
@@ -416,11 +432,12 @@ impl Instance {
         let Value::RecordList(model) = value else {
             return Err(evaluation("expected a 3D effect pass record list"));
         };
-        node.set_property(
+        node.write_input(
             id,
-            Value::SceneEffects(xrack_runtime::scene_effect::record_passes(&model, |key| {
-                self.program().scene_assets.textures.get(key).cloned()
-            })),
+            xrack_runtime::PropertyValue::SceneEffects(xrack_runtime::scene_effect::record_passes(
+                &model,
+                |key| self.program().scene_assets.textures.get(key).cloned(),
+            )),
         );
 
         Ok(())
@@ -436,7 +453,7 @@ impl Instance {
             |key| assets.environments.get(key).cloned(),
             |key| assets.textures.get(key).cloned(),
         );
-        node.set_property(id, Value::SceneReflections(probes));
+        node.write_input(id, xrack_runtime::PropertyValue::SceneReflections(probes));
 
         Ok(())
     }
@@ -460,7 +477,7 @@ impl Instance {
                 _ => Vec::new(),
             },
         );
-        node.set_property(id, sky);
+        node.write_input(id, sky);
 
         Ok(())
     }
@@ -470,7 +487,7 @@ impl Instance {
             return Err(evaluation("expected an environment key"));
         };
         let probe = self.program().scene_assets.environments.get(&key).cloned();
-        node.set_property(id, Value::SceneEnvironment(probe));
+        node.write_input(id, xrack_runtime::PropertyValue::SceneEnvironment(probe));
 
         Ok(())
     }
@@ -486,7 +503,7 @@ impl Instance {
             .get(&key)
             .cloned()
             .and_then(xrack_runtime::scene3d::TextureAsset3D::into_cubemap);
-        node.set_property(id, Value::SceneCubemap(cube));
+        node.write_input(id, xrack_runtime::PropertyValue::SceneCubemap(cube));
 
         Ok(())
     }

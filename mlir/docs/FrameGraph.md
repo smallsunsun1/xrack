@@ -1,6 +1,6 @@
 # XRack render dependency graphs
 
-Start with the [architecture overview](../../docs/architecture.md#render-dependency-graphs) or the [illustrated walkthrough in Chinese](../../docs/rdg.zh-CN.md) to follow a frame from declaration to submission. See the [coverage matrix and measured results](FrameGraphValidation.md) for reproducible checks and backend limits.
+Start with the [architecture overview](../../docs/architecture.md#render-dependency-graphs) to follow a frame from declaration to submission. See the [coverage matrix and measured results](FrameGraphValidation.md) for reproducible checks and backend limits.
 
 Use `xrack::renderer::rdg` for resource declarations, execution, and frame inspection. The [submission planner](../../crates/xrack-renderer-wgpu/src/rdg/submit.rs) and [native plugin layout](../../crates/xrack-renderer-wgpu/src/feature_graph.rs) use the same [graph](../../crates/xrack-renderer-wgpu/src/rdg/mod.rs). The forward, world and postprocessing stages bind their own declarations before the window combines their producer and consumer edges.
 

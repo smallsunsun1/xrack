@@ -57,7 +57,7 @@ impl Renderer {
                 self.paint_scene3d(node, layout, path, frame)?;
             }
             Content::External => self.paint_custom(node, layout, path, scale)?,
-            Content::Native => self.paint_native_item(node, layout, scale)?,
+            Content::Native => self.paint_native_item(node, layout, frame)?,
             Content::ColorPlane => controls::color_plane(&mut self.canvas, node, bounds),
             Content::Title => {
                 let tint = if layout.enabled {

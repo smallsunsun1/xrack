@@ -990,7 +990,7 @@ mod tests {
     #[test]
     fn column_sizing_tracks_slice_edits_even_after_releasing_the_previous_frame() {
         let column = Node::builder(xrack_runtime::ItemKind::TableColumn, None)
-            .property("width", Length(80.).into())
+            .input("width", Length(80.))
             .build();
         let mut header = TableHeader {
             columns: [column; 1].into(),
@@ -1020,13 +1020,13 @@ mod tests {
         header.column_widths.as_mut_slice()[0] = Some(130);
         sizing.resolve(&header, 500.);
         assert_eq!(sizing.widths, [130.]);
-        header.columns_mut()[0].set_property("max-width", Length(103.).into());
+        header.columns_mut()[0].write_input("max-width", Length(103.));
         sizing.resolve(&header, 500.);
         assert_eq!(sizing.widths, [103.]);
         header.column_widths.as_mut_slice()[0] = None;
         sizing.resolve(&header, 500.);
         assert_eq!(sizing.widths, [80.]);
-        header.columns_mut()[0].set_property("visible", false.into());
+        header.columns_mut()[0].write_input("visible", false);
         sizing.resolve(&header, 500.);
         assert_eq!(sizing.widths, [0.]);
     }
@@ -1035,12 +1035,12 @@ mod tests {
     fn cached_column_widths_match_a_fresh_layout_after_dragging() {
         for base_width in [0.0, 73.0, 73.375, 950_000.0] {
             let mut table = Node::new("TableView", None);
-            table.properties.insert("frozen-columns", 2_i64.into());
+            table.write_input("frozen-columns", 2_i64);
             let columns = (0..48)
                 .map(|index| {
                     let mut column = Node::new("TableColumn", None);
-                    column.properties.insert("width", Length(base_width).into());
-                    column.properties.insert("visible", (index % 7 != 5).into());
+                    column.write_input("width", Length(base_width));
+                    column.write_input("visible", index % 7 != 5);
                     column.into_shared()
                 })
                 .collect();
@@ -1066,13 +1066,9 @@ mod tests {
                 if step == 3 {
                     // This limit changes the override even if the fitted
                     // track itself is unchanged.
-                    header.columns_mut()[0]
-                        .properties
-                        .insert("max-width", Length(103.25).into());
+                    header.columns_mut()[0].write_input("max-width", Length(103.25));
                 } else if step == 4 {
-                    header.columns_mut()[5]
-                        .properties
-                        .insert("visible", true.into());
+                    header.columns_mut()[5].write_input("visible", true);
                 }
                 let origin = if base_width.fract() == 0.0 {
                     -19.0
@@ -1123,14 +1119,14 @@ mod tests {
         for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
             for reordered in [false, true] {
                 let mut table = Node::new("TableView", None);
-                table.properties.insert("frozen-columns", 2_i64.into());
+                table.write_input("frozen-columns", 2_i64);
                 table.table_view_mut().header = Some(TableHeader {
                     columns: [80.0, 0.0, 48.0, 60.0]
                         .into_iter()
                         .map(|width| {
                             let mut column = Node::new("TableColumn", None);
-                            column.properties.insert("width", Length(width).into());
-                            column.properties.insert("min-width", Length(0.0).into());
+                            column.write_input("width", Length(width));
+                            column.write_input("min-width", Length(0.0));
                             column.into_shared()
                         })
                         .collect(),
@@ -1138,8 +1134,9 @@ mod tests {
                     column_widths: Default::default(),
                 });
                 if reordered {
-                    table.table_columns_mut().order =
-                        table.table_columns().order.moved(4, 3, 0).unwrap().1;
+                    table.set_table_column_order(
+                        &table.table_columns().order.moved(4, 3, 0).unwrap().1,
+                    );
                 }
                 let mut sizing = ColumnSizing::default();
                 let bounds = Rect::new(0.0, 0.0, 512.0, 400.0);

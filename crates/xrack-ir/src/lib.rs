@@ -1,6 +1,10 @@
 pub mod builtin_schema;
 mod debug_hir;
+mod frontend;
+pub use frontend::{CheckedDocument, FrontendSession};
+pub use modules::{SourceContext, SourceDependencies};
 pub mod game_module;
+pub mod host;
 mod loader;
 pub mod model;
 pub mod modules;

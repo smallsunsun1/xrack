@@ -340,9 +340,11 @@ pub(super) fn model_call(
             let field = (args[1].op == "literal")
                 .then(|| serde_json::from_str::<String>(&args[1].value).ok())
                 .flatten()
-                .ok_or_else(|| Diagnostic {
-                    span: call.arguments[1].span,
-                    message: format!("{} field must be a constant string path", call.callee),
+                .ok_or_else(|| {
+                    Diagnostic::new(
+                        call.arguments[1].span,
+                        format!("{} field must be a constant string path", call.callee),
+                    )
                 })?;
             let bound = matches!(
                 function.kind,
@@ -409,9 +411,11 @@ pub(super) fn model_call(
             let field = (args[1].op == "literal")
                 .then(|| serde_json::from_str::<String>(&args[1].value).ok())
                 .flatten()
-                .ok_or_else(|| Diagnostic {
-                    span: call.arguments[1].span,
-                    message: "model projection field must be a constant string path".into(),
+                .ok_or_else(|| {
+                    Diagnostic::new(
+                        call.arguments[1].span,
+                        "model projection field must be a constant string path".into(),
+                    )
                 })?;
             let field_ty = record_field_type(&scope.records, &record, &field);
             let text_key = !matches!(function.kind, FunctionKind::ModelSortBy);
@@ -533,9 +537,8 @@ pub(super) fn format_call(call: &ast::Call, scope: &Scope<'_>, owner: &str) -> R
             "Strings.format expects a string literal as its first argument",
         );
     };
-    let pattern: String = serde_json::from_str(value).map_err(|error| Diagnostic {
-        span: template.span,
-        message: format!("invalid format string: {error}"),
+    let pattern: String = serde_json::from_str(value).map_err(|error| {
+        Diagnostic::new(template.span, format!("invalid format string: {error}"))
     })?;
     let literal =
         |text: &str| ir::Expr::literal(Type::String, string_literal_spelling(text), template.span);
@@ -616,8 +619,5 @@ pub(super) fn format_call(call: &ast::Call, scope: &Scope<'_>, owner: &str) -> R
             value: "+".into(),
             ..ir::Expr::operation("binary", Type::String, vec![left, right], call.span)
         })
-        .ok_or_else(|| Diagnostic {
-            span: call.span,
-            message: "format includes no parts".into(),
-        })
+        .ok_or_else(|| Diagnostic::new(call.span, "format includes no parts".into()))
 }

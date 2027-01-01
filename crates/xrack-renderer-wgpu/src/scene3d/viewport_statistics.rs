@@ -3,7 +3,7 @@ use web_time::Instant;
 
 use xrack_runtime::{
     FrameCadence, GeometryTarget, Node, PresentationCadenceFeedback, PresentationTiming,
-    RenderStats3D, SceneResourceStats, Value, ViewportGpuFrame, ViewportParticleEmitterStats,
+    RenderStats3D, SceneResourceStats, ViewportGpuFrame, ViewportParticleEmitterStats,
     ViewportParticleStats, ViewportRenderStats, ViewportRenderWork, ViewportStatistics,
     WindowFrameTiming,
 };
@@ -218,7 +218,7 @@ impl SceneRenderer {
         if !inspector && samples.is_empty() {
             return None;
         }
-        if let Some(Value::SceneParticleEmitters(emitters)) =
+        if let Some(xrack_runtime::PropertyRef::SceneParticleEmitters(emitters)) =
             node.properties.get("particle-emitters")
             && !emitters.is_empty()
         {

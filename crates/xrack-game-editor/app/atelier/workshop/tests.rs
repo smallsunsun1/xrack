@@ -379,7 +379,7 @@ fn mounted_batch_checks_preview_and_apply_in_the_real_window() -> Result<()> {
 #[test]
 fn interpreted_and_compiled_production_panel_agree_on_rows_tabs_and_command_order()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use xrack_runtime::{Component, RecordList, RecordValue, Value};
+    use xrack_runtime::{ComponentExt, RecordList, RecordValue, Value};
     use xrack_testing::{Size, UiDriver};
     let path = "crates/xrack-game-editor/ui/assets/atelier.xr";
     let mut resolved =

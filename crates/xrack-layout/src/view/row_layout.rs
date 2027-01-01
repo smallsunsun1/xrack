@@ -290,7 +290,7 @@ mod local_layout_tests {
     #[test]
     fn projected_rows_materialize_exact_geometry_on_access_and_reuse() {
         let mut view = Node::new("ScrollView", None);
-        view.children = vec![Node::new("Rectangle", None); 2];
+        view.set_children(vec![Node::new("Rectangle", None); 2]);
         let mut cache = RowLayoutCache::default();
         let geometry = cache.scroll_geometry(&[], &view).unwrap();
         let mut row = entry(0, 2);
@@ -352,7 +352,7 @@ mod local_layout_tests {
     #[test]
     fn scroll_rows_share_plain_descendants_and_keep_their_own_root_state() {
         let mut view = Node::new("ScrollView", None);
-        view.children = vec![Node::new("Rectangle", None); 3];
+        view.set_children(vec![Node::new("Rectangle", None); 3]);
         let view = view.into_shared();
         let mut cache = RowLayoutCache::default();
         let geometry = cache.scroll_geometry(&[], &view).unwrap();
@@ -485,7 +485,7 @@ mod local_layout_tests {
     #[test]
     fn scroll_projection_reuses_owned_descendant_storage() {
         let mut view = Node::new("ScrollView", None);
-        view.children = vec![Node::new("Rectangle", None); 2];
+        view.set_children(vec![Node::new("Rectangle", None); 2]);
         let view = view.into_shared();
         let mut cache = RowLayoutCache::default();
         let mut child = entry(0, 2);
@@ -552,8 +552,8 @@ mod local_layout_tests {
     #[test]
     fn sparse_scroll_projection_keeps_the_slot_of_an_uncached_child() {
         let mut view = Node::new("ScrollView", None);
-        view.children = vec![Node::new("Rectangle", None); 8];
-        view.children[1] = Node::new("ListView", None);
+        view.set_children(vec![Node::new("Rectangle", None); 8]);
+        view.children_mut()[1] = Node::new("ListView", None);
         let view = view.into_shared();
         let mut cache = RowLayoutCache::default();
         let row = entry(0, 1);
@@ -590,7 +590,7 @@ mod local_layout_tests {
     #[test]
     fn partial_scroll_projection_reuses_a_prefix_even_when_many_later_slots_miss() {
         let mut view = Node::new("ScrollView", None);
-        view.children = vec![Node::new("Rectangle", None); 8];
+        view.set_children(vec![Node::new("Rectangle", None); 8]);
         let view = view.into_shared();
         let mut cache = RowLayoutCache::default();
         let child = entry(0, 1);
@@ -672,9 +672,9 @@ mod local_layout_tests {
         let view = |nodes: usize| {
             let leaf = Node::new("Label", None).into_shared();
             let mut content = Node::new("VerticalLayout", None);
-            content.children = vec![leaf; nodes - 1];
+            content.set_children(vec![leaf; nodes - 1]);
             let mut view = Node::new("ScrollView", None);
-            view.children.push(content);
+            view.push_child(content);
             view.into_shared()
         };
         let first_nodes = MAX_CACHED_SCROLL_NODES + 1;
@@ -729,9 +729,9 @@ mod local_layout_tests {
         let count = MAX_SCROLL_CAPTURE_ON_EDIT + 1;
         let leaf = Node::new("Label", None).into_shared();
         let mut view = Node::new("ScrollView", None);
-        view.children = vec![leaf.clone(); count];
+        view.set_children(vec![leaf.clone(); count]);
         let mut too_many = Node::new("ScrollView", None);
-        too_many.children = vec![leaf; MAX_CACHED_SCROLL_SLOTS];
+        too_many.set_children(vec![leaf; MAX_CACHED_SCROLL_SLOTS]);
         let scene = Rc::new(Node::new("Window", None));
         let typography = Rc::new(());
         let mut cache = RowLayoutCache::default();
@@ -754,9 +754,7 @@ mod local_layout_tests {
         assert!(cache.scroll_geometry(&[1], &too_many).is_none());
         cache.finish_frame();
 
-        view.children[count - 1]
-            .properties
-            .insert("text", "A changed reply".to_owned().into());
+        view.children_mut()[count - 1].write_input("text", "A changed reply".to_owned());
         let scene = Rc::new(Node::new("Window", None));
         cache.begin_frame(&scene, Some(typography.clone()));
         let geometry = cache.scroll_geometry(&[0], &view).unwrap();

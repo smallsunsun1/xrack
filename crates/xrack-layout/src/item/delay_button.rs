@@ -72,18 +72,25 @@ impl ButtonHoldTiming {
         if !node.kind.is_push_button() {
             return None;
         }
-        if node.boolean("auto-repeat", false) {
-            let interval = node.int("auto-repeat-interval").unwrap_or(100);
+        if node
+            .field(xrack_runtime::fields::button::AUTO_REPEAT)
+            .unwrap_or(false)
+        {
+            let interval = node
+                .field(xrack_runtime::fields::button::AUTO_REPEAT_INTERVAL)
+                .unwrap_or(100);
             return (interval > 0).then(|| Self {
                 delay: Duration::from_millis(
-                    node.int("auto-repeat-delay")
+                    node.field(xrack_runtime::fields::button::AUTO_REPEAT_DELAY)
                         .unwrap_or(300)
                         .clamp(0, 60_000) as u64,
                 ),
                 interval: Some(Duration::from_millis(interval.min(60_000) as u64)),
             });
         }
-        let delay = node.int("press-and-hold-interval").unwrap_or(800);
+        let delay = node
+            .field(xrack_runtime::fields::button::PRESS_AND_HOLD_INTERVAL)
+            .unwrap_or(800);
         (node.press_and_hold_handler() && delay > 0).then(|| Self {
             delay: Duration::from_millis(delay.min(60_000) as u64),
             interval: None,

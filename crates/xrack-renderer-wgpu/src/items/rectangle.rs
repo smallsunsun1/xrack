@@ -15,7 +15,7 @@ use xrack_painter::{
     PixelFormat, Quad, imgref::Img,
 };
 use xrack_runtime::PropertyId as Prop;
-use xrack_runtime::{Brush, Value};
+use xrack_runtime::{Brush, PropertyKey, PropertyRef};
 
 const ATLAS_WIDTH: usize = 128;
 const ATLAS_HEIGHT: usize = 128;
@@ -84,7 +84,12 @@ pub(crate) fn single_fill(node: &Node, layout: &LayoutNode) -> bool {
 }
 
 pub(crate) fn plain_surface(node: &Node, layout: &LayoutNode) -> bool {
-    surface_node(node, layout) && node.properties.keys().all(|name| surface_property(name))
+    surface_node(node, layout)
+        && (node.properties.simple_fill().is_some()
+            || node
+                .properties
+                .entries()
+                .all(|(key, _)| surface_property(key)))
 }
 
 fn surface_node(node: &Node, layout: &LayoutNode) -> bool {
@@ -97,33 +102,36 @@ fn surface_node(node: &Node, layout: &LayoutNode) -> bool {
         && !layout.allows_overflow()
 }
 
-fn surface_property(name: &str) -> bool {
-    matches!(
-        name,
-        "x" | "y"
-            | "width"
-            | "height"
-            | "z"
-            | "opacity"
-            | "visible"
-            | "enabled"
-            | "background"
-            | "clip"
-            | "border-radius"
-            | "border-top-left-radius"
-            | "border-top-right-radius"
-            | "border-bottom-left-radius"
-            | "border-bottom-right-radius"
-            | "min-width"
-            | "max-width"
-            | "min-height"
-            | "max-height"
-            | "preferred-width"
-            | "preferred-height"
-            | "horizontal-stretch"
-            | "vertical-stretch"
-            | "__canvas-device-coverage"
-    )
+fn surface_property(key: PropertyKey<'_>) -> bool {
+    match key.id() {
+        Some(id) => matches!(
+            id,
+            Prop::X
+                | Prop::Y
+                | Prop::WIDTH
+                | Prop::HEIGHT
+                | Prop::Z
+                | Prop::OPACITY
+                | Prop::VISIBLE
+                | Prop::ENABLED
+                | Prop::BACKGROUND
+                | Prop::CLIP
+                | Prop::BORDER_RADIUS
+                | Prop::BORDER_TOP_LEFT_RADIUS
+                | Prop::BORDER_TOP_RIGHT_RADIUS
+                | Prop::BORDER_BOTTOM_LEFT_RADIUS
+                | Prop::BORDER_BOTTOM_RIGHT_RADIUS
+                | Prop::MIN_WIDTH
+                | Prop::MAX_WIDTH
+                | Prop::MIN_HEIGHT
+                | Prop::MAX_HEIGHT
+                | Prop::PREFERRED_WIDTH
+                | Prop::PREFERRED_HEIGHT
+                | Prop::HORIZONTAL_STRETCH
+                | Prop::VERTICAL_STRETCH
+        ),
+        None => key.name() == "__canvas-device-coverage",
+    }
 }
 
 /// A square fill covering whole device pixels can skip the coverage fringe.
@@ -147,6 +155,52 @@ pub(crate) fn fill_surface(
         append_rect(&mut path, bounds, radii);
     }
     canvas.fill_path(&path, &paint);
+}
+
+impl Renderer {
+    /// A resolved background or border. Theme selection, child order,
+    /// external clips and effects are outside this operation.
+    pub(crate) fn paint_surface_layer(
+        &mut self,
+        bounds: Rect,
+        radii: [f32; 4],
+        border: f32,
+        paint: Paint,
+    ) {
+        if border == 0. && radii == [0.; 4] {
+            fill_surface(&mut self.canvas, bounds, radii, paint);
+        } else {
+            let path = self.surface_paths.get(bounds, radii, border);
+            self.canvas.fill_path(path, &paint);
+        }
+    }
+
+    pub(super) fn paint_local_panel(&mut self, panel: &xrack_runtime::RectPaint, item: Rect) {
+        let b = panel.bounds;
+        let bounds = Rect::new(item.x + b.x, item.y + b.y, b.width, b.height);
+        if !super::primitive::usable_rect(bounds) || !panel.radii.iter().all(|r| r.is_finite()) {
+            return;
+        }
+        let radii = xrack_layout::normalize_radii(bounds, panel.radii.map(|r| r.max(0.)));
+        self.paint_surface_layer(
+            bounds,
+            radii,
+            0.,
+            crate::background::paint_brush(&panel.fill, bounds, 0.),
+        );
+        if let Some(border) = &panel.border
+            && border.width.is_finite()
+            && border.width > 0.
+        {
+            let width = border.width.min(bounds.width.min(bounds.height));
+            self.paint_surface_layer(
+                bounds,
+                radii,
+                width,
+                crate::background::paint_brush(&border.brush, bounds, 0.),
+            );
+        }
+    }
 }
 
 /// Reuse exact paths, including the painter's flattened contours. Paint and
@@ -218,31 +272,37 @@ impl Solid {
         {
             return None;
         }
-        let mut background = None;
-        let mut opacity = 1.0;
-        let mut has_radius = false;
-        // Validate and read the paint properties in one walk. Flat fills need
-        // neither the corner lookups nor the size-dependent radius calculation.
-        for (&name, value) in &node.properties {
-            match name {
-                "background" => match value {
-                    Value::Color(value) | Value::Brush(Brush::Solid(value)) => {
-                        background = Some(*value);
+        // The common batch path touches only two typed inputs. The full
+        // path also serves camera surfaces, per-corner radii, and extensions.
+        let (background, has_radius) = if let Some(fill) = node.properties.simple_fill() {
+            (fill.color()?, false)
+        } else {
+            let mut has_radius = false;
+            let mut fill = None;
+            for (key, value) in node.properties.entries() {
+                match key.id() {
+                    Some(Prop::BACKGROUND) => match value {
+                        PropertyRef::Color(value) | PropertyRef::Brush(&Brush::Solid(value)) => {
+                            fill = Some(value)
+                        }
+                        _ => return None,
+                    },
+                    Some(
+                        Prop::BORDER_RADIUS
+                        | Prop::BORDER_TOP_LEFT_RADIUS
+                        | Prop::BORDER_TOP_RIGHT_RADIUS
+                        | Prop::BORDER_BOTTOM_LEFT_RADIUS
+                        | Prop::BORDER_BOTTOM_RIGHT_RADIUS,
+                    ) => {
+                        has_radius |= matches!(value, PropertyRef::Length(radius) if radius.0.is_finite() && radius.0>0.0);
                     }
+                    _ if surface_property(key) => (),
                     _ => return None,
-                },
-                "opacity" => opacity = node.opacity(),
-                "border-radius"
-                | "border-top-left-radius"
-                | "border-top-right-radius"
-                | "border-bottom-left-radius"
-                | "border-bottom-right-radius" => {
-                    has_radius |= matches!(value, Value::Length(radius) if radius.0.is_finite() && radius.0 > 0.0);
                 }
-                name if surface_property(name) => (),
-                _ => return None,
             }
-        }
+            (fill?, has_radius)
+        };
+        let opacity = node.opacity();
         let radii = if has_radius {
             xrack_layout::corner_radii(node, layout.bounds)
         } else {
@@ -251,7 +311,7 @@ impl Solid {
         let solid = Self::from_shape(
             layout.bounds,
             layout.clip,
-            color(background?),
+            color(background),
             opacity,
             radii,
             layout.visible,
@@ -259,7 +319,7 @@ impl Solid {
         )?;
         // Fractional Canvas fills and their displaced shadows share the
         // same coverage path. Grid-aligned squares can still be batched.
-        (!node.boolean("__canvas-device-coverage", false) || !solid.uses_mask()).then_some(solid)
+        (!solid.uses_mask() || !node.boolean("__canvas-device-coverage", false)).then_some(solid)
     }
 
     pub(crate) fn capture_background(
@@ -276,6 +336,7 @@ impl Solid {
         fill_surface(canvas, self.shape, self.radii, Paint::color(self.tint()));
     }
 
+    #[inline]
     fn from_shape(
         shape: Rect,
         clip: Rect,
@@ -297,7 +358,8 @@ impl Solid {
                 fractional: false,
             });
         }
-        let aligned = crate::pixel_aligned(shape, scale) && crate::pixel_aligned(bounds, scale);
+        let aligned = crate::pixel_aligned(shape, scale)
+            && (shape == bounds || crate::pixel_aligned(bounds, scale));
         let rounded = radii != [0.0; 4];
         if rounded
             && (shape.width * scale > MAX_ROUND_TILE || shape.height * scale > MAX_ROUND_TILE)
@@ -356,23 +418,10 @@ impl Solid {
         tint: xrack_runtime::Color,
         scale: f32,
     ) -> Option<Self> {
-        let clipped = bounds.intersect(clip);
-        if !crate::pixel_aligned(bounds, scale)
-            || !crate::pixel_aligned(clipped, scale)
-            || clipped.width <= 0.0
-            || clipped.height <= 0.0
-        {
-            return None;
-        }
-        Some(Self {
-            bounds: clipped,
-            shape: bounds,
-            radii: [0.0; 4],
-            color: color(tint),
-            opacity: 1.0,
-            planned: false,
-            fractional: false,
-        })
+        // A custom drawing at a fractional edge must use the painter's own
+        // coverage rule. Fully aligned rectangles share the surface admission.
+        let solid = Self::from_shape(bounds, clip, color(tint), 1., [0.; 4], true, scale)?;
+        (solid.visible() && !solid.uses_mask()).then_some(solid)
     }
 
     pub(crate) fn opaque_rect(&self) -> Option<(Rect, u32)> {

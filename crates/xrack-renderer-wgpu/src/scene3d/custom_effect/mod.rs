@@ -7,7 +7,7 @@ use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::scene_effect::ShaderTextureKinds;
 
 use xrack_runtime::{
-    Color, Node, RecordValue, Value,
+    Color, Node, RecordValue,
     scene_effect::{
         BufferSampling, BufferSource, CAPTURE_CAMERA_BINDING, CaptureAttachment, Chain, DepthInput,
         EFFECT_CAMERA_BINDING, EFFECT_UNIFORMS_BINDING, Input, MAX_BUFFERS, OutputFormat,
@@ -81,7 +81,7 @@ impl<'a> EffectSettings<'a> {
             scale: 1.0,
             parameters: [0.0; 3],
             uniforms: match node.properties.get("scene-effect-uniforms") {
-                Some(Value::Record(values)) => Some(values),
+                Some(xrack_runtime::PropertyRef::Record(values)) => Some(values),
                 _ => None,
             },
             format: OutputFormat::default(),
@@ -124,7 +124,9 @@ impl<'a> EffectList<'a> {
     }
 
     pub fn from_node(node: &'a Node) -> Self {
-        if let Some(Value::SceneEffects(chain)) = node.properties.get("scene-effects") {
+        if let Some(xrack_runtime::PropertyRef::SceneEffects(chain)) =
+            node.properties.get("scene-effects")
+        {
             return Self::from_chain(chain);
         }
         Self {
@@ -256,7 +258,7 @@ pub(super) fn texture_bytes(size: [u32; 2], format: wgpu::TextureFormat) -> u64 
 }
 
 pub(crate) fn has_history(node: &Node) -> bool {
-    matches!(node.properties.get("scene-effects"), Some(Value::SceneEffects(chain))
+    matches!(node.properties.get("scene-effects"), Some(xrack_runtime::PropertyRef::SceneEffects(chain))
         if !chain.history_writers().is_empty())
 }
 

@@ -1,5 +1,6 @@
 //! Each module contains one Studio workflow. The test binary shares the same UI build.
 use super::*;
+use xrack_runtime::ComponentExt;
 
 mod actors;
 mod animation;

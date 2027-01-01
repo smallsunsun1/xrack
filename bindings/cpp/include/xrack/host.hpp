@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace xrack {
 namespace detail {
@@ -21,12 +22,36 @@ inline void check(int status) {
     if (status != 0) throw std::runtime_error(xrack_last_error());
 }
 
+inline void check_collection(const xrack_value* value, std::string_view expected) {
+    xrack_bytes actual{};
+    check(xrack_collection_type(value, &actual));
+    if (std::string_view(actual.data, actual.size) != expected) {
+        throw std::runtime_error("XRack collection type mismatch, expected " + std::string(expected));
+    }
+}
+
 } // namespace detail
 
 using Point2D = xrack_point2d_fields;
 using Point3D = xrack_point3d_fields;
 struct Length { double pixels; };
 struct Color { uint32_t rgba; };
+
+struct Date {
+    int64_t year = 1970;
+    int64_t month = 1;
+    int64_t day = 1;
+    bool operator==(const Date&) const = default;
+};
+
+struct Time {
+    int64_t hour = 0;
+    int64_t minute = 0;
+    int64_t second = 0;
+    bool operator==(const Time&) const = default;
+};
+
+enum class ColorScheme : int32_t { System = 0, Light = 1, Dark = 2 };
 using BorrowedValue = const xrack_value*;
 
 class Value {
@@ -74,6 +99,31 @@ template<> struct Codec<Color> {
         Color out{}; detail::check(xrack_read_color(v, &out.rgba)); return out;
     }
 };
+template<> struct Codec<Date> {
+    static constexpr std::string_view type_name = "Date";
+    static Value encode(Date v) { return Value(xrack_date({v.year, v.month, v.day})); }
+    static Date decode(BorrowedValue v) {
+        xrack_date_fields out{};
+        detail::check(xrack_read_date(v, &out));
+        return {out.year, out.month, out.day};
+    }
+};
+template<> struct Codec<Time> {
+    static Value encode(Time v) { return Value(xrack_time({v.hour, v.minute, v.second})); }
+    static Time decode(BorrowedValue v) {
+        xrack_time_fields out{};
+        detail::check(xrack_read_time(v, &out));
+        return {out.hour, out.minute, out.second};
+    }
+};
+template<> struct Codec<ColorScheme> {
+    static Value encode(ColorScheme v) { return Value(xrack_color_scheme(static_cast<int32_t>(v))); }
+    static ColorScheme decode(BorrowedValue v) {
+        int32_t out{};
+        detail::check(xrack_read_color_scheme(v, &out));
+        return static_cast<ColorScheme>(out);
+    }
+};
 template<> struct Codec<std::string> {
     static constexpr std::string_view type_name = "string";
     static Value encode(std::string_view v) { return Value(xrack_string(detail::bytes(v))); }
@@ -96,6 +146,7 @@ template<class T> struct Codec<std::vector<T>> {
         return Value(xrack_list(detail::bytes(Codec<T>::type_name), pointers.data(), pointers.size()));
     }
     static std::vector<T> decode(BorrowedValue value) {
+        detail::check_collection(value, Codec<T>::type_name);
         size_t length{};
         detail::check(xrack_list_length(value, &length));
         std::vector<T> result;
@@ -134,11 +185,74 @@ private:
     std::unique_ptr<xrack_connection, decltype(&xrack_disconnect)> handle_;
 };
 
+using RowKey = xrack_model_row_key;
+
+/// Resolve the current model on each operation. A saved row key follows
+/// moves within that model and expires on removal or replacement.
+template<class Row, bool Writable>
+class RecordModel {
+public:
+    size_t size() const {
+        size_t result{};
+        detail::check(xrack_record_model_length(owner().get(), detail::bytes(name_), &result));
+        return result;
+    }
+    Row at(size_t index) const {
+        auto row = Value(xrack_record_model_row(owner().get(), detail::bytes(name_), index));
+        return Codec<Row>::decode(row.get());
+    }
+    RowKey key(size_t index) const {
+        RowKey result{};
+        detail::check(xrack_record_model_key(owner().get(), detail::bytes(name_), index, &result));
+        return result;
+    }
+    std::optional<size_t> index_of(RowKey key) const {
+        size_t index{};
+        auto status = xrack_record_model_index_of_key(owner().get(), detail::bytes(name_), key, &index);
+        if (status < 0) detail::check(status);
+        if (!status) return std::nullopt;
+        return index;
+    }
+    void insert(size_t index, const Row& row) const requires Writable {
+        auto value = Codec<Row>::encode(row);
+        edit(0, index, 0, value.get());
+    }
+    void append(const Row& row) const requires Writable { insert(size(), row); }
+    void replace(size_t index, const Row& row) const requires Writable {
+        auto value = Codec<Row>::encode(row);
+        edit(1, index, 0, value.get());
+    }
+    void remove(size_t index) const requires Writable { edit(2, index, 0, nullptr); }
+    void move(size_t from, size_t to) const requires Writable { edit(3, from, to, nullptr); }
+private:
+    friend class Component;
+    RecordModel(const std::shared_ptr<xrack_component>& owner, std::string_view name)
+        : owner_(owner), name_(name) {}
+    std::shared_ptr<xrack_component> owner() const {
+        auto component = owner_.lock();
+        if (!component) throw std::runtime_error("XRack component was closed");
+        return component;
+    }
+    void edit(uint32_t action, size_t index, size_t destination, BorrowedValue row) const {
+        detail::check(xrack_record_model_edit(owner().get(), detail::bytes(name_), action,
+                                               index, destination, row));
+    }
+    std::weak_ptr<xrack_component> owner_;
+    std::string name_;
+};
+
 class Component {
 public:
+    Component(const Component&) = delete;
+    Component& operator=(const Component&) = delete;
+    Component(Component&&) noexcept = default;
+    Component& operator=(Component&&) noexcept = default;
     Component(std::string_view path, std::string_view name, std::string_view schema)
-        : handle_(open(path, name, schema), xrack_close) {
-        if (!handle_) throw std::runtime_error(xrack_last_error());
+        : handle_(open(path, name, schema), xrack_close) {}
+
+    template<class Row, bool Writable>
+    RecordModel<Row, Writable> record_model(std::string_view name) const {
+        return RecordModel<Row, Writable>(handle_, name);
     }
 
     void run() {
@@ -228,10 +342,12 @@ private:
         if (xrack_host_abi_version() != XRACK_HOST_ABI_VERSION) {
             throw std::runtime_error("XRack host ABI differs from the C++ headers");
         }
-        return xrack_open(detail::bytes(path), detail::bytes(name), detail::bytes(schema));
+        auto* component = xrack_open(detail::bytes(path), detail::bytes(name), detail::bytes(schema));
+        if (!component) throw std::runtime_error(xrack_last_error());
+        return component;
     }
 
-    std::unique_ptr<xrack_component, decltype(&xrack_close)> handle_;
+    std::shared_ptr<xrack_component> handle_;
     std::shared_ptr<detail::Tasks> tasks_ = std::make_shared<detail::Tasks>();
 };
 

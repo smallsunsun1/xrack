@@ -1,5 +1,6 @@
 //! Manual offscreen and retained-window workloads.
 mod paint_nodes;
+mod retained;
 use paint_fixtures::{TestResult, dashboard_scene};
 use std::rc::Rc;
 use xrack_layout::{FrameCache, Interaction, Size, StackTransitions};
@@ -69,10 +70,10 @@ fn benchmark_independent_damaged_tiles() -> TestResult {
             Color([0x818ac4ff, 0xc6934fff][step / 16 % 2])
         };
         let base = (step % 16) * 249 + 13;
-        let tiles = &mut Rc::make_mut(&mut scene).children[0].children;
+        let tiles = Rc::make_mut(&mut scene).children_mut()[0].children_mut();
         for offset in 0..updates {
             let index = (base + offset * stride) % 4096;
-            tiles[index].properties.insert("background", tint.into());
+            tiles[index].write_input("background", tint);
         }
         let prepared = cache.prepare_reusing(scene.clone(), viewport, &input, |scene, _| {
             let layout = renderer.layout_with_input(&scene, viewport, &input);

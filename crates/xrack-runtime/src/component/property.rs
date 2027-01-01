@@ -722,7 +722,7 @@ impl PartialEq for MountedItem {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ItemLayoutServices {
     pub(crate) list_rows: Option<crate::ListRowRenderer>,
     pub(crate) list_sections: Option<crate::ListSectionRenderer>,
@@ -884,7 +884,8 @@ impl ComponentLifetime {
             .get()
             .sync_scene_records(world, bodies, joints, group, imported)
     }
-
+}
+impl ComponentLifetime {
     #[doc(hidden)]
     pub fn item_mounts(&self) -> &ItemMounts {
         &self.item_mounts

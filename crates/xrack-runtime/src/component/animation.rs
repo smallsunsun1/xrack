@@ -332,13 +332,19 @@ impl SceneTransition {
             let mut tracks = BTreeMap::new();
             let mut track = |property, timing: Option<Animation>| {
                 let (Some(previous_target), Some(next_target)) = (
-                    previous.properties.get(property),
-                    next.properties.get(property),
+                    previous
+                        .properties
+                        .get(property)
+                        .and_then(crate::PropertyRef::to_value),
+                    next.properties
+                        .get(property)
+                        .and_then(crate::PropertyRef::to_value),
                 ) else {
                     return;
                 };
                 let old = old_at_path.remove(property);
-                if let Some(track) = Track::retarget(previous_target, next_target, old, timing, now)
+                if let Some(track) =
+                    Track::retarget(&previous_target, &next_target, old, timing, now)
                 {
                     tracks.insert(property, track);
                 }
@@ -360,7 +366,10 @@ impl SceneTransition {
             }
             if crate::scene3d::ENABLED
                 && next.kind == ItemKind::SceneView3D
-                && let (Some(Value::SceneObjects(before)), Some(Value::SceneObjects(after))) = (
+                && let (
+                    Some(crate::PropertyRef::SceneObjects(before)),
+                    Some(crate::PropertyRef::SceneObjects(after)),
+                ) = (
                     previous.properties.get("model"),
                     next.properties.get("model"),
                 )
@@ -472,10 +481,13 @@ impl SceneTransition {
             for (&property, track) in tracks {
                 let key = crate::PropertyKey::from(property);
                 if let Some(value) = node.properties.get(key)
-                    && let Some(interpolated) = track.sample(value, elapsed)
+                    && let Some(interpolated) = value
+                        .to_value()
+                        .and_then(|target| track.sample(&target, elapsed))
                 {
-                    spatial_changed |= spatial && *value != interpolated;
-                    node.set_property(key, interpolated);
+                    spatial_changed |= spatial && value != interpolated.property_ref();
+                    // Sampling uses the type of the already validated target.
+                    node.write_input(key, crate::PropertyValue::from_expression(interpolated));
                 }
             }
             if spatial_changed && let Some(depth) = viewport {
@@ -506,7 +518,7 @@ impl SceneTransition {
             if let Some(view) = path
                 .iter()
                 .try_fold(&mut frame, |node, &index| node.child_at_mut(index))
-                && let Some(Value::SceneObjects(model)) = view.properties.get("model")
+                && let Some(crate::PropertyRef::SceneObjects(model)) = view.properties.get("model")
                 && let Some(sampled) = model.sample_mounted_motion(|reference, property| {
                     let entry = nodes.get(reference)?.get(property)?;
                     entry.track.sample(&entry.target, elapsed)
@@ -611,7 +623,7 @@ mod tests {
 
     fn rectangle(width: f64, timing: Animation) -> Node {
         let mut node = Node::new("Rectangle", Some("bar"));
-        node.properties.insert("width", Length(width).into());
+        node.write_input("width", Length(width));
         node.motion_mut().standalone = Bindings::One(("width", timing));
         node
     }
@@ -626,9 +638,9 @@ mod tests {
                 for &(key, width) in items {
                     let mut child = rectangle(width, Animation::new(100, 0, Easing::LINEAR));
                     child.set_row_key(Some(crate::RowKey::from_parts([2, key, 0])));
-                    row.children.push(child);
+                    row.push_child(child);
                 }
-                group.children.push(row);
+                group.push_child(row);
             }
             group
         };
@@ -656,13 +668,13 @@ mod tests {
         let row = |scope, width| {
             let mut node = rectangle(width, Animation::new(100, 0, Easing::LINEAR));
             node.set_row_key(Some(RowKey::from_parts([9, 1, 0])));
-            node.row_scope = scope;
+            node.set_row_scope(scope);
             node
         };
         let mut start = Node::new("Rectangle", None);
-        start.children = vec![row(1, 10.), row(2, 100.)];
+        start.set_children(vec![row(1, 10.), row(2, 100.)]);
         let mut moved = start.clone();
-        moved.children = vec![row(2, 200.), row(1, 30.)];
+        moved.set_children(vec![row(2, 200.), row(1, 30.)]);
         let transition = SceneTransition::between(&start, &moved);
         let frame = transition.frame(&moved, time(50));
         assert_eq!(frame.children[0].length("width"), Some(150.));
@@ -676,9 +688,9 @@ mod tests {
 
         // Neither side may lend a track to an ambiguous sibling.
         let mut duplicate = start.clone();
-        duplicate.children = vec![row(1, 90.), row(1, 70.)];
+        duplicate.set_children(vec![row(1, 90.), row(1, 70.)]);
         let mut single = start.clone();
-        single.children = vec![row(2, 10.), row(3, 20.), row(1, 60.)];
+        single.set_children(vec![row(2, 10.), row(3, 20.), row(1, 60.)]);
         assert!(!SceneTransition::between(&duplicate, &single).running(time(0)));
         assert!(!SceneTransition::between(&single, &duplicate).running(time(0)));
     }
@@ -696,7 +708,7 @@ mod tests {
         );
 
         let mut updated = target.clone();
-        updated.properties.insert("height", Length(40.0).into());
+        updated.write_input("height", Length(40.0));
         transition.retarget(&target, &updated, time(50));
         assert_eq!(transition.next_frame(time(50)), Some(time(100)));
         assert_eq!(

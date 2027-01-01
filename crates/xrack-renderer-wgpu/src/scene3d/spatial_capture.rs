@@ -9,7 +9,7 @@ use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_layout::{LayoutNode, spatial_items_for_layers};
 use xrack_runtime::{
-    Node, Value,
+    Node,
     scene_effect::CapturePipelineState,
     scene3d::{SceneCamera, SpatialPanelPlane},
 };
@@ -86,7 +86,7 @@ impl Renderer {
             // panel without its root opacity so fading can reuse this texture.
             let mut content = Cow::Borrowed(item.node);
             if content.properties.contains_key("opacity") {
-                content.to_mut().properties.remove("opacity");
+                content.to_mut().remove_input("opacity");
             }
             let edge = item.layout.bounds.width.max(item.layout.bounds.height);
             let limit = self.device.limits().max_texture_dimension_2d.min(2048);
@@ -178,7 +178,7 @@ impl Renderer {
             || !(super::has_scene_reflections(node)
                 || uses_scene_composition(node)
                 || matches!(node.properties.get("scene-captures"),
-                    Some(Value::SceneCaptures(captures)) if !captures.is_empty()))
+                    Some(xrack_runtime::PropertyRef::SceneCaptures(captures)) if !captures.is_empty()))
         {
             return Ok(Arc::default());
         }

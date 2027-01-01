@@ -71,16 +71,15 @@ pub(crate) fn requested<T>(scene: &Node, draw: impl FnOnce() -> T) -> T {
 
 #[test]
 fn rdg_capture_request_is_one_shot_scoped_and_cancellable() {
-    use xrack_runtime::Value;
     let mut request = CaptureRequest::next("picks-this-window");
     let mut window = Node::new("Window", None);
     requested(&window, || assert!(!active()));
     assert!(request.take().is_none());
     let mut anchor = Node::new("Rectangle", Some("picks-this-window".into()));
-    anchor.set_property("visible", Value::Bool(false));
-    window.children.push(anchor);
+    anchor.write_input("visible", false);
+    window.push_child(anchor);
     requested(&window, || assert!(!active()));
-    window.children[0].set_property("visible", Value::Bool(true));
+    window.children_mut()[0].write_input("visible", true);
     requested(&window, || assert!(active()));
     assert!(request.take().is_some());
     assert!(request.take().is_none());

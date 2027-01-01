@@ -233,6 +233,26 @@ jobs:
           cat "$RUNNER_TEMP/node-edits.csv"
           bazel run --lockfile_mode=update -c opt //benchmarks:layout_subtree_benchmark -- 101 --item-views > "$RUNNER_TEMP/item-views.csv"
           cat "$RUNNER_TEMP/item-views.csv"
+      - name: Restore comparable main-branch timing samples
+        id: trend-cache
+        if: inputs.compiler-tests && runner.os == 'macOS' && github.event_name == 'schedule'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ui-history.json
+          key: xrack-ui-history-v1-${{ inputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            xrack-ui-history-v1-${{ inputs.target }}-
+      - name: Recheck Mac timing outliers and archive the trend
+        if: inputs.compiler-tests && runner.os == 'macOS' && github.event_name == 'schedule'
+        run: |
+          python3 tools/ci/ui_trend.py --report "$RUNNER_TEMP/ui-performance.json" \
+            --history "$RUNNER_TEMP/ui-history.json" --output "$RUNNER_TEMP/ui-trend.json"
+      - name: Save the nightly timing history
+        if: inputs.compiler-tests && runner.os == 'macOS' && github.event_name == 'schedule'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ui-history.json
+          key: ${{ steps.trend-cache.outputs.cache-primary-key }}
       - name: Check compiler benchmarks and compile hardware-only harnesses
         if: inputs.compiler-tests && runner.os == 'macOS'
         run: |
@@ -282,6 +302,8 @@ jobs:
           overwrite: true
           path: |
             ${{ runner.temp }}/ui-performance.json
+            ${{ runner.temp }}/ui-trend.json
+            ${{ runner.temp }}/ui-history.json
             ${{ runner.temp }}/node-edits.csv
             ${{ runner.temp }}/item-views.csv
             ${{ runner.temp }}/ui-profile.gz

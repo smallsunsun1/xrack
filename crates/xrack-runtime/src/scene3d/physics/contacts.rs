@@ -20,18 +20,7 @@ use super::{
 };
 use crate::{Point3D, Vector3D};
 
-/// One contact. The normal and any impulse point toward the receiving body.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PhysicsContact3D {
-    /// The other body's handle, or zero for an empty value.
-    pub body: i64,
-    pub position: Point3D,
-    pub normal: Vector3D,
-    /// The world-space impulse in the report's normal convention.
-    pub impulse: Vector3D,
-    pub normal_impulse: f64,
-}
-
+pub use super::super::physics_data::PhysicsContact3D;
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Reports {
     send: bool,

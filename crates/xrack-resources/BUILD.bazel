@@ -1,22 +1,36 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//bazel:compiler_library.bzl", "compiler_library")
+load("@rules_rust//rust:defs.bzl", "rust_test")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 
-rust_library(
+compiler_library(
     name = "xrack_resources",
-    srcs = glob(["src/*.rs", "src/environment/*.rs", "src/layered/*.rs"]),
+    srcs = glob([
+        "src/*.rs",
+        "src/environment/*.rs",
+        "src/layered/*.rs",
+    ]),
     aliases = aliases(),
     crate_name = "xrack_resources",
     crate_root = "src/lib.rs",
+    data_srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/environment/radiance.rs",
+            "src/lightmap_bake.rs",
+            "src/lightmap_samples.rs",
+        ],
+    ),
     edition = "2024",
-    version = "0.17.0",
-    visibility = ["//visibility:public"],
-    deps = [
+    local_deps = [
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-mlir:xrack_mlir",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-scene-import:xrack_scene_import",
         "//crates/xrack-syntax:xrack_syntax",
-    ] + all_crate_deps(normal = True),
+    ],
+    version = "0.17.0",
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
 )
 
 rust_test(

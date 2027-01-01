@@ -55,7 +55,7 @@ impl<'a> Generator<'a> {
                     self.__state.#heights.set(&rows, row, Some(key), ::core::primitive::f64::from(height))
                 }
                 TableHeaderAction::MoveColumn { from, to } => {
-                    self.#move_column(from as ::core::primitive::i64, to as ::core::primitive::i64)
+                    self.#move_column(from as ::core::primitive::i64, to as ::core::primitive::i64, Some(input))
                 }
                 TableHeaderAction::ResizeColumn { column, width } => {
                     ::xrack_runtime::resize_table_column(&self.__state.#widths, column, width)

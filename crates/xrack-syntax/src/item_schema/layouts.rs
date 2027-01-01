@@ -154,7 +154,7 @@ builtin_item!(
     [Focusable, ScrollBar],
     properties {
         "hovered": Bool => ReadOnly,
-        "interactive": Bool => Binding,
+        "interactive": Bool => Binding default Bool(true),
         "position": Float => TwoWay as Effective,
         "pressed": Bool => ReadOnly,
         "snap-mode": ScrollSnapMode => Binding,
@@ -349,7 +349,7 @@ builtin_item!(
     [Focusable, Navigation],
     properties {
         "enabled": Bool => Binding,
-        "interactive": Bool => Binding,
+        "interactive": Bool => Binding default Bool(true),
         "transition-duration": Int => Binding,
     }
     events {

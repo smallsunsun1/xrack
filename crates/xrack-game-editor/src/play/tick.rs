@@ -39,13 +39,17 @@ impl xrack_game::worlds::ParallelSession for Session {
     }
     fn end_tick(&mut self, next: FixedTime, state: Self::Boundary) -> Result<(), GameError> {
         #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
-        let slides = {
-            self.sample = Some(self.runtime.end_world_tick(state.1)?);
-            state.0
-        };
+        let (slides, result) = (
+            state.0,
+            self.runtime.end_world_tick(state.1).map(|sample| {
+                self.sample = Some(sample);
+            }),
+        );
         #[cfg(any(feature = "bazel_headless", target_arch = "wasm32"))]
-        let slides = state;
-        scene_play::finish_scene(self, next, slides)
+        let (slides, result) = (state, Ok(()));
+        xrack_game::session::after_simulation(result, || {
+            scene_play::finish_scene(self, next, slides)
+        })
     }
     fn abort_tick(&mut self) {
         self.cancel_recording();
@@ -56,16 +60,18 @@ impl xrack_game::GameSession for Session {
     fn clock(&self) -> FixedTime {
         self.runtime.app.time()
     }
-    fn is_paused(&self) -> bool {
-        self.runtime.app.paused()
+    fn simulation_state(&self) -> xrack_game::SimulationState {
+        self.runtime.app.simulation_state()
     }
     fn set_paused(&mut self, paused: bool) {
         self.pause(paused);
     }
     fn fixed_step(&mut self) -> Result<(), xrack_game::GameError> {
         if let Err(e) = scene_play::step_scene(self) {
-            self.cancel_recording();
-            self.take_control();
+            if self.runtime.app.failed() {
+                self.cancel_recording();
+                self.take_control();
+            }
             self.pause(true);
             return Err(e);
         }

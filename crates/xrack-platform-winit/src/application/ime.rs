@@ -249,7 +249,7 @@ fn linux_ime_resets_on_target_change_with_a_spot_on_x11_and_a_rectangle_on_wayla
     let mut node = Node::new("TextArea", Some("editor"));
     let editor = Target::from_node(vec![0], &node, true, None);
     let other = Target::from_node(vec![1], &node, true, None);
-    node.set_property("document-revision", 1_i64.into());
+    node.write_input("document-revision", 1_i64);
     let replacement = Target::from_node(vec![0], &node, true, None);
     for (raw, y) in [
         (RawWindowHandle::Xlib(XlibWindowHandle::new(1)), 56.),

@@ -82,7 +82,9 @@ impl Node {
     /// Revision of the specific model that produced this item's input targets.
     pub fn model_stamp(&self) -> Option<(u64, u64)> {
         match self.item_view_state() {
-            ItemViewState::Combo(s) => s.model.stamp,
+            _ if self.kind == ItemKind::ComboBox => {
+                self.combo_box_properties()?.model.as_deref()?.stamp()
+            }
             ItemViewState::Stack(s) => s.model.stamp,
             _ => self.list_view().model.stamp,
         }
@@ -93,7 +95,8 @@ impl Node {
             return;
         }
         match self.kind.behavior() {
-            ControlBehavior::ComboBox => self.combo_view_mut().model.stamp = stamp,
+            // Choice snapshots install labels and the source stamp atomically.
+            ControlBehavior::ComboBox => {}
             ControlBehavior::SwipeView | ControlBehavior::StackView | ControlBehavior::TabGroup => {
                 self.stack_view_mut().model.stamp = stamp
             }

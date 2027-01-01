@@ -191,8 +191,8 @@ impl GameSession for SceneWorld {
     fn clock(&self) -> FixedTime {
         self.app.time()
     }
-    fn is_paused(&self) -> bool {
-        self.app.paused()
+    fn simulation_state(&self) -> crate::SimulationState {
+        self.app.simulation_state()
     }
     fn set_paused(&mut self, paused: bool) {
         if paused {

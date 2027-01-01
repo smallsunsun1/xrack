@@ -18,6 +18,8 @@ mod shader_cost;
 pub use fusion::{FragmentGraph, FusedFragment};
 pub use shader_cost::FusionCost;
 mod link;
+mod pass;
+pub(crate) use pass::{PassId, PassKind};
 mod memory;
 pub use memory::{Residency, SceneMemory};
 mod reflection;
@@ -384,6 +386,7 @@ enum Program {
 
 #[derive(Debug, Clone)]
 struct Task {
+    kind: PassKind,
     name: String,
     program: Option<Program>,
     async_eligible: bool,
@@ -592,8 +595,30 @@ impl FrameGraph {
         uses: impl IntoIterator<Item = Use>,
         keep: bool,
     ) -> usize {
+        self.pass_with_kind(PassKind::Custom, name, pipe, uses, keep)
+    }
+
+    pub(crate) fn builtin(
+        &mut self,
+        kind: PassKind,
+        pipe: Pipe,
+        uses: impl IntoIterator<Item = Use>,
+        keep: bool,
+    ) -> usize {
+        self.pass_with_kind(kind, kind.label(), pipe, uses, keep)
+    }
+
+    fn pass_with_kind(
+        &mut self,
+        kind: PassKind,
+        name: impl Into<String>,
+        pipe: Pipe,
+        uses: impl IntoIterator<Item = Use>,
+        keep: bool,
+    ) -> usize {
         let id = self.tasks.len();
         self.tasks.push(Task {
+            kind,
             name: name.into(),
             program: None,
             async_eligible: pipe == Pipe::Compute,

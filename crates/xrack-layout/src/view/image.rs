@@ -2,7 +2,7 @@ use crate::{Rect, Size};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ImageFit, ImageHorizontalAlignment as Horizontal, ImageRendering, ImageTileMode,
-    ImageVerticalAlignment as Vertical, NineSlice, Node, Value,
+    ImageVerticalAlignment as Vertical, NineSlice, Node,
 };
 
 /// The visible part of an image in integer source pixels.
@@ -270,15 +270,15 @@ impl ImagePresentation {
     #[doc(hidden)]
     pub fn for_whole_node(node: &Node, size: [u32; 2], in_layout: bool) -> Self {
         let horizontal = match node.properties.get("horizontal-alignment") {
-            Some(Value::ImageHorizontalAlignment(value)) => Some(*value),
+            Some(xrack_runtime::PropertyRef::ImageHorizontalAlignment(value)) => Some(*value),
             _ => None,
         };
         let vertical = match node.properties.get("vertical-alignment") {
-            Some(Value::ImageVerticalAlignment(value)) => Some(*value),
+            Some(xrack_runtime::PropertyRef::ImageVerticalAlignment(value)) => Some(*value),
             _ => None,
         };
         let rendering = match node.properties.get("image-rendering") {
-            Some(Value::ImageRendering(rendering)) => *rendering,
+            Some(xrack_runtime::PropertyRef::ImageRendering(rendering)) => *rendering,
             _ if node.kind == ItemKind::Sprite2D => ImageRendering::Pixelated,
             _ => ImageRendering::Smooth,
         };

@@ -50,8 +50,12 @@ class _RecordCodec:
                 }
                 if variants:
                     encoded["discriminant"] = index
-                int_lists = [field["name"] for field in fields if field["ty"] == "[int]"]
-                return xrack.Record(ty, encoded, int_lists=int_lists)
+                list_types = {
+                    field["name"]: field["ty"]
+                    for field in fields
+                    if field["ty"].startswith("[") and field["ty"][1:-1] in MODEL_ELEMENTS
+                }
+                return xrack.Record(ty, encoded, list_types=list_types)
         raise TypeError(f"expected a generated {ty} value")
 
     def decode(self, ty: str | None, value: Any) -> Any:
@@ -95,6 +99,7 @@ class _RecordCodec:
 
 
 # Begin generated host types from bindings/host/types.json
+INTERFACE_VERSION = 1
 SCALARS = {
     "point2d": "xrack.Point2D",
     "point3d": "xrack.Point3D",
@@ -108,6 +113,23 @@ SCALARS = {
     "length": "xrack.Length",
     "color": "xrack.Color",
 }
+MODEL_ELEMENTS = {"int", "string", "Date"}
+
+
+def host_members(
+    components: dict[str, Any], root: str, group: str
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Return the wrapper name, qualified runtime key and declaration."""
+    result = []
+    for owner, component in components.items():
+        if owner != root and not component["global"]:
+            continue
+        prefix = owner[:1].lower() + owner[1:] + "-" if component["global"] else ""
+        for key, declaration in component.get(group, {}).items():
+            wire = f"{owner}.{key}" if component["global"] else key
+            result.append((prefix + key, wire, declaration))
+    return result
+
 # End generated host types
 
 
@@ -115,7 +137,10 @@ def type_hint(ty: str, records: dict[str, Any]) -> str:
     if ty in records:
         return identifier(ty)
     if ty.startswith("[") and ty.endswith("]"):
-        return f"list[{type_hint(ty[1:-1], records)}]"
+        element = ty[1:-1]
+        if element in SCALARS and element not in MODEL_ELEMENTS:
+            raise ValueError(f"unsupported XRack list type {ty!r}")
+        return f"list[{type_hint(element, records)}]"
     if ty in SCALARS:
         return SCALARS[ty]
     native = {member.lower(): member for member in xrack.__all__}
@@ -163,7 +188,7 @@ def record_types(records: dict[str, Any]) -> tuple[str, dict[str, list[str]]]:
 
 def component(
     name: str,
-    schema: dict[str, Any],
+    components: dict[str, Any],
     records: dict[str, Any],
     stub: bool,
 ) -> str:
@@ -187,8 +212,8 @@ def component(
             "",
         ]
     )
-    for field, spec in schema["properties"].items():
-        member = identifier(field)
+    for alias, field, spec in host_members(components, name, "properties"):
+        member = identifier(alias)
         raw = spec["type"]
         hint = type_hint(raw, records)
         getter = f"return cast({hint}, _codec.decode({raw!r}, self.get({field!r})))"
@@ -208,8 +233,8 @@ def component(
                 ]
             )
         add(member, body)
-    for callback, spec in schema["callbacks"].items():
-        member = identifier(callback)
+    for alias, callback, spec in host_members(components, name, "callbacks"):
+        member = identifier(alias)
         argument_types = tuple(item["ty"] for item in spec["parameters"])
         result_type = spec["result"]
         hints = [type_hint(ty, records) for ty in argument_types]
@@ -242,8 +267,8 @@ def component(
                 f"        {'...' if stub else register}",
             ],
         )
-    for signal, spec in schema.get("signals", {}).items():
-        member = f"connect_{identifier(signal)}"
+    for alias, signal, spec in host_members(components, name, "signals"):
+        member = f"connect_{identifier(alias)}"
         args = tuple(item["ty"] for item in spec["parameters"])
         hints = ", ".join(type_hint(ty, records) for ty in args)
         register = f"return self.connect({signal!r}, _codec.handler(handler, {args!r}, None))"
@@ -265,9 +290,11 @@ def generate(source: Path, output: Path) -> tuple[Path, Path]:
     runtime = output.with_suffix(".py")
     stub = output.with_suffix(".pyi")
     schema = json.loads(xrack._native.interface_json(source))
+    if schema.get("version") != INTERFACE_VERSION:
+        raise ValueError("unsupported XRack host interface version")
     records = schema["records"]
     declarations, classes = record_types(records)
-    components: list[tuple[str, dict[str, Any]]] = []
+    components: list[str] = []
     names = {name for group in classes.values() for name in group} | {
         identifier(key) for key in classes
     }
@@ -278,7 +305,7 @@ def generate(source: Path, output: Path) -> tuple[Path, Path]:
         if member in names:
             raise ValueError(f"Duplicate Python component name {member!r}")
         names.add(member)
-        components.append((name, spec))
+        components.append(name)
 
     relative_source = os.path.relpath(source, output.parent.resolve())
     header = (
@@ -300,10 +327,12 @@ def generate(source: Path, output: Path) -> tuple[Path, Path]:
     generated = {
         runtime: header
         + source_line
-        + "\n\n".join(component(*entry, records, False) for entry in components),
+        + "\n\n".join(
+            component(entry, schema["components"], records, False) for entry in components
+        ),
         stub: header
         + declarations
-        + "\n".join(component(*entry, records, True) for entry in components),
+        + "\n".join(component(entry, schema["components"], records, True) for entry in components),
     }
     for path in generated:
         if path.exists() and not path.read_text(encoding="utf-8").startswith(GENERATED + "\n"):

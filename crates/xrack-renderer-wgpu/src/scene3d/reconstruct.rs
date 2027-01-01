@@ -1201,10 +1201,10 @@ mod tests {
     fn orthographic_turns_need_per_pixel_motion_and_a_stable_lens() {
         let camera = |yaw: f64, height: f64, distance: f64| {
             let mut view = xrack_runtime::Node::new("SceneView3D", None);
-            view.set_property("camera-orthographic-height", height.into());
-            view.set_property("camera-yaw", yaw.into());
-            view.set_property("camera-pitch", 9.0.into());
-            view.set_property("camera-distance", distance.into());
+            view.write_input("camera-orthographic-height", height);
+            view.write_input("camera-yaw", yaw);
+            view.write_input("camera-pitch", 9.0);
+            view.write_input("camera-distance", distance);
             SceneCamera::for_view(&view, [960., 540.]).unwrap()
         };
         let a = camera(0., 4.4, 7.);

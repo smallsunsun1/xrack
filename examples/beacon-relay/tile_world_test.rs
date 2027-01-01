@@ -36,13 +36,13 @@ fn view_state(instance: &impl Component, blocked: bool) -> TestResult {
     let scene = instance.render_shared();
     let map = named(&scene, "map").ok_or("2D map was not rendered")?;
     let tile = match map.properties.get("tiles") {
-        Some(Value::IntModel(cells)) => cells.row_at(17),
-        Some(Value::IntList(cells)) => cells.get(17).copied(),
+        Some(xrack_runtime::PropertyRef::IntModel(cells)) => cells.row_at(17),
+        Some(xrack_runtime::PropertyRef::IntList(cells)) => cells.get(17).copied(),
         _ => None,
     };
     assert_eq!(tile, Some(i64::from(blocked)));
     let view = named(&scene, "view").ok_or("3D view was not rendered")?;
-    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = view.properties.get("model") else {
         return Err("missing 3D wall model".into());
     };
     let present = model.inspection_nodes().iter().any(|node| {

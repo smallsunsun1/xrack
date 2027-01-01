@@ -7,7 +7,10 @@ mod physics;
 pub use panel::SpatialPanelPlane;
 pub(super) use particles::SpatialParticleSystem;
 pub use physics::SpatialPhysicsFrame;
-pub(super) use physics::scoped_id;
+pub(in crate::scene3d) fn scoped_id(owner: MountedItemId, name: &str) -> String {
+    format!("{}\0{name}", owner.raw())
+}
+
 pub(crate) use physics::{PhysicsDeclarations, SpatialPhysicsPlan};
 
 use std::{cell::RefCell, collections::BTreeMap, iter, rc::Rc, sync::Arc};
@@ -30,13 +33,6 @@ use super::{
     lighting::{SceneLightDefinition, ShadowProjectionSettings, SpatialLight},
     lightmap::{BakedLightmap, LightmapResolution},
 };
-
-const SPATIAL_FRAME_INPUTS: [&str; 4] = [
-    "model",
-    "particle-emitters",
-    "particle-affectors",
-    "particle-instance-models",
-];
 
 /// An authored child of a viewport or spatial node, with its original scene path.
 #[doc(hidden)]
@@ -93,7 +89,8 @@ fn spatial_children(children: &[Node]) -> impl Iterator<Item = SpatialChild<'_>>
 /// The inputs needed to project a visual frame after spatial properties are sampled.
 #[derive(Debug)]
 pub(crate) struct SpatialFrameProjection {
-    inputs: [Option<Value>; SPATIAL_FRAME_INPUTS.len()],
+    model: Option<Arc<SceneModel>>,
+    particles: super::ParticleInputs,
     meshes: BTreeMap<String, MeshAsset>,
     environments: BTreeMap<String, Arc<EnvironmentProbe>>,
     textures: BTreeMap<String, TextureAsset3D>,
@@ -102,7 +99,8 @@ pub(crate) struct SpatialFrameProjection {
 
 impl PartialEq for SpatialFrameProjection {
     fn eq(&self, other: &Self) -> bool {
-        self.inputs == other.inputs
+        self.model == other.model
+            && self.particles == other.particles
             && self.meshes == other.meshes
             && self.environments == other.environments
             && self.follow_authored_model == other.follow_authored_model
@@ -138,8 +136,8 @@ fn capture_projection_asset<T: Clone>(
 }
 
 fn has_spatial_animation(view: &Node) -> bool {
-    matches!(view.properties.get("model"), Some(Value::SceneObjects(model)) if model.has_mounted_motion())
-        || matches!(view.properties.get("scene-model"), Some(Value::SceneObjects(model)) if model.has_mounted_motion() || model.has_unplaced_motion())
+    matches!(view.properties.get("model"), Some(crate::PropertyRef::SceneObjects(model)) if model.has_mounted_motion())
+        || matches!(view.properties.get("scene-model"), Some(crate::PropertyRef::SceneObjects(model)) if model.has_mounted_motion() || model.has_unplaced_motion())
         || view
             .spatial_children()
             .any(|SpatialChild { node: child, .. }| {
@@ -151,7 +149,10 @@ fn has_spatial_animation(view: &Node) -> bool {
 
 /// Prepare a Model3D list using the shared scene record readers.
 #[doc(hidden)]
-pub fn prepare_spatial_model_list(name: &str, records: &RecordList) -> Option<Value> {
+pub fn prepare_spatial_model_list(
+    id: crate::PropertyId,
+    records: &RecordList,
+) -> Option<crate::PropertyValue> {
     use super::{
         ImportedCameraOverride, ImportedLightOverride, MeshAnimationLayer,
         MeshAnimationNodeOverride, SceneMeshInputs, SceneSkinJoint, prepare_animation_layers,
@@ -160,29 +161,28 @@ pub fn prepare_spatial_model_list(name: &str, records: &RecordList) -> Option<Va
     };
     let inputs = SceneMeshInputs::default();
     let model = records.model();
-    Some(match name {
-        "animation-layers" => Value::SpatialAnimationLayers(prepare_animation_layers(
-            &inputs,
-            model,
-            MeshAnimationLayer::from_record,
-        )),
-        "animation-node-overrides" => {
-            Value::SpatialAnimationOverrides(prepare_animation_node_overrides(
+    use crate::PropertyId as P;
+    Some(match id {
+        P::ANIMATION_LAYERS => crate::PropertyValue::SpatialAnimationLayers(
+            prepare_animation_layers(&inputs, model, MeshAnimationLayer::from_record),
+        ),
+        P::ANIMATION_NODE_OVERRIDES => {
+            crate::PropertyValue::SpatialAnimationOverrides(prepare_animation_node_overrides(
                 &inputs,
                 model,
                 MeshAnimationNodeOverride::from_record,
             ))
         }
-        "skin-joints" => Value::SpatialSkinJoints(prepare_scene_skin_joints(
+        P::SKIN_JOINTS => crate::PropertyValue::SpatialSkinJoints(prepare_scene_skin_joints(
             &inputs,
             model,
             SceneSkinJoint::from_record,
         )),
-        "imported-camera-overrides" => Value::SpatialImportedCameras(
+        P::IMPORTED_CAMERA_OVERRIDES => crate::PropertyValue::SpatialImportedCameras(
             prepare_imported_node_overrides(&inputs, model, ImportedCameraOverride::from_record)
                 .into(),
         ),
-        "imported-light-overrides" => Value::SpatialImportedLights(
+        P::IMPORTED_LIGHT_OVERRIDES => crate::PropertyValue::SpatialImportedLights(
             prepare_imported_node_overrides(&inputs, model, ImportedLightOverride::from_record)
                 .into(),
         ),
@@ -471,7 +471,7 @@ impl Node {
             return;
         };
         let model = match self.properties.get("model") {
-            Some(Value::SceneObjects(scene)) => Some(scene),
+            Some(crate::PropertyRef::SceneObjects(scene)) => Some(scene),
             _ => None,
         };
         for target in targets.iter() {
@@ -506,7 +506,10 @@ impl Node {
         environment: impl Fn(&str) -> Option<Arc<EnvironmentProbe>>,
         texture: impl Fn(&str) -> Option<TextureAsset3D>,
     ) {
-        let Some(Value::Record(record)) = self.properties.get("environment-settings").cloned()
+        let Some(Value::Record(record)) = self
+            .properties
+            .get("environment-settings")
+            .and_then(crate::PropertyRef::to_value)
         else {
             return;
         };
@@ -519,14 +522,14 @@ impl Node {
             };
             let value = match (name, value) {
                 ("environment" | "skybox-source", Value::String(key)) => {
-                    Value::SceneEnvironment(environment(key))
+                    crate::PropertyValue::SceneEnvironment(environment(key))
                 }
-                ("skybox-texture", Value::String(key)) => {
-                    Value::SceneCubemap(texture(key).and_then(TextureAsset3D::into_cubemap))
-                }
-                _ => value.clone(),
+                ("skybox-texture", Value::String(key)) => crate::PropertyValue::SceneCubemap(
+                    texture(key).and_then(TextureAsset3D::into_cubemap),
+                ),
+                _ => value.property_ref().to_input(),
             };
-            self.properties.insert(name, value);
+            self.write_input(name, value);
         }
     }
 
@@ -543,7 +546,7 @@ impl Node {
             return Some(source.clone());
         }
         match self.properties.get("model") {
-            Some(Value::SceneObjects(model)) => Some(model.clone()),
+            Some(crate::PropertyRef::SceneObjects(model)) => Some(model.clone()),
             _ => Some(Arc::default()),
         }
     }
@@ -565,7 +568,7 @@ impl Node {
     /// Physics may reproject its model later using the same panel references.
     #[doc(hidden)]
     pub fn append_mounted_spatial_panels(&mut self) {
-        let Some(Value::SceneObjects(model)) = self.properties.get("model") else {
+        let Some(crate::PropertyRef::SceneObjects(model)) = self.properties.get("model") else {
             return;
         };
         let mut panels = Vec::new();
@@ -581,20 +584,20 @@ impl Node {
                 continue;
             }
             let mut panel = source.borrow().panel.clone();
-            if let Some(name) = panel.properties.get("__xr-spatial-name").cloned() {
-                panel.properties.insert("__xr-spatial-source-name", name);
+            if let Some(name) = panel
+                .properties
+                .get("__xr-spatial-name")
+                .map(crate::PropertyRef::to_input)
+            {
+                panel.write_input("__xr-spatial-source-name", name);
             }
-            panel
-                .properties
-                .insert("__xr-spatial-name", reference.into());
-            panel
-                .properties
-                .insert("__xr-mounted-spatial-panel", true.into());
+            panel.write_input("__xr-spatial-name", reference);
+            panel.write_input("__xr-mounted-spatial-panel", true);
             panels.push(panel);
         }
         if !panels.is_empty() {
-            self.children.extend(panels);
-            self.properties.insert("__xr-spatial-ui", Value::Bool(true));
+            self.extend_children(panels);
+            self.write_input("__xr-spatial-ui", true);
         }
     }
 
@@ -609,7 +612,7 @@ impl Node {
             .and_then(MountedItem::owner)
             .and_then(|owner| Some(owner.spatial_panel.get()?.borrow().route.clone()));
         let mut panel = self.clone();
-        panel.properties.remove("__xr-mounted-spatial-panel");
+        panel.remove_input("__xr-mounted-spatial-panel");
         Some(route.is_some_and(|route| route(event, path, &panel)))
     }
 
@@ -651,8 +654,8 @@ impl Node {
         ),
     ) {
         if has_spatial_animation(self) {
-            let inputs =
-                SPATIAL_FRAME_INPUTS.map(|property| self.properties.get(property).cloned());
+            let model = self.field(crate::fields::scene_view_3d::MODEL).cloned();
+            let particles = super::ParticleInputs::capture(self);
             let meshes = RefCell::new(BTreeMap::new());
             let environments = RefCell::new(BTreeMap::new());
             let textures = RefCell::new(BTreeMap::new());
@@ -664,7 +667,8 @@ impl Node {
                 ),
             );
             self.spatial_mut().spatial_frame_projection = Some(Rc::new(SpatialFrameProjection {
-                inputs,
+                model,
+                particles,
                 meshes: meshes.into_inner(),
                 environments: environments.into_inner(),
                 textures: textures.into_inner(),
@@ -684,7 +688,7 @@ impl Node {
         // A sampled panel already contains its own 2D transitions. Reuse it
         // after resolving that mount's new spatial pose.
         let mut panels = BTreeMap::new();
-        self.children.retain(|child| {
+        self.retain_children(|child| {
             if let Some(reference) = child.mounted_spatial_reference() {
                 panels.insert(reference.to_owned(), child.clone());
                 false
@@ -693,7 +697,9 @@ impl Node {
             }
         });
         self.restore_spatial_frame_inputs(&source);
-        self.spatial_mut().spatial_physics = None;
+        {
+            self.spatial_mut().spatial_physics = None;
+        }
         self.spatial_mut().mounted_physics_source = None;
         self.prepare_spatial_children(
             |key| source.meshes.get(key).cloned(),
@@ -705,7 +711,7 @@ impl Node {
         self.prepare_scene_view(source.follow_authored_model);
         let authored_children = self.children.len();
         self.append_mounted_spatial_panels();
-        for child in &mut self.children[authored_children..] {
+        for child in &mut self.children_mut()[authored_children..] {
             if let Some(reference) = child.mounted_spatial_reference()
                 && let Some(sampled) = panels.remove(reference)
             {
@@ -720,18 +726,13 @@ impl Node {
             self.restore_spatial_frame_inputs(source);
         }
         self.spatial_mut().mounted_physics_source = None;
-        self.properties.insert("model", Value::SceneObjects(model));
+        self.write_input("model", crate::PropertyValue::SceneObjects(model));
         self.prepare_scene_view(source.is_some_and(|source| source.follow_authored_model));
     }
 
     fn restore_spatial_frame_inputs(&mut self, source: &SpatialFrameProjection) {
-        for (property, input) in SPATIAL_FRAME_INPUTS.into_iter().zip(&source.inputs) {
-            if let Some(value) = input {
-                self.properties.insert(property, value.clone());
-            } else {
-                self.properties.remove(property);
-            }
-        }
+        self.restore_input(crate::PropertyId::MODEL, source.model.clone());
+        source.particles.restore(self);
     }
 
     #[doc(hidden)]
@@ -767,7 +768,7 @@ impl Node {
             nodes: Vec::with_capacity(capacity),
             ..Default::default()
         };
-        let has_items = collect(&mut self.children, "", owner, &imported, &mut collected);
+        let has_items = collect(self.children_mut(), "", owner, &imported, &mut collected);
         let SpatialChildren {
             nodes,
             attachments,
@@ -775,7 +776,7 @@ impl Node {
             mut pose_targets,
         } = collected;
         if has_items {
-            self.properties.insert("__xr-spatial-ui", Value::Bool(true));
+            self.write_input("__xr-spatial-ui", true);
         }
         let declarations = PhysicsDeclarations::collect(self, &imported);
         let mount = self.mounted_item().and_then(MountedItem::owner);
@@ -805,12 +806,12 @@ impl Node {
         SceneModel::set_spatial_reflections(&mut spatial, probes);
         SceneModel::set_spatial_fog(&mut spatial, fog);
         let model_prefix = match self.properties.get("model") {
-            Some(Value::SceneObjects(model)) => model.section_rank_span(),
+            Some(crate::PropertyRef::SceneObjects(model)) => model.section_rank_span(),
             _ => 0,
         };
         SceneModel::set_spatial_sections(&mut spatial, sections, model_prefix);
         let (mut model, spatial_offset) = match self.properties.get("model") {
-            Some(Value::SceneObjects(authored)) => (
+            Some(crate::PropertyRef::SceneObjects(authored)) => (
                 SceneModel::combine(authored, &spatial),
                 authored.source_row_count(),
             ),
@@ -849,20 +850,22 @@ impl Node {
             };
         }
         let plan = match (owner, self.properties.get("physics-world")) {
-            (Some(owner), Some(Value::PhysicsWorld3D(world))) => declarations.map(|declarations| {
-                std::rc::Rc::new(SpatialPhysicsPlan::new(
-                    owner,
-                    world.clone(),
-                    model.clone(),
-                    &declarations,
-                ))
-            }),
+            (Some(owner), Some(crate::PropertyRef::PhysicsWorld3D(world))) => {
+                declarations.map(|declarations| {
+                    std::rc::Rc::new(SpatialPhysicsPlan::new(
+                        owner,
+                        world.clone(),
+                        model.clone(),
+                        &declarations,
+                    ))
+                })
+            }
             _ => None,
         };
         if plan.is_some() {
             self.spatial_mut().spatial_physics = plan;
         }
-        self.properties.insert("model", Value::SceneObjects(model));
+        self.write_input("model", crate::PropertyValue::SceneObjects(model));
     }
 }
 
@@ -910,7 +913,7 @@ fn collect_lighting_and_fog(
                     scalar("shadow-cascade-blend"),
                     scalar("shadow-split-balance"),
                     match child.properties.get("shadow-lock-texels") {
-                        Some(Value::Bool(lock)) => Some(*lock),
+                        Some(crate::PropertyRef::Bool(lock)) => Some(lock),
                         _ => None,
                     },
                 ),
@@ -926,7 +929,7 @@ fn collect_lighting_and_fog(
         } else if child.kind == ItemKind::ReflectionProbe3D {
             let text = |name| child.text(name).unwrap_or("");
             let vector = |name, default| match child.properties.get(name) {
-                Some(Value::Vector3D(value)) => *value,
+                Some(crate::PropertyRef::Vector3D(value)) => *value,
                 _ => default,
             };
             if let Some(source) = ReflectionSource::resolve(
@@ -973,7 +976,7 @@ fn collect_lighting_and_fog(
 fn spatial_fog(child: &Node, name: &str) -> Option<FogVolume3D> {
     let number = |key, default| child.number(key).unwrap_or(default);
     let vector = |key, default| match child.properties.get(key) {
-        Some(Value::Vector3D(value)) => *value,
+        Some(crate::PropertyRef::Vector3D(value)) => *value,
         _ => default,
     };
     let volume = FogVolumeDefinition {
@@ -1041,7 +1044,7 @@ fn collect(
                 }
                 continue;
             }
-            for (row, child) in child.children.iter_mut().enumerate() {
+            for (row, child) in child.children_mut().iter_mut().enumerate() {
                 has_items |=
                     collect_child(child, (slot, Some(row)), parent, owner, imported, collected);
             }
@@ -1152,21 +1155,21 @@ fn cached_model(
         || child.text("lod-of").is_some_and(|v| !v.is_empty())
         || child.text("instance-of").is_some_and(|v| !v.is_empty())
         || child.properties.iter().any(|(_, v)| {
-            if let Value::MeshAsset3D(asset) = v {
+            if let crate::PropertyRef::MeshAsset3D(asset) = v {
                 return asset.is_loaded();
             }
             !matches!(
                 v,
-                Value::SpatialMaterial(None)
-                    | Value::Int(_)
-                    | Value::Float(_)
-                    | Value::Bool(_)
-                    | Value::Length(_)
-                    | Value::String(_)
-                    | Value::Color(_)
-                    | Value::Point3D(_)
-                    | Value::Vector3D(_)
-                    | Value::Quaternion3D(_)
+                crate::PropertyRef::SpatialMaterial(None)
+                    | crate::PropertyRef::Int(_)
+                    | crate::PropertyRef::Float(_)
+                    | crate::PropertyRef::Bool(_)
+                    | crate::PropertyRef::Length(_)
+                    | crate::PropertyRef::String(_)
+                    | crate::PropertyRef::Color(_)
+                    | crate::PropertyRef::Point3D(_)
+                    | crate::PropertyRef::Vector3D(_)
+                    | crate::PropertyRef::Quaternion3D(_)
             )
         })
     {
@@ -1205,7 +1208,7 @@ fn collect_child(
         child.kind,
         ItemKind::CollisionShape3D | ItemKind::PhysicsJoint3D
     ) {
-        child.properties.insert("__xr-spatial-name", name.into());
+        child.write_input("__xr-spatial-name", name);
         return false;
     }
     if is_model_leaf(child) {
@@ -1227,7 +1230,7 @@ fn collect_child(
             super::hierarchy::SceneNodeAttachment::new(name.clone(), String::new())
     {
         let normal = match child.properties.get("normal") {
-            Some(Value::Vector3D(normal)) => *normal,
+            Some(crate::PropertyRef::Vector3D(normal)) => *normal,
             _ => Vector3D::default(),
         };
         collected
@@ -1258,7 +1261,7 @@ fn collect_child(
         }));
     collected.nodes.push(node);
     if matches!(child.kind, ItemKind::Node3D | ItemKind::Model3D)
-        && let Some(Value::SceneObjects(scene)) = child.properties.get("scene-model")
+        && let Some(crate::PropertyRef::SceneObjects(scene)) = child.properties.get("scene-model")
     {
         collected
             .attachments
@@ -1271,18 +1274,16 @@ fn collect_child(
     {
         return false;
     }
-    child
-        .properties
-        .insert("__xr-spatial-name", Value::from(name.clone()));
+    child.write_input("__xr-spatial-name", name.clone());
     child.kind == ItemKind::Item2D
-        || collect(&mut child.children, &name, owner, imported, collected)
+        || collect(child.children_mut(), &name, owner, imported, collected)
 }
 
 fn custom_spatial_camera_settings(node: &Node) -> Option<SceneCameraSettings> {
     thread_local! {
         static MATRICES: CameraMatrixCache = const { CameraMatrixCache::new() };
     }
-    let Value::Record(matrix) = node.properties.get("camera-projection")? else {
+    let crate::PropertyRef::Record(matrix) = node.properties.get("camera-projection")? else {
         return None;
     };
     let space = node.text("camera-clip-space").unwrap_or_default();
@@ -1322,32 +1323,39 @@ fn plain_model<'a>(child: &'a Node, name: &str, parent: &str) -> Option<SceneNod
         lightmap_resolution: LightmapResolution::from_settings(0, 0.),
         ..Default::default()
     };
-    for (&key, value) in &child.properties {
+    for (key, value) in &child.properties {
         match (key, value) {
-            ("visible", Value::Bool(true)) | ("__xr-spatial-name", Value::String(_)) => {}
-            ("mesh", Value::String(v)) => spec.mesh = v,
-            ("mesh-asset", Value::MeshAsset3D(asset)) => spec.mesh_asset = Some(asset),
-            ("material", Value::SpatialMaterial(style)) => {
+            ("visible", crate::PropertyRef::Bool(true))
+            | ("__xr-spatial-name", crate::PropertyRef::String(_)) => {}
+            ("mesh", crate::PropertyRef::String(v)) => spec.mesh = v,
+            ("mesh-asset", crate::PropertyRef::MeshAsset3D(asset)) => spec.mesh_asset = Some(asset),
+            ("material", crate::PropertyRef::SpatialMaterial(style)) => {
                 spec.material = style.as_deref().cloned()
             }
-            ("position", Value::Point3D(v)) => spec.position = [v.x, v.y, v.z],
-            ("scale", Value::Vector3D(v)) => spec.scale = [v.x, v.y, v.z],
-            ("pivot", Value::Point3D(v)) => spec.pivot = [v.x, v.y, v.z],
-            ("orientation", Value::Quaternion3D(v)) => spec.orientation = Some(*v),
-            ("animation", Value::String(v)) => spec.animation.from.clip.clone_from(v),
-            ("animation-time", Value::Float(v)) if v.is_finite() => spec.animation.from.time = *v,
-            ("animation-loop", Value::Bool(v)) => spec.animation.from.looping = *v,
-            ("animation-to", Value::String(v)) => spec.animation.to.clip.clone_from(v),
-            ("animation-to-time", Value::Float(v)) if v.is_finite() => spec.animation.to.time = *v,
-            ("animation-to-loop", Value::Bool(v)) => spec.animation.to.looping = *v,
-            ("animation-blend", Value::Float(v)) if v.is_finite() => spec.animation.weight = *v,
-            ("opacity", Value::Float(v)) if v.is_finite() => spec.opacity = *v,
-            ("receives-reflections", Value::Bool(v)) => spec.receives_reflections = *v,
-            ("casts-reflections", Value::Bool(v)) => spec.casts_reflections = *v,
-            ("casts-shadow", Value::Bool(v)) => spec.casts_shadow = *v,
-            ("receives-shadow", Value::Bool(v)) => spec.receives_shadow = *v,
-            ("pickable", Value::Bool(v)) => spec.pickable = *v,
-            ("color", Value::Color(v)) => spec.color = *v,
+            ("position", crate::PropertyRef::Point3D(v)) => spec.position = [v.x, v.y, v.z],
+            ("scale", crate::PropertyRef::Vector3D(v)) => spec.scale = [v.x, v.y, v.z],
+            ("pivot", crate::PropertyRef::Point3D(v)) => spec.pivot = [v.x, v.y, v.z],
+            ("orientation", crate::PropertyRef::Quaternion3D(v)) => spec.orientation = Some(*v),
+            ("animation", crate::PropertyRef::String(v)) => spec.animation.from.clip.clone_from(v),
+            ("animation-time", crate::PropertyRef::Float(v)) if v.is_finite() => {
+                spec.animation.from.time = v
+            }
+            ("animation-loop", crate::PropertyRef::Bool(v)) => spec.animation.from.looping = v,
+            ("animation-to", crate::PropertyRef::String(v)) => spec.animation.to.clip.clone_from(v),
+            ("animation-to-time", crate::PropertyRef::Float(v)) if v.is_finite() => {
+                spec.animation.to.time = v
+            }
+            ("animation-to-loop", crate::PropertyRef::Bool(v)) => spec.animation.to.looping = v,
+            ("animation-blend", crate::PropertyRef::Float(v)) if v.is_finite() => {
+                spec.animation.weight = v
+            }
+            ("opacity", crate::PropertyRef::Float(v)) if v.is_finite() => spec.opacity = v,
+            ("receives-reflections", crate::PropertyRef::Bool(v)) => spec.receives_reflections = v,
+            ("casts-reflections", crate::PropertyRef::Bool(v)) => spec.casts_reflections = v,
+            ("casts-shadow", crate::PropertyRef::Bool(v)) => spec.casts_shadow = v,
+            ("receives-shadow", crate::PropertyRef::Bool(v)) => spec.receives_shadow = v,
+            ("pickable", crate::PropertyRef::Bool(v)) => spec.pickable = v,
+            ("color", crate::PropertyRef::Color(v)) => spec.color = v,
             _ => return None,
         }
     }
@@ -1374,11 +1382,11 @@ fn spatial_node(
         return Some(finish_node(node, child, Vec::new()));
     }
     let point = |name| match child.properties.get(name) {
-        Some(Value::Point3D(Point3D { x, y, z })) => [*x, *y, *z],
+        Some(crate::PropertyRef::Point3D(Point3D { x, y, z })) => [*x, *y, *z],
         _ => [0.0; 3],
     };
     let scale = match child.properties.get("scale") {
-        Some(Value::Vector3D(Vector3D { x, y, z })) => [*x, *y, *z],
+        Some(crate::PropertyRef::Vector3D(Vector3D { x, y, z })) => [*x, *y, *z],
         _ => [1.0; 3],
     };
     let (camera, camera_lens) = if child.kind != ItemKind::Camera3D {
@@ -1391,7 +1399,7 @@ fn spatial_node(
     };
     let mesh = child.text("mesh").unwrap_or("");
     let mesh_asset = match child.properties.get("mesh-asset") {
-        Some(Value::MeshAsset3D(asset)) => Some(asset),
+        Some(crate::PropertyRef::MeshAsset3D(asset)) => Some(asset),
         _ => None,
     };
     let playback = |clip, time, looping| MeshPlayback {
@@ -1400,7 +1408,7 @@ fn spatial_node(
         looping: child.boolean(looping, false),
     };
     let morph_weights = match child.properties.get("morph-weights") {
-        Some(Value::Record(record)) => record
+        Some(crate::PropertyRef::Record(record)) => record
             .fields()
             .filter_map(|(name, value)| match value {
                 Value::Float(weight) => Some((name, *weight)),
@@ -1419,15 +1427,15 @@ fn spatial_node(
                 shape: node.text("shape").unwrap_or("box").to_owned(),
                 mesh: node.text("mesh").unwrap_or_default().to_owned(),
                 position: match node.properties.get("position") {
-                    Some(Value::Point3D(point)) => *point,
+                    Some(crate::PropertyRef::Point3D(point)) => *point,
                     _ => Point3D::default(),
                 },
                 size: match node.properties.get("size") {
-                    Some(Value::Vector3D(size)) => *size,
+                    Some(crate::PropertyRef::Vector3D(size)) => *size,
                     _ => Vector3D::new(1.0, 1.0, 1.0),
                 },
                 orientation: match node.properties.get("orientation") {
-                    Some(Value::Quaternion3D(rotation)) => *rotation,
+                    Some(crate::PropertyRef::Quaternion3D(rotation)) => *rotation,
                     _ => Quaternion3D::IDENTITY,
                 },
                 visible: node.is_visible(),
@@ -1457,7 +1465,8 @@ fn spatial_node(
     });
     colliders.truncate(MAX_NODES);
     let path = if child.kind == ItemKind::Path3D
-        && let Some(Value::ScenePathPoints(points)) = child.properties.get("path-points")
+        && let Some(crate::PropertyRef::ScenePathPoints(points)) =
+            child.properties.get("path-points")
         && let interpolation @ ("" | "linear" | "catmull-rom") =
             child.text("interpolation").unwrap_or_default()
     {
@@ -1473,7 +1482,7 @@ fn spatial_node(
     use super::path::{PathMeshStyle, Sweep};
     let sweep = path.as_ref().and_then(|path| {
         let up = match child.properties.get("sweep-up") {
-            Some(Value::Vector3D(up)) => *up,
+            Some(crate::PropertyRef::Vector3D(up)) => *up,
             _ => Vector3D::new(0.0, 1.0, 0.0),
         };
         let style = Sweep::new(
@@ -1498,7 +1507,7 @@ fn spatial_node(
     let position = point("position");
     let decal = if child.kind == ItemKind::Decal3D {
         let size = match child.properties.get("size") {
-            Some(Value::Vector3D(size)) => *size,
+            Some(crate::PropertyRef::Vector3D(size)) => *size,
             _ => Vector3D::new(1.0, 1.0, 0.5),
         };
         super::decal::DecalVolume::new(
@@ -1516,7 +1525,7 @@ fn spatial_node(
         None
     };
     let material = match child.properties.get("material") {
-        Some(Value::SpatialMaterial(Some(style)))
+        Some(crate::PropertyRef::SpatialMaterial(Some(style)))
             if child.kind != ItemKind::Path3D || has_surface =>
         {
             Some(style.as_ref().clone())
@@ -1539,13 +1548,13 @@ fn spatial_node(
         collision_shapes,
         physics_body: physics_id.unwrap_or_default(),
         geometry: match child.properties.get("geometry") {
-            Some(Value::SpatialGeometry(Some(geometry))) => Some(geometry.input()),
+            Some(crate::PropertyRef::SpatialGeometry(Some(geometry))) => Some(geometry.input()),
             _ => sweep
                 .or(guide)
                 .map(|mesh| SceneGeometryInput::Authored(Some(mesh))),
         },
         skin_joints: match child.properties.get("skin-joints") {
-            Some(Value::SpatialSkinJoints(joints)) => joints.clone(),
+            Some(crate::PropertyRef::SpatialSkinJoints(joints)) => joints.clone(),
             _ => None,
         },
         animation: MeshAnimationBlend {
@@ -1553,11 +1562,11 @@ fn spatial_node(
             to: playback("animation-to", "animation-to-time", "animation-to-loop"),
             weight: child.number("animation-blend").unwrap_or(0.0),
             layers: match child.properties.get("animation-layers") {
-                Some(Value::SpatialAnimationLayers(layers)) => layers.clone(),
+                Some(crate::PropertyRef::SpatialAnimationLayers(layers)) => layers.clone(),
                 _ => Arc::default(),
             },
             node_overrides: match child.properties.get("animation-node-overrides") {
-                Some(Value::SpatialAnimationOverrides(overrides)) => overrides.clone(),
+                Some(crate::PropertyRef::SpatialAnimationOverrides(overrides)) => overrides.clone(),
                 _ => Arc::default(),
             },
         },
@@ -1570,13 +1579,17 @@ fn spatial_node(
             child.properties.get("instance-shadow-bounds-min"),
             child.properties.get("instance-shadow-bounds-max"),
         ) {
-            (Some(Value::Vector3D(min)), Some(Value::Vector3D(max))) => Some([*min, *max]),
+            (Some(crate::PropertyRef::Vector3D(min)), Some(crate::PropertyRef::Vector3D(max))) => {
+                Some([*min, *max])
+            }
             _ => None,
         },
         instance_table: ["instance-table", "random-instances"]
             .into_iter()
             .find_map(|name| match child.properties.get(name) {
-                Some(Value::InstanceTable3D(table)) if table.is_loaded() => Some(table.clone()),
+                Some(crate::PropertyRef::InstanceTable3D(table)) if table.is_loaded() => {
+                    Some(table.clone())
+                }
                 _ => None,
             })
             .unwrap_or_default(),
@@ -1595,11 +1608,11 @@ fn spatial_node(
             child.properties.get(name)
         }),
         imported_camera_overrides: match child.properties.get("imported-camera-overrides") {
-            Some(Value::SpatialImportedCameras(overrides)) => overrides.to_vec(),
+            Some(crate::PropertyRef::SpatialImportedCameras(overrides)) => overrides.to_vec(),
             _ => Vec::new(),
         },
         imported_light_overrides: match child.properties.get("imported-light-overrides") {
-            Some(Value::SpatialImportedLights(overrides)) => overrides.to_vec(),
+            Some(crate::PropertyRef::SpatialImportedLights(overrides)) => overrides.to_vec(),
             _ => Vec::new(),
         },
         mesh_asset,
@@ -1607,7 +1620,7 @@ fn spatial_node(
         pivot: point("pivot"),
         scale,
         orientation: match child.properties.get("orientation") {
-            Some(Value::Quaternion3D(rotation)) => Some(*rotation),
+            Some(crate::PropertyRef::Quaternion3D(rotation)) => Some(*rotation),
             _ => None,
         },
         camera,
@@ -1617,11 +1630,11 @@ fn spatial_node(
             ""
         },
         aim_point: match child.properties.get("look-at-point") {
-            Some(Value::Point3D(point)) => Some(*point),
+            Some(crate::PropertyRef::Point3D(point)) => Some(*point),
             _ => None,
         },
         aim_up: match child.properties.get("look-at-up") {
-            Some(Value::Vector3D(up)) => Some(*up),
+            Some(crate::PropertyRef::Vector3D(up)) => Some(*up),
             _ => None,
         },
         visible: true,
@@ -1637,7 +1650,7 @@ fn spatial_node(
         receives_reflections: child.boolean("receives-reflections", true),
         casts_reflections: child.boolean("casts-reflections", true),
         lightmap: child.properties.get("lightmap").and_then(|image| {
-            BakedLightmap::from_value(
+            BakedLightmap::from_input(
                 image,
                 child.text("lightmap-mode").unwrap_or_default(),
                 child.number("lightmap-intensity").unwrap_or(1.0),
@@ -1656,7 +1669,7 @@ fn spatial_node(
         ),
         material,
         material_slots: match child.properties.get("material-slots") {
-            Some(Value::SpatialMaterialSlots(slots)) => slots.to_vec(),
+            Some(crate::PropertyRef::SpatialMaterialSlots(slots)) => slots.to_vec(),
             _ => Vec::new(),
         },
         instance_count_override: child.int("instance-count-override").unwrap_or(-1),
@@ -1665,7 +1678,7 @@ fn spatial_node(
         lod_fade_distance: child.number("lod-fade-distance"),
         lod_of: child.text("lod-of").unwrap_or_default().to_owned(),
         lod_max_size: match child.properties.get("lod-max-size") {
-            Some(Value::Length(length)) => length.0,
+            Some(crate::PropertyRef::Length(length)) => length.0,
             _ => 0.0,
         },
         lod_min_distance: child.number("lod-min-distance").unwrap_or_default(),
@@ -1700,7 +1713,7 @@ fn spatial_node(
             offset: position.map(|coordinate| coordinate as f32).into(),
             orient: child.boolean("orient-to-path", false),
             up: match child.properties.get("path-up") {
-                Some(Value::Vector3D(up)) => Some(*up),
+                Some(crate::PropertyRef::Vector3D(up)) => Some(*up),
                 _ => Some(crate::Vector3D::new(0.0, 1.0, 0.0)),
             },
         }));
@@ -1730,40 +1743,52 @@ fn finish_node(
 #[test]
 fn plain_model_matches_authoring_defaults_and_falls_back_before_import() {
     let mut child = Node::new("Model3D", None);
-    child.set_property("mesh", Value::from("asset:actor.glb".to_owned()));
+    child.write_input("mesh", "asset:actor.glb".to_owned());
     for (key, value) in [
-        ("position", Value::Point3D(Point3D::new(2., -1., 3.))),
-        ("scale", Value::Vector3D(Vector3D::new(0.8, 2., 1.))),
-        ("orientation", Value::Quaternion3D(Quaternion3D::IDENTITY)),
-        ("color", Value::Color(Color(0xAB12CDFF))),
-        ("animation", Value::String("Run".into())),
-        ("animation-loop", Value::Bool(true)),
-        ("animation-time", Value::Float(0.35)),
-        ("animation-to", Value::String("Idle".into())),
-        ("animation-to-time", Value::Float(0.7)),
-        ("animation-to-loop", Value::Bool(true)),
-        ("animation-blend", Value::Float(0.25)),
-        ("opacity", Value::Float(0.75)),
-        ("casts-shadow", Value::Bool(false)),
-        ("casts-reflections", Value::Bool(false)),
-        ("receives-reflections", Value::Bool(false)),
-        ("mesh-asset", Value::MeshAsset3D(Default::default())),
+        (
+            "position",
+            crate::PropertyValue::from(Point3D::new(2., -1., 3.)),
+        ),
+        (
+            "scale",
+            crate::PropertyValue::from(Vector3D::new(0.8, 2., 1.)),
+        ),
+        (
+            "orientation",
+            crate::PropertyValue::from(Quaternion3D::IDENTITY),
+        ),
+        ("color", crate::PropertyValue::Color(Color(0xAB12CDFF))),
+        ("animation", crate::PropertyValue::from("Run")),
+        ("animation-loop", crate::PropertyValue::Bool(true)),
+        ("animation-time", crate::PropertyValue::Float(0.35)),
+        ("animation-to", crate::PropertyValue::from("Idle")),
+        ("animation-to-time", crate::PropertyValue::Float(0.7)),
+        ("animation-to-loop", crate::PropertyValue::Bool(true)),
+        ("animation-blend", crate::PropertyValue::Float(0.25)),
+        ("opacity", crate::PropertyValue::Float(0.75)),
+        ("casts-shadow", crate::PropertyValue::Bool(false)),
+        ("casts-reflections", crate::PropertyValue::Bool(false)),
+        ("receives-reflections", crate::PropertyValue::Bool(false)),
+        (
+            "mesh-asset",
+            crate::PropertyValue::from(crate::MeshAsset3D::default()),
+        ),
         (
             "material",
-            Value::SpatialMaterial(Some(Arc::new(Default::default()))),
+            crate::PropertyValue::SpatialMaterial(Some(Arc::new(Default::default()))),
         ),
     ] {
-        child.set_property(key, value);
+        child.write_input(key, value);
         assert!(plain_model(&child, "unit", "team").is_some());
         let mut full = child.clone();
-        full.set_property("lod-bias", Value::Float(1.));
+        full.write_input("lod-bias", 1.);
         assert!(plain_model(&full, "unit", "team").is_none());
         let load = |_: &str| Some(MeshAsset::Static(super::Mesh3D::Box));
         let a = spatial_node(&child, "unit", "team", None, load).unwrap();
         let b = spatial_node(&full, "unit", "team", None, load).unwrap();
         assert_eq!(a, b);
     }
-    child.set_property("collidable", Value::Bool(true));
+    child.write_input("collidable", true);
     assert!(plain_model(&child, "unit", "team").is_none());
 }
 
@@ -1771,9 +1796,7 @@ fn plain_model_matches_authoring_defaults_and_falls_back_before_import() {
 fn frozen_model_projection_tracks_source_placement_and_live_asset() {
     use super::Mesh3D;
     let mut original = Node::new(ItemKind::Model3D, None);
-    original
-        .properties
-        .insert("mesh", "live.glb".to_string().into());
+    original.write_input("mesh", "live.glb".to_string());
     let mut original = original.into_shared();
     let draw = |source: &Node, slot, asset: Option<MeshAsset>| {
         let mut rows = SpatialChildren::default();
@@ -1806,7 +1829,7 @@ fn frozen_model_projection_tracks_source_placement_and_live_asset() {
         draw(&original, 0, Some(MeshAsset::Static(Mesh3D::Sphere))).1
     );
     assert!(draw(&original, 0, None).1.is_empty());
-    original.set_property("position", Value::Point3D(Point3D::new(2., 0., 0.)));
+    original.write_input("position", Point3D::new(2., 0., 0.));
     assert_ne!(initial, draw(&original, 0, cube).1);
 }
 
@@ -1815,11 +1838,11 @@ fn repeated_models_reuse_unedited_snapshots_without_hiding_asset_changes() {
     use super::Mesh3D;
     let leaf = |x| {
         let mut node = Node::new(ItemKind::Model3D, None);
-        node.set_property("mesh", Value::from("live.glb".to_owned()));
-        node.set_property("mesh-asset", Value::MeshAsset3D(Default::default()));
-        node.set_property("material", Value::SpatialMaterial(None));
-        node.set_property("animation-time", Value::Float(x));
-        node.set_property("position", Value::Point3D(Point3D::new(x, 0., 0.)));
+        node.write_input("mesh", "live.glb".to_owned());
+        node.write_input("mesh-asset", crate::MeshAsset3D::default());
+        node.write_input("material", crate::PropertyValue::SpatialMaterial(None));
+        node.write_input("animation-time", x);
+        node.write_input("position", Point3D::new(x, 0., 0.));
         node.into_shared()
     };
     let first = leaf(0.);
@@ -1860,7 +1883,7 @@ fn repeated_models_reuse_unedited_snapshots_without_hiding_asset_changes() {
     drop(group);
     let mut first = first;
     assert!(first.owns_storage());
-    first.set_property("position", Value::Point3D(Point3D::new(5., 0., 0.)));
+    first.write_input("position", Point3D::new(5., 0., 0.));
     assert!(first.spatial_leaf_cache().cached.get().is_none());
     let moved = crate::repeat_scene(vec![first.clone(), second], false).into_shared();
     let fresh = prepare(&moved, Mesh3D::Box);

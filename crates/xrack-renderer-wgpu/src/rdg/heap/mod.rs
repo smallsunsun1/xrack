@@ -27,7 +27,12 @@ mod tests;
     any(target_os = "windows", target_os = "linux")
 ))]
 mod vulkan;
-use layout::{Image, Placement, Requirement};
+use layout::Image;
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+use layout::{Placement, Requirement};
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "windows", target_os = "linux")

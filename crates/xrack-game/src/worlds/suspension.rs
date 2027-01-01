@@ -28,6 +28,7 @@ impl<S: WorldSession> WorldSet<S> {
         capture: impl FnOnce(&S) -> io::Result<T>,
     ) -> Result<SuspendedWorld<T>, GameError> {
         let slot = self.slots.get(&id).ok_or_else(missing)?;
+        slot.session.app().ensure_committed()?;
         let clock = slot.session.clock();
         let state = SuspendedWorld {
             tick: clock.tick,

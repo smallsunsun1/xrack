@@ -3,11 +3,49 @@
 use super::*;
 use crate::slots::PlacedComponent;
 
+use std::sync::Arc;
+
+/// The concrete declaration after inheritance and slot placement travels with
+/// its checked body. Reusing one without the other can invalidate source spans.
+#[derive(Clone)]
+pub struct CheckedComponent(Arc<Body>);
+
+#[derive(Clone)]
+struct Body {
+    syntax: PlacedComponent,
+    members: Vec<LoweredMember>,
+}
+
+impl CheckedComponent {
+    pub(super) fn new(syntax: PlacedComponent, members: Vec<LoweredMember>) -> Self {
+        Self(Arc::new(Body { syntax, members }))
+    }
+
+    pub fn syntax(&self) -> &ast::Component {
+        &self.0.syntax.component
+    }
+
+    pub fn members(&self) -> &[LoweredMember] {
+        &self.0.members
+    }
+
+    /// Backend artifacts are reusable only for the exact body that produced
+    /// them. Two independent sessions may have the same path and symbol.
+    pub fn same_analysis(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn into_parts(self) -> (ast::Component, Vec<LoweredMember>) {
+        let body = Arc::unwrap_or_clone(self.0);
+        (body.syntax.component, body.members)
+    }
+}
+
 #[derive(Default)]
-pub struct AnalysisCache {
+pub(crate) struct AnalysisCache {
     files: Vec<String>,
     records: Vec<ast::RecordDef>,
-    components: BTreeMap<String, (PlacedComponent, Vec<LoweredMember>)>,
+    components: BTreeMap<String, CheckedComponent>,
     reused: BTreeSet<String>,
 }
 
@@ -38,10 +76,10 @@ impl AnalysisCache {
             let name = current.component.name.as_str();
             // Include source positions, placed slot callers and lexical names.
             // Serialized ASTs omit these and cannot serve as cache keys.
-            if self.components[name].0.component.global != current.component.global {
+            if self.components[name].syntax().global != current.component.global {
                 return BTreeSet::new();
             }
-            if self.components[name].0 != *current {
+            if self.components[name].0.syntax != *current {
                 invalid.insert(name);
             }
             for owner in scopes[name].owners.values() {
@@ -82,36 +120,30 @@ impl AnalysisCache {
         valid.into_iter().map(str::to_owned).collect()
     }
 
-    pub(super) fn get(&self, name: &str) -> Vec<LoweredMember> {
-        self.components[name].1.clone()
+    pub(super) fn get(&self, name: &str) -> Option<CheckedComponent> {
+        self.components.get(name).cloned()
+    }
+
+    pub(crate) fn reset_reuse(&mut self) {
+        self.reused.clear();
     }
 
     pub(super) fn publish(
         &mut self,
         doc: &ast::Document,
-        placed: &[PlacedComponent],
-        validated: &[(&ast::Component, Vec<LoweredMember>)],
+        validated: &[CheckedComponent],
         reused: BTreeSet<String>,
     ) {
-        let mut previous = std::mem::take(&mut self.components);
-        self.components = placed
+        self.components = validated
             .iter()
-            .zip(validated)
-            .map(|(p, (c, members))| {
-                debug_assert_eq!(p.component.name, c.name);
-                let value = if reused.contains(&c.name) {
-                    previous.remove(&c.name)
-                } else {
-                    None
-                };
-                (
-                    c.name.clone(),
-                    value.unwrap_or_else(|| (p.clone(), members.clone())),
-                )
-            })
+            .map(|item| (item.syntax().name.clone(), item.clone()))
             .collect();
         self.reused = reused;
-        self.files.clone_from(&doc.source_files);
-        self.records.clone_from(&doc.records);
+        if self.files != doc.source_files {
+            self.files.clone_from(&doc.source_files);
+        }
+        if self.records != doc.records {
+            self.records.clone_from(&doc.records);
+        }
     }
 }

@@ -265,12 +265,12 @@ impl NativeGroups {
             let value = requested?;
             // Ray tracing can be inherited from the device when absent.
             (node.boolean(name, name == "ray-tracing" && !value) != value)
-                .then_some((name, xrack_runtime::Value::Bool(value)))
+                .then_some((name, xrack_runtime::PropertyValue::Bool(value)))
         })
         .peekable();
         changes.peek()?;
         let mut projected = node.clone();
-        projected.set_properties(changes);
+        projected.write_inputs(changes);
         Some(projected)
     }
 }
@@ -1004,7 +1004,7 @@ mod tests {
     #[ignore = "requires a graphics adapter"]
     fn render_feature_temporal_output_survives_only_consecutive_submissions()
     -> Result<(), Box<dyn std::error::Error>> {
-        use xrack_runtime::{Length, Node, Value};
+        use xrack_runtime::{Length, Node};
         let mut renderer = pollster::block_on(crate::Renderer::new(
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
             None,
@@ -1020,17 +1020,17 @@ mod tests {
         let _handle = register_render_feature("test/history", feature)?;
         let mut root = Node::new("Window", None);
         let mut node = Node::new("SceneView3D", Some("temporal"));
-        node.properties.insert("width", Length(64.).into());
-        node.properties.insert("height", Length(64.).into());
-        root.children.push(node);
+        node.write_input("width", Length(64.));
+        node.write_input("height", Length(64.));
+        root.push_child(node);
         let mut shot = |active: bool| -> Result<_, Box<dyn std::error::Error>> {
-            root.children[0].set_property(
+            root.children_mut()[0].write_input(
                 "render-extensions",
-                Value::StringList(if active {
-                    vec!["test/history".into()]
+                if active {
+                    vec!["test/history".to_owned()]
                 } else {
                     vec![]
-                }),
+                },
             );
             Ok(renderer
                 .snapshot(&root, 64, 64, 1., &Default::default())?
@@ -1049,7 +1049,7 @@ mod tests {
     #[test]
     #[ignore = "requires a graphics adapter and XRACK_TEST_XRS_SHADER"]
     fn render_feature_offline_effect_ranges() -> Result<(), Box<dyn std::error::Error>> {
-        use xrack_runtime::{Length, Node, Value};
+        use xrack_runtime::{Length, Node};
         let Some(tool) = std::env::var_os("XRACK_TEST_XRS_SHADER") else {
             return Ok(());
         };
@@ -1081,14 +1081,14 @@ mod tests {
         )?;
         let _pattern = register_render_feature("test/pattern", pattern)?;
         let mut node = Node::new("SceneView3D", Some("offline-view"));
-        node.properties.insert("width", Length(67.).into());
-        node.properties.insert("height", Length(53.).into());
-        node.properties.insert(
+        node.write_input("width", Length(67.));
+        node.write_input("height", Length(53.));
+        node.write_input(
             "render-extensions",
-            Value::StringList(vec!["test/pattern".into(), "test/ranges".into()]),
+            vec!["test/pattern".to_owned(), "test/ranges".to_owned()],
         );
         let mut root = Node::new("Window", None);
-        root.children.push(node);
+        root.push_child(node);
         let mut draw = |feature| -> Result<_, Box<dyn std::error::Error>> {
             let _handle = register_render_feature("test/ranges", feature)?;
             let (shot, report) = crate::measure_render_features(|| {
@@ -1256,20 +1256,19 @@ mod tests {
     #[ignore = "requires a graphics adapter for viewport readback"]
     fn render_feature_viewport_matches_the_authored_chain() -> Result<(), Box<dyn std::error::Error>>
     {
-        use xrack_runtime::{Color, Length, Node, Value};
+        use xrack_runtime::{Color, Length, Node};
         let mut renderer = pollster::block_on(crate::Renderer::new(
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
             None,
         ))?;
         let feature = RenderFeature::new("out", [gain("out").input("first"), gain("first")])?;
         let mut view = Node::new("SceneView3D", Some("feature-view"));
-        view.properties.insert("width", Length(64.).into());
-        view.properties.insert("height", Length(64.).into());
-        view.properties
-            .insert("scene-background", Value::Color(Color(0xe08040ff)));
-        view.properties.insert("cache-rendering", Value::Bool(true));
+        view.write_input("width", Length(64.));
+        view.write_input("height", Length(64.));
+        view.write_input("scene-background", Color(0xe08040ff));
+        view.write_input("cache-rendering", true);
         let mut root = Node::new("Window", None);
-        root.children.push(view);
+        root.push_child(view);
         let draw = |renderer: &mut crate::Renderer, root: &Node| {
             renderer
                 .snapshot(root, 64, 64, 1., &Default::default())
@@ -1300,17 +1299,17 @@ mod tests {
                     );
                 }
                 let mut reference = root.clone();
-                reference.children[0].set_property(
+                reference.children_mut()[0].write_input(
                     "scene-effects",
-                    Value::SceneEffects(baked.image_chain().unwrap().clone()),
+                    xrack_runtime::PropertyValue::SceneEffects(
+                        baked.image_chain().unwrap().clone(),
+                    ),
                 );
                 let expected = draw(&mut renderer, &reference)?;
                 assert_ne!(plain, expected);
                 let mut selected = root.clone();
-                selected.children[0].set_property(
-                    "render-extensions",
-                    Value::StringList(vec!["test/offline".into()]),
-                );
+                selected.children_mut()[0]
+                    .write_input("render-extensions", vec!["test/offline".to_owned()]);
                 let handle = register_render_feature("test/offline", baked)?;
                 let (shot, report) =
                     crate::measure_render_features(|| draw(&mut renderer, &selected));
@@ -1342,16 +1341,16 @@ mod tests {
             assert!(RenderFeature::from_compiled_effects(&raw.to_string(), &[[0.; 3]; 3]).is_err());
         }
         let mut authored = root.clone();
-        authored.children[0].properties.insert(
+        authored.children_mut()[0].write_input(
             "scene-effects",
-            Value::SceneEffects(feature.image_chain().unwrap().clone()),
+            xrack_runtime::PropertyValue::SceneEffects(feature.image_chain().unwrap().clone()),
         );
         let expected = draw(&mut renderer, &authored)?;
         assert_ne!(plain, expected);
         let name = "test/feature/grade";
-        root.children[0].properties.insert(
+        root.children_mut()[0].write_input(
             "render-extensions",
-            Value::StringList(vec![name.into(), name.into()]),
+            vec![String::from(name), String::from(name)],
         );
         let handle = register_render_feature(name, feature)?;
         let before = renderer.scene_draw_stats().custom_effect_passes;
@@ -1392,13 +1391,13 @@ mod tests {
             "test/swap",
             RenderFeature::new("out", [RenderFeaturePass::new("out", swap)])?,
         )?;
-        root.children[0].properties.insert(
+        root.children_mut()[0].write_input(
             "render-extensions",
-            Value::StringList(vec![name.into(), "test/swap".into()]),
+            vec![String::from(name), "test/swap".to_owned()],
         );
-        root.children[0].properties.insert(
+        root.children_mut()[0].write_input(
             "scene-effects",
-            Value::SceneEffects(
+            xrack_runtime::PropertyValue::SceneEffects(
                 RenderFeature::new("out", [gain("out")])?
                     .image_chain()
                     .unwrap()
@@ -1413,9 +1412,9 @@ mod tests {
                 gain("last").input("middle"),
             ],
         )?;
-        authored.children[0].properties.insert(
+        authored.children_mut()[0].write_input(
             "scene-effects",
-            Value::SceneEffects(reference.image_chain().unwrap().clone()),
+            xrack_runtime::PropertyValue::SceneEffects(reference.image_chain().unwrap().clone()),
         );
         let expected = draw(&mut renderer, &authored)?;
         let before = renderer.scene_draw_stats().custom_effect_passes;
@@ -1454,10 +1453,10 @@ mod tests {
         // Two independent registrations with identical local output names.
         let _a = register_render_feature("grade/a", RenderFeature::new("out", [gain("out")])?)?;
         let _b = register_render_feature("grade/b", RenderFeature::new("out", [gain("out")])?)?;
-        root.children[0].remove_property("scene-effects");
-        root.children[0].set_property(
+        root.children_mut()[0].remove_input("scene-effects");
+        root.children_mut()[0].write_input(
             "render-extensions",
-            Value::StringList(vec!["grade/a".into(), "grade/b".into()]),
+            vec!["grade/a".to_owned(), "grade/b".to_owned()],
         );
         let (shot, mut report) = crate::measure_render_features(|| draw(&mut renderer, &root));
         let actual = shot?;
@@ -1469,10 +1468,10 @@ mod tests {
             .find(|s| s.name == "grade/a + grade/b")
             .ok_or("missing combined image graph")?;
         let mut reference = root.clone();
-        reference.children[0].remove_property("render-extensions");
-        reference.children[0].set_property(
+        reference.children_mut()[0].remove_input("render-extensions");
+        reference.children_mut()[0].write_input(
             "scene-effects",
-            Value::SceneEffects(
+            xrack_runtime::PropertyValue::SceneEffects(
                 RenderFeature::new("b", [gain("a"), gain("b").input("a")])?
                     .image_chain()
                     .unwrap()

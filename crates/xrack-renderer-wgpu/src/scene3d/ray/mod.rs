@@ -392,16 +392,16 @@ fn idle_refinement_counts_frames_without_a_jitter_feedback_loop() {
     let mut node = xrack_runtime::Node::new("SceneView3D", None);
     let mut pass = Refinement::default();
     assert!(!pass.next(&node, true));
-    node.set_property("path-accumulation-frames", 3_i64.into());
+    node.write_input("path-accumulation-frames", 3_i64);
     assert!(pass.next(&node, true));
     assert!(pass.next(&node, false));
     assert!(!pass.next(&node, true));
     assert!(!pass.next(&node, true));
-    node.set_property("camera-yaw", 34_f64.into());
+    node.write_input("camera-yaw", 34_f64);
     assert!(pass.next(&node, true));
-    node.set_property("path-accumulation-frames", 0_i64.into());
+    node.write_input("path-accumulation-frames", 0_i64);
     assert!(!pass.next(&node, true));
-    node.set_property("path-accumulation-frames", i64::MAX.into());
+    node.write_input("path-accumulation-frames", i64::MAX);
     for i in 1..=256 {
         assert_eq!(pass.next(&node, true), i < 256);
     }
@@ -1475,7 +1475,7 @@ impl Trace {
 mod tests {
     use super::*;
     use crate::scene3d::screen_lighting::{IndirectSettings, ReflectionSettings, ScreenSettings};
-    use xrack_runtime::{Node, Value};
+    use xrack_runtime::Node;
 
     #[test]
     fn a_door_invalidates_a_room_but_one_projectile_does_not_clear_an_army() {
@@ -1490,16 +1490,16 @@ mod tests {
         let mut node = Node::new("SceneView3D", None);
         let flags = SHADOW | GI | AO;
         assert!(!retained_world_sample(&node, true, flags));
-        node.set_property("cache-rendering", Value::Bool(true));
+        node.write_input("cache-rendering", true);
         assert!(retained_world_sample(&node, true, flags));
         assert!(!retained_world_sample(&node, false, flags));
         assert!(!retained_world_sample(&node, true, PATH));
         for name in ["temporal-aa", "ray-tracing"] {
-            node.set_property(name, Value::Bool(true));
+            node.write_input(name, true);
             assert!(!retained_world_sample(&node, true, flags));
-            node.set_property(name, Value::Bool(false));
+            node.write_input(name, false);
         }
-        node.set_property("progressive-aa", Value::Int(4));
+        node.write_input("progressive-aa", 4_i64);
         assert!(!retained_world_sample(&node, true, flags));
     }
     #[test]
@@ -1517,7 +1517,7 @@ mod tests {
                 assert_eq!(view_enabled(&node, mode, native, false), inherited);
                 assert!(!view_enabled(&node, mode, native, true));
                 for requested in [true, false] {
-                    node.set_property("ray-tracing", Value::Bool(requested));
+                    node.write_input("ray-tracing", requested);
                     for scene_only in [false, true] {
                         assert_eq!(
                             view_enabled(&node, mode, native, scene_only),
@@ -1532,19 +1532,19 @@ mod tests {
     #[test]
     fn raster_and_ray_effects_share_one_owner_per_channel() {
         let mut node = Node::new("SceneView3D", None);
-        node.set_property("screen-space-global-illumination", Value::Bool(true));
-        node.set_property("screen-space-reflections", Value::Bool(true));
+        node.write_input("screen-space-global-illumination", true);
+        node.write_input("screen-space-reflections", true);
         let screen = |n: &Node| ScreenSettings {
             indirect: IndirectSettings::from_node(n),
             reflection: ReflectionSettings::from_node(n),
         };
         let mut raster = RasterLighting::default();
         assert_eq!(raster.remaining(15, screen(&node), !0), 0);
-        node.set_property("ssgi-strength", Value::Float(0.));
+        node.write_input("ssgi-strength", 0.);
         assert_eq!(raster.remaining(15, screen(&node), !0), GI);
-        node.set_property("ssgi-occlusion", Value::Float(0.));
+        node.write_input("ssgi-occlusion", 0.);
         assert_eq!(raster.remaining(15, screen(&node), !0), GI | AO);
-        node.set_property("ssr-strength", Value::Float(0.));
+        node.write_input("ssr-strength", 0.);
         raster.occlusion = true;
         assert_eq!(raster.remaining(15, screen(&node), !0), GI | REFLECTION);
         assert_eq!(raster.remaining(15 | PATH, screen(&node), !0), PATH);
@@ -1626,13 +1626,11 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
         } else {
             (320, 180)
         };
-    view.properties
-        .insert("width", Length(f64::from(width)).into());
-    view.properties
-        .insert("height", Length(f64::from(height)).into());
-    view.properties.insert("model", Value::SceneObjects(model));
-    view.properties.insert("ray-tracing", Value::Bool(false));
-    scene.children.push(view);
+    view.write_input("width", Length(f64::from(width)));
+    view.write_input("height", Length(f64::from(height)));
+    view.write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
+    view.write_input("ray-tracing", false);
+    scene.push_child(view);
     #[cfg(windows)]
     let device = gpu.device.clone();
     let mut draw = |scene: &Node| {
@@ -1649,7 +1647,7 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
         info.backend, info.name
     );
     let base = draw(&scene)?.rgba;
-    scene.children[0].set_property("ray-tracing", Value::Bool(true));
+    scene.children_mut()[0].write_input("ray-tracing", true);
     for step in 0..4 {
         eprintln!("Path frame {step}, native query={native}");
         let pixels = draw(&scene)

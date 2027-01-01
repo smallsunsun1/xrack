@@ -4,7 +4,7 @@
 use super::super::shadow::{AtlasWrite, ShadowAtlas};
 use super::super::{occlusion::OcclusionFrame, render_world};
 use super::{OpaqueSurfaces, ScreenLighting};
-use crate::rdg::{Access, FrameGraph, Kind, Pipe, Plan, RecordedRegion, Resource};
+use crate::rdg::{Access, FrameGraph, Kind, PassKind, Pipe, Plan, RecordedRegion, Resource};
 use std::collections::{BTreeMap, VecDeque};
 use xrack_runtime::scene3d::forward_view::{Indirect, Pass, View};
 
@@ -225,8 +225,8 @@ impl Producers {
             }
             match pass {
                 Classify if !packets.clear.is_empty() => {
-                    graph.pass(
-                        "clear triangle masks",
+                    graph.builtin(
+                        PassKind::ClearTriangleMasks,
                         Pipe::Copy,
                         std::mem::take(&mut packets.clear),
                         false,
@@ -242,8 +242,8 @@ impl Producers {
                 && let Some((masks, start, _)) = grid
                 && let Some(lights) = uniform
             {
-                graph.pass(
-                    "clear cluster masks",
+                graph.builtin(
+                    PassKind::ClearClusterMasks,
                     Pipe::Copy,
                     [masks.all(Access::CopyDst)],
                     false,
@@ -268,14 +268,15 @@ impl Producers {
                     }));
                 }
             }
-            let label = format!("{pass:?}");
+            let kind = PassKind::View(*pass);
+            let label = kind.label();
             let token = graph.resource(format!("{label} ready"), Kind::Token, false);
             uses.push(token.all(Access::Write));
             let pipe = match pass {
                 Evaluate | Soften | Clusters | Classify | Prefix | Emit => Pipe::Compute,
                 _ => Pipe::Graphics,
             };
-            let index = graph.pass(label, pipe, uses, *pass == Forward);
+            let index = graph.builtin(kind, pipe, uses, *pass == Forward);
             if matches!(pass, World | Shadow) {
                 for &producer in &resident_ready {
                     graph.depends_on(index, producer)?;
@@ -286,8 +287,8 @@ impl Producers {
                 && let Some((masks, start, end)) = grid
                 && let Some(lights) = uniform
             {
-                graph.pass(
-                    "copy cluster masks",
+                graph.builtin(
+                    PassKind::CopyClusterMasks,
                     Pipe::Copy,
                     [
                         masks.all(Access::CopySrc),

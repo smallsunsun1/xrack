@@ -22,10 +22,7 @@ pub(crate) struct PlacedComponent {
 type Result<T> = std::result::Result<T, Diagnostic>;
 
 fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        span,
-        message: message.into(),
-    }
+    Diagnostic::new(span, message.into())
 }
 
 type SlotContents = BTreeMap<String, Vec<Member>>;
@@ -297,8 +294,9 @@ impl Placement<'_> {
         };
         let Some((definition, declarations)) = self.definitions.get(element.ty.as_str()) else {
             if !is_builtin(&element.ty) && supplied.is_some() {
-                return Err(error(
-                    element.span,
+                return Err(Diagnostic::unknown_component(
+                    element.type_span,
+                    &element.ty,
                     format!("unknown element or component `{}`", element.ty),
                 ));
             }

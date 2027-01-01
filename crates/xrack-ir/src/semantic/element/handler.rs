@@ -220,10 +220,8 @@ impl<'a> MemberContext<'a, '_> {
             event.parameters,
             xrack_syntax::item_schema::EventParameters::SceneDelegate
         ) {
-            let delegate = scene_repeater_delegate(members).ok_or_else(|| Diagnostic {
-                span: h.span,
-                message: "invalid Repeater3D delegate".into(),
-            })?;
+            let delegate = scene_repeater_delegate(members)
+                .ok_or_else(|| Diagnostic::new(h.span, "invalid Repeater3D delegate".into()))?;
             Some(builtins::scene_repeater_event_types(delegate))
         } else {
             None

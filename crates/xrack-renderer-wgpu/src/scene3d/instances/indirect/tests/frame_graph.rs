@@ -19,15 +19,24 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
     renderer.set_render_quality(crate::RenderQuality::Native);
     let mut scene = super::screen::lit_scene(WIDTH, HEIGHT, true)?;
     let style = |view: &mut Node, shade: u32| {
-        view.set_properties([
-            ("render-mode", Value::String("offscreen".into())),
-            ("cache-rendering", Value::Bool(true)),
-            ("scene-background", Value::Color(Color(shade))),
-            ("multisampling", Value::Bool(false)),
-            ("bloom", Value::Bool(true)),
-            ("lens-flare", Value::Bool(true)),
-            ("bloom-levels", Value::Int(4)),
-            ("lens-flare-blur-levels", Value::Int(2)),
+        view.write_inputs([
+            (
+                "render-mode",
+                xrack_runtime::PropertyValue::String(std::rc::Rc::new("offscreen".into())),
+            ),
+            ("cache-rendering", xrack_runtime::PropertyValue::Bool(true)),
+            (
+                "scene-background",
+                xrack_runtime::PropertyValue::Color(Color(shade)),
+            ),
+            ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
+            ("bloom", xrack_runtime::PropertyValue::Bool(true)),
+            ("lens-flare", xrack_runtime::PropertyValue::Bool(true)),
+            ("bloom-levels", xrack_runtime::PropertyValue::Int(4)),
+            (
+                "lens-flare-blur-levels",
+                xrack_runtime::PropertyValue::Int(2),
+            ),
         ]);
     };
     let fallback = d.create_texture(&wgpu::TextureDescriptor {
@@ -158,7 +167,7 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
     let mut leased = 0;
     for i in 0..6 {
         let shade = if i % 2 == 0 { 0x152f67ff } else { 0x944321ff };
-        style(&mut scene.children[0], shade);
+        style(&mut scene.children_mut()[0], shade);
         camera(&mut scene, i as f64 * 4.0 - 10., true);
         let policy = [
             QueuePolicy::Serial,

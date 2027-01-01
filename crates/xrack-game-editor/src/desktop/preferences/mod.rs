@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 use xrack_game::view::CameraPose;
-use xrack_runtime::{Component, LocaleContext};
+use xrack_runtime::{ComponentExt, LocaleContext};
 mod docks;
 mod track;
 

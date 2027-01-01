@@ -61,11 +61,11 @@ impl Display {
             }
             extent = extent.map(|n| n.div_ceil(2));
             let next = g.resource(format!("Bloom level {i}"), image(extent, HDR_FORMAT), false);
-            g.pass(
+            g.builtin(
                 if i == 0 {
-                    "Bloom extract"
+                    crate::rdg::PassKind::BloomExtract
                 } else {
-                    "Bloom reduce"
+                    crate::rdg::PassKind::BloomReduce
                 },
                 Pipe::Graphics,
                 [prior.all(Access::Sample), next.all(Access::Color)],
@@ -76,8 +76,8 @@ impl Display {
         }
         for i in (1..levels.len()).rev() {
             let load = self.mask & (1 << (i - 1)) != 0;
-            g.pass(
-                "Bloom expand",
+            g.builtin(
+                crate::rdg::PassKind::BloomExpand,
                 Pipe::Graphics,
                 [
                     levels[i].all(Access::Sample),
@@ -118,7 +118,12 @@ impl Display {
             uses.push(head.all(Access::Sample));
         }
         uses.push(fxaa.unwrap_or(target).all(Access::Color));
-        let _display_index = g.pass("display transform", Pipe::Graphics, uses, false);
+        let _display_index = g.builtin(
+            crate::rdg::PassKind::DisplayTransform,
+            Pipe::Graphics,
+            uses,
+            false,
+        );
         if let Some(input) = fxaa {
             g.pass(
                 "FXAA",

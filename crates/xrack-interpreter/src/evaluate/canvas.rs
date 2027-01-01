@@ -190,7 +190,11 @@ pub(super) fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::Ca
         text_outline_color: field!(row, "text-outline-color", Color),
         text_align: tag("text-align")?,
         text_baseline: tag("text-baseline")?,
-        source: scene_value(row.field("source")?.clone()),
+        source: match row.field("source")? {
+            Value::Image(image) => image.clone().into(),
+            Value::ImageAsset(asset) => asset.clone(),
+            _ => return None,
+        },
         natural_image_size: field!(row, "natural-image-size", Bool),
         pixel_data: field!(row, "pixel-data", TextureData2D),
         pixel_region: field!(row, "pixel-region", Bool),

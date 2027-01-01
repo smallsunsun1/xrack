@@ -728,7 +728,7 @@ fn refresh_analyses(
 ) -> io::Result<()> {
     // Each analysis records its transitive reads, including failed imports.
     let refreshed: Vec<_> = documents
-        .iter()
+        .iter_mut()
         .filter(|(uri, doc)| {
             changed.contains(*uri)
                 || paths
@@ -737,22 +737,18 @@ fn refresh_analyses(
                 || completion::file_path(uri)
                     .is_some_and(|path| paths.contains(&normalize_source_path(&path)))
         })
-        .map(|(uri, doc)| {
-            let workspace = completion::Workspace::new(
-                uri,
-                documents
-                    .iter()
-                    .map(|(uri, doc)| (uri.as_str(), doc.text.as_ref())),
-            );
-            (
-                uri.clone(),
-                analysis::reanalyze(uri, &doc.text, workspace.as_ref(), &doc.analysis.shaders),
-            )
-        })
+        .map(|(uri, doc)| (uri.clone(), std::mem::take(&mut doc.analysis)))
         .collect();
-    for (uri, analysis) in refreshed {
+    for (uri, previous) in refreshed {
+        let workspace = completion::Workspace::new(
+            &uri,
+            documents
+                .iter()
+                .map(|(key, doc)| (key.as_str(), doc.text.as_ref())),
+        );
+        let next = analysis::reanalyze(&uri, &documents[&uri].text, workspace.as_ref(), previous);
         if let Some(doc) = documents.get_mut(&uri) {
-            doc.analysis = analysis;
+            doc.analysis = next;
         }
     }
 

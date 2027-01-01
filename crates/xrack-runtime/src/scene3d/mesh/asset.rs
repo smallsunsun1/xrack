@@ -1,34 +1,8 @@
 //! Host mesh assets and import resource keys.
 
-use super::animation::MeshAsset;
-
-/// Import-time preparation for a mesh file. Both options default to false.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MeshImportOptions {
-    pub automatic_lod: bool,
-    pub lightmap_uv: bool,
-}
-
-impl MeshImportOptions {
-    pub fn from_operation(name: &str) -> Option<Self> {
-        Self::from_operation_kind(xrack_syntax::operation::OperationKind::parse(name))
-    }
-
-    pub fn from_operation_kind(name: xrack_syntax::operation::OperationKind) -> Option<Self> {
-        use xrack_syntax::operation::OperationKind;
-        let [automatic_lod, lightmap_uv] = match name {
-            OperationKind::MeshUrl => [false, false],
-            OperationKind::MeshLodUrl => [true, false],
-            OperationKind::MeshLightmapUrl => [false, true],
-            OperationKind::MeshLodLightmapUrl => [true, true],
-            _ => return None,
-        };
-        Some(Self {
-            automatic_lod,
-            lightmap_uv,
-        })
-    }
-}
+pub use super::options::{MeshImportOptions, mesh_resource_key};
+use super::{animation::MeshAsset, nodes::MeshNodeCatalog};
+use crate::{MeshMaterial3D, VecModel, scene3d::SceneMeshInputs};
 
 /// An immutable mesh supplied by a host at runtime. Clones share the prepared
 /// geometry and textures. The default is empty.
@@ -145,12 +119,32 @@ impl MeshAsset3D {
     }
 }
 
-pub fn mesh_resource_key(path: &str, options: MeshImportOptions) -> String {
-    let prefix = match (options.automatic_lod, options.lightmap_uv) {
-        (false, false) => "asset",
-        (true, false) => "asset-lod",
-        (false, true) => "asset-lightmap",
-        (true, true) => "asset-lod-lightmap",
-    };
-    format!("{prefix}:{path}")
+impl MeshNodeCatalog {
+    pub fn indices(&self, kind: &str) -> VecModel<i64> {
+        self.nodes(kind)
+            .map(|node| node.source_index)
+            .collect::<Vec<_>>()
+            .into()
+    }
+}
+#[doc(hidden)]
+pub fn prepare_imported_node_overrides<T: 'static, Edit>(
+    inputs: &SceneMeshInputs,
+    model: &VecModel<T>,
+    prepare: impl FnMut(&T) -> Edit,
+) -> Vec<Edit> {
+    inputs.remember(model);
+    model
+        .inspect_rows(0, super::animation::MAX_ANIMATION_NODES, prepare)
+        .1
+}
+
+impl MeshMaterial3D {
+    /// Texture roles present in the selected source material.
+    pub fn map_names(&self) -> VecModel<String> {
+        self.texture_roles()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+            .into()
+    }
 }

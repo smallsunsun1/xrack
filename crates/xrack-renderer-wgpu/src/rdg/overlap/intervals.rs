@@ -112,7 +112,6 @@ impl Interval {
         let base = offsets[index];
         let resolve = index + 1 == offsets.len();
         let d = &arena.device;
-        let passes = &arena.plan().passes;
         let mut first = heap::Encoder::new(d, timeline);
         let seeded = self.region.seeded();
         let primary_only = self.producers.is_empty();
@@ -203,6 +202,7 @@ impl Interval {
                 any(target_os = "windows", target_os = "linux")
             ))]
             {
+                let passes = &arena.plan().passes;
                 let prefix = first.finish();
                 let mut groups = Vec::with_capacity(self.region.joins.len());
                 let mut primary = None;

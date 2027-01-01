@@ -9,6 +9,7 @@ pub enum ScenePhase {
     Ready,
     Active,
     Suspended,
+    Failed,
     Unloading,
     Disposed,
 }
@@ -74,6 +75,7 @@ impl Lifecycle {
                 | (Ready, Active | Suspended)
                 | (Active, Suspended)
                 | (Suspended, Active)
+                | (Instantiated | Ready | Active | Suspended, Failed)
                 | (_, Unloading)
                 | (Unloading, Disposed)
         );

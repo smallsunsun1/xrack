@@ -8,7 +8,13 @@ _CargoNotices = provider(fields = ["files"])
 def preview_sdk_sources():
     native.filegroup(
         name = "preview_sdk_sources",
-        srcs = native.glob(["src/**"]) + native.glob(["LICENSE*"], allow_empty = True) + ["Cargo.toml"],
+        # The preview host builds the extracted workspace with Cargo.
+        # Include the declared host-side generators as well as runtime sources.
+        srcs = native.glob(["src/**"]) + native.glob([
+            "LICENSE*",
+            "build.rs",
+            "schema/**/*.rs",
+        ], allow_empty = True) + ["Cargo.toml"],
         visibility = ["//tools:__pkg__"],
     )
 

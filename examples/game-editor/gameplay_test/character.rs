@@ -259,7 +259,7 @@ fn character_sheet_configures_a_live_motor_and_preserves_jump_binding_on_rename(
 fn motor_sheet_uses_the_same_controls_and_localization_in_aot_and_interpreter()
 -> Result<(), Box<dyn std::error::Error>> {
     use studio_ui::{CharacterForm, Studio};
-    use xrack_runtime::{Component, LocaleContext, RecordValue};
+    use xrack_runtime::{LocaleContext, RecordValue};
     use xrack_testing::{Size, UiDriver};
     let path = "crates/xrack-game-editor/ui/studio.xr";
     let mut preview = xrack_compiler::prepare_preview(

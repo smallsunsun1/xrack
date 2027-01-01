@@ -1,8 +1,10 @@
 pub(crate) mod animation;
 pub(crate) mod arithmetic;
 pub(crate) mod callback;
+pub mod capabilities;
 pub(crate) mod delegate;
 pub(crate) mod dynamic_children;
+pub(crate) mod interface;
 pub(crate) mod localization;
 pub(crate) mod localized_number;
 pub(crate) mod model;
@@ -10,4 +12,5 @@ pub(crate) mod observation;
 pub(crate) mod property;
 pub(crate) mod record;
 pub(crate) mod repeat;
+pub(crate) mod routing;
 pub(crate) mod signal;

@@ -6,6 +6,13 @@
 
 template<class T> concept CountWritable = requires(T& ui) { ui.set_count(1); };
 static_assert(!CountWritable<probe::HostProbe>);
+template<class T> concept WritableRows = requires(T model, probe::SearchRow row) {
+    model.append(row);
+    model.remove(0);
+};
+static_assert(WritableRows<decltype(std::declval<probe::HostProbe>().model_rows())>);
+static_assert(!WritableRows<decltype(std::declval<probe::HostProbe>().model_row_view())>);
+static_assert(!std::is_copy_constructible_v<probe::HostProbe>);
 template<class T> concept CanOverrideSelect = requires { &T::on_select; };
 template<class T> concept CanInvokeSelected = requires { &T::invoke_selected; };
 static_assert(!CanOverrideSelect<probe::HostProbe> && !CanInvokeSelected<probe::HostProbe>);
@@ -146,6 +153,46 @@ void check_state_write_failures(std::string_view file) {
     }
 }
 
+void check_schedule(probe::HostProbe& ui) {
+    const xrack::Date leap{2028, 2, 29};
+    const xrack::Time alarm{23, 58, 59};
+    auto events = ui.model_schedule_events();
+    events.append(probe::Appointment{"Spring", {leap}, {9, 13}});
+    require(events.at(0).dates == std::vector<xrack::Date>{leap});
+    events.replace(0, probe::Appointment{"No dates", {}, {}});
+    require(ui.get_schedule_events().at(0).dates.empty());
+    ui.set_schedule_day(leap);
+    ui.set_schedule_alarm(alarm);
+    ui.set_schedule_scheme(xrack::ColorScheme::Dark);
+    require(ui.get_schedule_day() == leap);
+    require(ui.get_schedule_alarm() == alarm);
+    require(ui.get_schedule_scheme() == xrack::ColorScheme::Dark);
+    ui.set_schedule_holidays({leap, xrack::Date{}});
+    require(ui.get_schedule_count() == 2);
+    require(ui.get_schedule_holidays().at(0) == leap);
+    ui.set_schedule_holidays({});
+    require(ui.get_schedule_count() == 0 && ui.get_schedule_holidays().empty());
+    require(ui.invoke_schedule_next_day(leap) == leap);
+    ui.on_schedule_next_day([](xrack::Date d) {
+        return xrack::Date{d.year, 3, 1};
+    });
+    require(ui.invoke_schedule_next_day(leap) == xrack::Date{2028, 3, 1});
+    xrack::Date delivered;
+    auto sub = ui.connect_schedule_changed([&](xrack::Date day) { delivered = day; });
+    ui.invoke_schedule_confirm();
+    require(delivered == leap && sub.is_connected());
+    sub.disconnect();
+    bool bad = false;
+    try { ui.set_schedule_day({2027, 2, 29}); }
+    catch (const std::runtime_error&) { bad = true; }
+    require(bad && ui.get_schedule_day() == leap);
+    const auto empty = xrack::Codec<std::vector<int64_t>>::encode({});
+    bad = false;
+    try { (void)xrack::Codec<std::vector<xrack::Date>>::decode(empty.get()); }
+    catch (const std::runtime_error&) { bad = true; }
+    require(bad);
+}
+
 int main(int argc, char **argv) {
     try {
         require(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--embedded"));
@@ -154,6 +201,7 @@ int main(int argc, char **argv) {
         check_observation_lifetime(argv[1]);
         check_state_write_failures(argv[1]);
         probe::HostProbe ui(argv[1]);
+        check_schedule(ui);
         probe::SearchRow row{"XRack", {"Shenzhen", {"desktop", "UI"}}, 0.75};
         xrack::Point3D target{};
         auto aim = ui.connect_aimed([&](xrack::Point3D point) { target = point; });
@@ -173,8 +221,32 @@ int main(int argc, char **argv) {
         a.disconnect();
         ui.invoke_select(row, 5);
         require(total == 15 && !a.is_connected());
+        auto detached = probe::HostProbe(argv[1]).model_rows();
+        bool closed = false;
+        try { (void)detached.size(); }
+        catch (const std::runtime_error&) { closed = true; }
+        require(closed);
+        auto saved = ui.model_schedule_saved();
+        saved.append(row);
+        require(ui.get_schedule_saved().at(0).place.name == row.place.name);
+        const auto key = saved.key(0);
+        auto another = row;
+        another.label = "second";
+        saved.insert(0, another);
+        require(saved.index_of(key) == 1 && saved.at(0).label == "second");
+        saved.move(1, 0);
+        require(saved.index_of(key) == 0);
+        saved.replace(0, another);
+        require(saved.index_of(key) == 0 && saved.at(0).label == "second");
+        saved.remove(0);
+        require(!saved.index_of(key) && saved.size() == 1);
+        const auto last = saved.key(0);
+        ui.set_schedule_saved({});
+        require(saved.size() == 0 && !saved.index_of(last));
+        require(ui.get_count() == 0);
         ui.set_rows({row});
         require(ui.get_count() == 1);
+        require(ui.model_row_view().at(0).label == row.label);
         auto rows = ui.get_rows();
         require(rows[0].place.tags == row.place.tags);
         require(rows[0].label == row.label);

@@ -56,7 +56,7 @@ impl<'a> Generator<'a> {
         if action.is_some() {
             out.extend(quote! {
                 let #action_enabled = #action_enabled && #name.boolean("enabled", true);
-                #name.set_property("enabled", ::xrack_runtime::Value::Bool(#action_enabled));
+                #name.write_input(::xrack_runtime::PropertyId::ENABLED, #action_enabled);
             });
         }
         Ok(())
@@ -147,12 +147,7 @@ impl<'a> Generator<'a> {
                 let _trace=::xrack_runtime::update_profile::work("binding",#label,::core::option::Option::Some(#key));
                 #value
             });
-            let storage_key = property_key(key);
-            if binding_op == OperationKind::LayoutBind {
-                out.extend(quote!(#name.set_instance_layout_property(#storage_key, #value);));
-            } else {
-                out.extend(quote!(#name.set_property(#storage_key, #value);));
-            }
+            out.extend(scene_write(site, key, value));
             if self.use_visual_plan && binding.has_precompiled_path() {
                 let commands: String =
                     serde_json::from_str(self.operand(binding, 0)?.attr("value")?)
@@ -184,11 +179,10 @@ impl<'a> Generator<'a> {
                 "table-editor"
             };
             let value = self.visual_value(link, scope)?;
-            out.extend(
-                quote!(#name.set_property(#property, ::xrack_runtime::Value::from(#value));),
-            );
+            let flag = property_key(flag);
+            out.extend(scene_write(site, property, value));
             if element.attribute("delegate").is_none() {
-                out.extend(quote!(#name.set_property(#flag, ::xrack_runtime::Value::Bool(true));));
+                out.extend(quote!(#name.write_input(#flag, true);));
             }
         }
         let popup_value = element.item_kind().and_then(picker_value);
@@ -203,7 +197,7 @@ impl<'a> Generator<'a> {
                 let field = control_field(element_key(element)?, property);
                 out.extend(quote! {
                     if let Some(value) = self.__state.#field.explicit_value() {
-                        #name.set_property("edit-text", ::xrack_runtime::Value::String(value));
+                        #name.bind_field(::xrack_runtime::fields::combo_box::EDIT_TEXT, value);
                     }
                 });
                 continue;
@@ -213,9 +207,7 @@ impl<'a> Generator<'a> {
                 out.extend(quote!(#name.set_editable_styled_text(#value);));
                 continue;
             }
-            out.extend(quote! {
-                #name.set_property(#property, ::xrack_runtime::Value::from(#value));
-            });
+            out.extend(scene_write(site, property, value));
         }
         Ok(())
     }
@@ -235,11 +227,11 @@ impl<'a> Generator<'a> {
             }
             Plan::GameActions => {
                 let handle = focus_handle(element_key(element)?);
-                quote!(::xrack_runtime::Value::RecordList(
+                quote!(::xrack_runtime::PropertyValue::from(
                     self.__state.#handle.project_game_actions(&(#value), |row| (&row.action, &row.key))
                 ))
             }
-            Plan::TileStream => quote!(::xrack_runtime::Value::tile_stream(#value)),
+            Plan::TileStream => quote!(::xrack_runtime::PropertyValue::tile_stream(#value)),
             Plan::Geometry => self.emit_geometry_value(binding, value)?,
             Plan::ModelList => self.emit_model_list_value(binding, value, id)?,
             Plan::RandomInstances => self.emit_random_instances_value(binding, value)?,
@@ -247,17 +239,17 @@ impl<'a> Generator<'a> {
             Plan::Material => self.emit_material_value(binding, value, id)?,
             Plan::SceneModel => self.emit_scene_model_value(binding, value)?,
             Plan::PreloadModel => {
-                quote!(::xrack_runtime::Value::SceneObjects(#value))
+                quote!(::xrack_runtime::PropertyValue::SceneObjects(#value))
             }
-            Plan::PreloadMeshes => quote!(::xrack_runtime::Value::ScenePreloadMeshes(
+            Plan::PreloadMeshes => quote!(::xrack_runtime::PropertyValue::from(
                 __XR_SCENE_PROJECTIONS.with(|cache| cache.preload_meshes(&(#value), __xr_scene_mesh))
             )),
             Plan::PreloadTextures => self.emit_preload_textures_value(binding, value)?,
             Plan::Environment => {
-                quote!(::xrack_runtime::Value::SceneEnvironment(__xr_environment(&(#value))))
+                quote!(::xrack_runtime::PropertyValue::SceneEnvironment(__xr_environment(&(#value))))
             }
             Plan::SkyboxTexture => {
-                quote!(::xrack_runtime::Value::SceneCubemap(
+                quote!(::xrack_runtime::PropertyValue::SceneCubemap(
                     __xr_texture(&(#value)).and_then(::xrack_runtime::scene3d::TextureAsset3D::into_cubemap)
                 ))
             }
@@ -265,16 +257,16 @@ impl<'a> Generator<'a> {
             Plan::Lights => {
                 let ty = operand_type(binding).ok_or("missing 3D light type")?;
                 let lights = project_scene_lights(&value, self.scene_record_fields(&ty));
-                quote!(::xrack_runtime::Value::SceneLights(#lights))
+                quote!(::xrack_runtime::PropertyValue::SceneLights(#lights))
             }
             Plan::Emitters => {
                 let ty = operand_type(binding).ok_or("missing particle emitter model type")?;
                 let emitters =
                     project_particles(&value, self.scene_record_fields(&ty), self.records);
-                quote!(::xrack_runtime::Value::SceneParticleEmitters(#emitters))
+                quote!(::xrack_runtime::PropertyValue::SceneParticleEmitters(#emitters))
             }
             Plan::ParticleModels => quote!({
-                ::xrack_runtime::Value::SceneParticleInstanceModels(
+                ::xrack_runtime::PropertyValue::SceneParticleInstanceModels(
                     __XR_SCENE_PROJECTIONS.with(|cache| cache.particle_instance_models(
                         &(#value),
                         |link| ::core::option::Option::Some((link.emitter.clone(), link.model.clone())),
@@ -284,16 +276,16 @@ impl<'a> Generator<'a> {
             Plan::Affectors => {
                 let ty = operand_type(binding).ok_or("missing particle affector model type")?;
                 let affectors = project_particle_affectors(&value, self.scene_record_fields(&ty));
-                quote!(::xrack_runtime::Value::SceneParticleAffectors(#affectors))
+                quote!(::xrack_runtime::PropertyValue::SceneParticleAffectors(#affectors))
             }
             Plan::EmissionTrack => {
                 let ty = operand_type(binding).ok_or("missing emission track schema")?;
                 let track =
                     crate::particles::project_birth_keys(&value, self.scene_record_fields(&ty));
-                quote!(::xrack_runtime::Value::SceneParticleTrack(#track))
+                quote!(::xrack_runtime::PropertyValue::from(#track))
             }
             Plan::PathPoints => quote!(
-                ::xrack_runtime::Value::ScenePathPoints(
+                ::xrack_runtime::PropertyValue::from(
                     ::xrack_runtime::scene3d::ScenePathPoints::from_model(
                         &(#value), |row| ::core::option::Option::Some(row.position),
                     ),
@@ -303,13 +295,13 @@ impl<'a> Generator<'a> {
             Plan::FogVolumes => {
                 let ty = operand_type(binding).ok_or("missing fog volume model type")?;
                 let volumes = project_fog_volumes(&value, self.scene_record_fields(&ty));
-                quote!(::xrack_runtime::Value::SceneFogVolumes(#volumes))
+                quote!(::xrack_runtime::PropertyValue::SceneFogVolumes(#volumes))
             }
             Plan::Captures => {
                 let ty = operand_type(binding).ok_or("missing scene capture list type")?;
                 let captures =
                     project_scene_captures(&value, self.scene_record_fields(&ty), self.records);
-                quote!(::xrack_runtime::Value::SceneCaptures(#captures))
+                quote!(::xrack_runtime::PropertyValue::SceneCaptures(#captures))
             }
             Plan::Uniforms => self.emit_uniforms_value(binding, value)?,
             Plan::RenderModels => self.emit_render_models_value(binding, value)?,
@@ -317,14 +309,14 @@ impl<'a> Generator<'a> {
                 let ty = operand_type(binding).ok_or("missing 3D effect pass list type")?;
                 let effects =
                     project_scene_effects(&value, self.scene_record_fields(&ty), self.records);
-                quote!(::xrack_runtime::Value::SceneEffects(#effects))
+                quote!(::xrack_runtime::PropertyValue::SceneEffects(#effects))
             }
             Plan::Reflections => {
                 let ty = operand_type(binding).ok_or("missing reflection probe model type")?;
                 let probes = project_reflections(&value, self.scene_record_fields(&ty));
-                quote!(::xrack_runtime::Value::SceneReflections(#probes))
+                quote!(::xrack_runtime::PropertyValue::SceneReflections(#probes))
             }
-            Plan::Direct => quote!(::xrack_runtime::Value::from(#value)),
+            Plan::Direct => value,
         })
     }
     fn emit_geometry_value(
@@ -343,7 +335,7 @@ impl<'a> Generator<'a> {
         Ok(quote!({
             let __geometry = #value;
             let mesh_inputs = &::xrack_runtime::scene3d::SceneMeshInputs::default();
-            ::xrack_runtime::Value::SpatialGeometry(
+            ::xrack_runtime::PropertyValue::from(
                 (#geometry).and_then(::xrack_runtime::scene3d::SceneGeometryInput::into_spatial)
             )
         }))
@@ -382,7 +374,7 @@ impl<'a> Generator<'a> {
         };
         Ok(quote!({
             let mesh_inputs = &::xrack_runtime::scene3d::SceneMeshInputs::default();
-            ::xrack_runtime::Value::#variant(#prepared)
+            ::xrack_runtime::PropertyValue::#variant(#prepared)
         }))
     }
 
@@ -399,7 +391,7 @@ impl<'a> Generator<'a> {
             .get(record.as_ref())
             .ok_or("unknown Model3D random instance settings")?;
         let random = project_random_instances(value, schema, self.records);
-        Ok(quote!(::xrack_runtime::Value::InstanceTable3D(
+        Ok(quote!(::xrack_runtime::PropertyValue::from(
             ::xrack_runtime::InstanceTable3D::from_random(#random)
         )))
     }
@@ -441,7 +433,7 @@ impl<'a> Generator<'a> {
         let record = record.as_ref();
         Ok(quote!({
             let __record = #value;
-            ::xrack_runtime::Value::Record(::xrack_runtime::RecordValue::new(
+            ::xrack_runtime::PropertyValue::from(::xrack_runtime::RecordValue::new(
                 #record, ::std::collections::BTreeMap::from([#(#fields),*])
             ))
         }))
@@ -457,7 +449,7 @@ impl<'a> Generator<'a> {
         Ok(if id == Prop::MATERIAL {
             let style = project_scene_material_value(quote!(&(#value)), &ty, self.records)
                 .ok_or("invalid 3D material binding type")?;
-            quote!(::xrack_runtime::Value::SpatialMaterial((#style).map(::std::sync::Arc::new)))
+            quote!(::xrack_runtime::PropertyValue::SpatialMaterial((#style).map(::std::sync::Arc::new)))
         } else {
             let Type::Record(record) = ty else {
                 return Err("missing Model3D material slots record".into());
@@ -470,7 +462,7 @@ impl<'a> Generator<'a> {
             quote!({
                 let __palette = #value;
                 let __slots: ::std::vec::Vec<::xrack_runtime::scene3d::SceneMaterialBinding> = #slots;
-                ::xrack_runtime::Value::SpatialMaterialSlots(__slots.into())
+                ::xrack_runtime::PropertyValue::SpatialMaterialSlots(__slots.into())
             })
         })
     }
@@ -482,7 +474,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let ty = operand_type(binding).ok_or("missing 3D model type")?;
         Ok(if ty == Type::SceneModel3D {
-            quote!(::xrack_runtime::Value::SceneObjects(#value))
+            quote!(::xrack_runtime::PropertyValue::SceneObjects(#value))
         } else {
             let objects = project_scene_objects(
                 &value,
@@ -493,7 +485,7 @@ impl<'a> Generator<'a> {
                 false,
                 false,
             );
-            quote!(::xrack_runtime::Value::SceneObjects(#objects))
+            quote!(::xrack_runtime::PropertyValue::SceneObjects(#objects))
         })
     }
 
@@ -510,7 +502,7 @@ impl<'a> Generator<'a> {
             quote!(::core::primitive::usize::MAX),
             true,
         );
-        Ok(quote!(::xrack_runtime::Value::ScenePreloadTextures(
+        Ok(quote!(::xrack_runtime::PropertyValue::ScenePreloadTextures(
             ::xrack_runtime::scene_effect::PreloadTextures::new(#inputs)
         )))
     }
@@ -563,7 +555,7 @@ impl<'a> Generator<'a> {
         }
         let record = record.as_ref();
         let prepare = if id == Prop::SCISSOR_RECT {
-            quote!(::xrack_runtime::Value::Record(__record))
+            quote!(::xrack_runtime::PropertyValue::from(__record))
         } else {
             let textures = schema
                 .iter()
@@ -611,7 +603,7 @@ impl<'a> Generator<'a> {
             quote!(::core::option::Option::None)
         };
         Ok(quote!({
-            ::xrack_runtime::Value::SceneSectionPlanes(
+            ::xrack_runtime::PropertyValue::SceneSectionPlanes(
                 ::std::sync::Arc::new(::xrack_runtime::scene3d::SectionPlanes::from_model(
                     &(#value),
                     |plane| ::core::option::Option::Some((plane.point, plane.normal, #color)),
@@ -634,7 +626,7 @@ impl<'a> Generator<'a> {
             .ok_or("unknown shader uniform record")?;
         if !fields.iter().any(|f| matches!(f.ty, Type::RecordList(_))) {
             let uniforms = project_shader_uniform_record(&record, fields, &value);
-            return Ok(quote!(::xrack_runtime::Value::Record(#uniforms)));
+            return Ok(quote!(::xrack_runtime::PropertyValue::from(#uniforms)));
         }
         // Material tables use flat typed rows. Project row values with the
         // same scalar conversions used for a standalone uniform record.
@@ -663,7 +655,7 @@ impl<'a> Generator<'a> {
         let record_name = record.as_ref();
         Ok(quote!({
             let __source=#value;
-            ::xrack_runtime::Value::Record(::xrack_runtime::RecordValue::new(
+            ::xrack_runtime::PropertyValue::from(::xrack_runtime::RecordValue::new(
                 #record_name,::std::collections::BTreeMap::from([#(#members),*])
             ))
         }))
@@ -682,6 +674,6 @@ impl<'a> Generator<'a> {
             .get(record.as_ref())
             .ok_or("missing viewport model selection record")?;
         let selection = project_model_selection(fields, &value, quote!(1.0));
-        Ok(quote!(::xrack_runtime::Value::SceneRenderModels(#selection)))
+        Ok(quote!(::xrack_runtime::PropertyValue::from(#selection)))
     }
 }

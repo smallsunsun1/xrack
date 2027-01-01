@@ -1,6 +1,6 @@
 use crate::*;
 use std::cell::Cell;
-use xrack_runtime::Component;
+use xrack_runtime::{Component, ComponentExt};
 
 fn compile(source: &str) -> xrack_mlir::Module {
     let document = xrack_parser::parse(source).unwrap();
@@ -667,18 +667,19 @@ fn virtual_delegate_retains_local_state_and_rejects_replaced_rows() {
 
     let viewport = |ui: &Instance, index| {
         let mut scene = ui.try_render().unwrap().as_ref().clone();
-        let list = &mut scene.children[0];
+        let list = &mut scene.children_mut()[0];
         list.list_view_mut().metrics.as_mut().unwrap().first_row = index;
-        list.children = ui
-            .list_rows(&[0], index..index + 1)
-            .into_iter()
-            .map(|delegate| {
-                let mut row = Node::new("ListRow", None);
-                row.row_key = delegate.row_key;
-                row.children.push(delegate);
-                row
-            })
-            .collect();
+        list.set_children(
+            ui.list_rows(&[0], index..index + 1)
+                .into_iter()
+                .map(|delegate| {
+                    let mut row = Node::new("ListRow", None);
+                    row.set_row_key(delegate.row_key);
+                    row.push_child(delegate);
+                    row
+                })
+                .collect(),
+        );
         scene
     };
 
@@ -783,16 +784,17 @@ fn record_row_links_update_only_the_live_nested_field() {
         .unwrap();
     let viewport = |ui: &Instance| {
         let mut scene = ui.try_render().unwrap().as_ref().clone();
-        scene.children[0].children = ui
-            .list_rows(&[0], 0..2)
-            .into_iter()
-            .map(|delegate| {
-                let mut row = Node::new("ListRow", None);
-                row.row_key = delegate.row_key;
-                row.children.push(delegate);
-                row
-            })
-            .collect();
+        scene.children_mut()[0].set_children(
+            ui.list_rows(&[0], 0..2)
+                .into_iter()
+                .map(|delegate| {
+                    let mut row = Node::new("ListRow", None);
+                    row.set_row_key(delegate.row_key);
+                    row.push_child(delegate);
+                    row
+                })
+                .collect(),
+        );
         scene
     };
     let snapshot = viewport(&ui);
@@ -850,9 +852,9 @@ fn record_field_forwards_to_the_editable_component_input() {
     let mut scene = ui.try_render().unwrap().as_ref().clone();
     let delegate = ui.list_rows(&[0], 0..1).pop().unwrap();
     let mut row = Node::new("ListRow", None);
-    row.row_key = delegate.row_key;
-    row.children.push(delegate);
-    scene.children[0].children.push(row);
+    row.set_row_key(delegate.row_key);
+    row.push_child(delegate);
+    scene.children_mut()[0].push_child(row);
     assert!(ui.edit_at(&scene, &[0, 0, 0], "after".to_owned()));
     let Value::RecordList(records) = ui.get("records").unwrap() else {
         unreachable!()

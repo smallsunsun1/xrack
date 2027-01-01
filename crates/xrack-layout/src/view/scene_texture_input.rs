@@ -5,7 +5,7 @@ use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, FIRST_SCENE_TOUCH_FINGER_ID, GeometryTarget, KeyModifiers, Length, Node, Point2D,
     PointerButton, PointerEvent, PointerEventKind, RangeAction, RangePositionHandle, SceneFeature,
-    SceneTouchKind, SceneTouchRequest, Value,
+    SceneTouchKind, SceneTouchRequest,
     scene3d::{
         SCENE_PANEL_SOURCE_PREFIX, SceneInputView, SceneItemSource, SceneItemTexture,
         SceneTextureHit, SceneTextureMapping, SceneTextureSources, SceneTextureSurface,
@@ -185,7 +185,7 @@ fn geometry_uses_source(
     visible_only: bool,
     surface: Option<&SceneTextureSurface>,
 ) -> bool {
-    let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = node.properties.get("model") else {
         return false;
     };
     let camera = input.lod_camera();
@@ -232,7 +232,10 @@ pub fn scene_texture_source_active(
         }
         if node.kind == ItemKind::SceneView3D
             && node.boolean("texture-input", false)
-            && matches!(node.properties.get("model"), Some(Value::SceneObjects(_)))
+            && matches!(
+                node.properties.get("model"),
+                Some(xrack_runtime::PropertyRef::SceneObjects(_))
+            )
             && let Some(input) = SceneInputView::for_view(
                 node,
                 [item.bounds.width.into(), item.bounds.height.into()],
@@ -480,7 +483,9 @@ impl TouchContext<'_> {
             if matches!(kind, SceneTouchKind::TextureHit(_)) {
                 return None;
             }
-            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+                view.properties.get("model")
+            else {
                 return None;
             };
             let row = model.resolve_node(reference);

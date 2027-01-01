@@ -28,12 +28,18 @@ fn shared_highlight_screen_handoff() -> Result<()> {
             .select_highlights(&r.device, &r.queue, Some(true));
     }
     let mut root = super::screen::reflective_scene(640, 360)?;
-    root.children[0].set_properties([
-        ("ambient-occlusion", Value::Bool(false)),
-        ("bloom", Value::Bool(true)),
-        ("lens-flare", Value::Bool(true)),
-        ("bloom-threshold", Value::Float(0.2)),
-        ("lens-flare-threshold", Value::Float(0.48)),
+    root.children_mut()[0].write_inputs([
+        (
+            "ambient-occlusion",
+            xrack_runtime::PropertyValue::Bool(false),
+        ),
+        ("bloom", xrack_runtime::PropertyValue::Bool(true)),
+        ("lens-flare", xrack_runtime::PropertyValue::Bool(true)),
+        ("bloom-threshold", xrack_runtime::PropertyValue::Float(0.2)),
+        (
+            "lens-flare-threshold",
+            xrack_runtime::PropertyValue::Float(0.48),
+        ),
     ]);
     let mut saved = 0;
     for (i, (scale, pairs, ms, retain)) in [
@@ -49,11 +55,14 @@ fn shared_highlight_screen_handoff() -> Result<()> {
     {
         TEST_PAIRS.set(pairs);
         camera(&mut root, i as f64 * 0.3, true);
-        root.children[0].set_properties([
-            ("ssgi-scale", Value::Float(scale)),
-            ("ssr-scale", Value::Float(scale)),
-            ("multisampling", Value::Bool(ms)),
-            ("cache-rendering", Value::Bool(retain)),
+        root.children_mut()[0].write_inputs([
+            ("ssgi-scale", xrack_runtime::PropertyValue::Float(scale)),
+            ("ssr-scale", xrack_runtime::PropertyValue::Float(scale)),
+            ("multisampling", xrack_runtime::PropertyValue::Bool(ms)),
+            (
+                "cache-rendering",
+                xrack_runtime::PropertyValue::Bool(retain),
+            ),
         ]);
         let mut reference = None;
         for (idx, r) in renderers.iter_mut().enumerate() {
@@ -173,19 +182,19 @@ fn compare_highlights(paired: bool, pairs: usize) -> Result<()> {
     };
     let mut root = scene(360, false);
     let input = Interaction::default();
-    root.children[0].set_properties([
+    root.children_mut()[0].write_inputs([
         ("width", Length(width as f64).into()),
         ("height", Length(height as f64).into()),
-        ("bloom", Value::Bool(true)),
-        ("lens-flare", Value::Bool(true)),
-        ("bloom-threshold", Value::Float(0.2)),
+        ("bloom", xrack_runtime::PropertyValue::Bool(true)),
+        ("lens-flare", xrack_runtime::PropertyValue::Bool(true)),
+        ("bloom-threshold", xrack_runtime::PropertyValue::Float(0.2)),
         (
             "lens-flare-threshold",
-            Value::Float(if paired { 0.48 } else { 0.2 }),
+            xrack_runtime::PropertyValue::Float(if paired { 0.48 } else { 0.2 }),
         ),
-        ("shadows", Value::Bool(false)),
-        ("ray-tracing", Value::Bool(false)),
-        ("cache-rendering", Value::Bool(false)),
+        ("shadows", xrack_runtime::PropertyValue::Bool(false)),
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(false)),
+        ("cache-rendering", xrack_runtime::PropertyValue::Bool(false)),
     ]);
     for (i, e) in engines.iter_mut().enumerate() {
         e.set_render_quality(crate::RenderQuality::Native);
@@ -194,9 +203,12 @@ fn compare_highlights(paired: bool, pairs: usize) -> Result<()> {
             .select_highlights(&e.device, &e.queue, Some(i != 0 || pairs > 0));
     }
     for (glow, flare) in [(3, 5), (4, 1), (4, 4), (5, 3)] {
-        root.children[0].set_properties([
-            ("bloom-levels", Value::Int(glow)),
-            ("lens-flare-blur-levels", Value::Int(flare)),
+        root.children_mut()[0].write_inputs([
+            ("bloom-levels", xrack_runtime::PropertyValue::Int(glow)),
+            (
+                "lens-flare-blur-levels",
+                xrack_runtime::PropertyValue::Int(flare),
+            ),
         ]);
         let images = [0usize, 1].map(|i| {
             TEST_PAIRS.set(i * pairs);
@@ -216,24 +228,33 @@ fn compare_highlights(paired: bool, pairs: usize) -> Result<()> {
             (333, 174, 63, 0.0, true),
             (width, height, 31, -1., false),
         ] {
-            root.children[0].set_properties([
+            root.children_mut()[0].write_inputs([
                 ("width", Length(w as f64).into()),
                 ("height", Length(h as f64).into()),
-                ("bloom-level-mask", Value::Int(mask)),
-                ("bloom-high-quality", Value::Bool(high)),
-                ("lens-flare-bloom-bias", Value::Float(bias)),
+                ("bloom-level-mask", xrack_runtime::PropertyValue::Int(mask)),
+                (
+                    "bloom-high-quality",
+                    xrack_runtime::PropertyValue::Bool(high),
+                ),
+                (
+                    "lens-flare-bloom-bias",
+                    xrack_runtime::PropertyValue::Float(bias),
+                ),
                 (
                     "bloom-soft-knee",
-                    Value::Float(if high { 0.1 } else { 0.5 }),
+                    xrack_runtime::PropertyValue::Float(if high { 0.1 } else { 0.5 }),
                 ),
-                ("bloom-bleed", Value::Float(if high { 0.3 } else { 0.0 })),
+                (
+                    "bloom-bleed",
+                    xrack_runtime::PropertyValue::Float(if high { 0.3 } else { 0.0 }),
+                ),
                 (
                     "bloom-hdr-max",
-                    Value::Float(if high { 2.3 } else { 65504.0 }),
+                    xrack_runtime::PropertyValue::Float(if high { 2.3 } else { 65504.0 }),
                 ),
                 (
                     "lens-flare-bloom-scale",
-                    Value::Float(if high { 1.3 } else { 1.0 }),
+                    xrack_runtime::PropertyValue::Float(if high { 1.3 } else { 1.0 }),
                 ),
             ]);
             let [a, b] = [0usize, 1].map(|i| {
@@ -380,16 +401,22 @@ fn joint_scene(ao: bool) -> Result<()> {
     let input = Interaction::default();
     let (w, h) = (640, 360);
     let mut root = super::screen::reflective_scene(w, h)?;
-    root.children[0].set_properties([
-        ("ambient-occlusion", Value::Bool(ao)),
-        ("ao-softness", Value::Float(10.)),
-        ("ssgi-scale", Value::Float(0.5)),
-        ("ssgi-occlusion", Value::Float(if ao { 0. } else { 0.5 })),
-        ("bloom", Value::Bool(true)),
-        ("lens-flare", Value::Bool(true)),
-        ("bloom-threshold", Value::Float(0.2)),
-        ("lens-flare-threshold", Value::Float(0.48)),
-        ("multisampling", Value::Bool(false)),
+    root.children_mut()[0].write_inputs([
+        ("ambient-occlusion", xrack_runtime::PropertyValue::Bool(ao)),
+        ("ao-softness", xrack_runtime::PropertyValue::Float(10.)),
+        ("ssgi-scale", xrack_runtime::PropertyValue::Float(0.5)),
+        (
+            "ssgi-occlusion",
+            xrack_runtime::PropertyValue::Float(if ao { 0. } else { 0.5 }),
+        ),
+        ("bloom", xrack_runtime::PropertyValue::Bool(true)),
+        ("lens-flare", xrack_runtime::PropertyValue::Bool(true)),
+        ("bloom-threshold", xrack_runtime::PropertyValue::Float(0.2)),
+        (
+            "lens-flare-threshold",
+            xrack_runtime::PropertyValue::Float(0.48),
+        ),
+        ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
     ]);
     let family = if ao {
         "AO + screen lighting + Bloom"
@@ -565,11 +592,17 @@ fn shared_ao_filter() -> Result<()> {
     }
     let scene = |w, h| -> Result<Node> {
         let mut root = super::screen::reflective_scene(w, h)?;
-        root.children[0].set_properties([
-            ("screen-space-global-illumination", Value::Bool(false)),
-            ("screen-space-reflections", Value::Bool(false)),
-            ("multisampling", Value::Bool(false)),
-            ("ao-softness", Value::Float(10.)),
+        root.children_mut()[0].write_inputs([
+            (
+                "screen-space-global-illumination",
+                xrack_runtime::PropertyValue::Bool(false),
+            ),
+            (
+                "screen-space-reflections",
+                xrack_runtime::PropertyValue::Bool(false),
+            ),
+            ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
+            ("ao-softness", xrack_runtime::PropertyValue::Float(10.)),
         ]);
         Ok(root)
     };
@@ -589,7 +622,7 @@ fn shared_ao_filter() -> Result<()> {
     .enumerate()
     {
         camera(&mut root, angle, true);
-        root.children[0].set_property("ao-softness", Value::Float(softness));
+        root.children_mut()[0].write_input("ao-softness", softness);
         let mut images = vec![];
         for (i, r) in renderers.iter_mut().enumerate() {
             TEST_BATCH.set(Some(i == 1));
@@ -721,8 +754,7 @@ fn rdg_forward_capture_request_includes_the_actual_window_and_snapshot() -> Resu
     use xrack_layout::{Size, StackTransitions};
     let mut r = setup()?;
     let (mut root, target) = linked_scene(&r, 640, 360, true, false, true)?;
-    root.children
-        .push(Node::new("Rectangle", Some("rdg-inspector".into())));
+    root.push_child(Node::new("Rectangle", Some("rdg-inspector".into())));
     let input = Interaction::default();
     let mut shot = crate::rdg::CaptureRequest::next("rdg-inspector");
     r.snapshot(&root, 640, 360, 1., &input)?;
@@ -933,9 +965,9 @@ fn rdg_forward_memory_worker_tracks_two_views_and_the_compute_budget() -> Result
     let (mut root, target) = linked_scene(&r, w, h, true, false, true)?;
     for index in 0..3 {
         let lights = super::compiler::scene_lights_at(19. + index as f64);
-        for view in &mut root.children[..2] {
-            view.set_property("lights", lights.clone());
-            view.set_property("camera-yaw", Value::Float(index as f64 * 1.3));
+        for view in &mut root.children_mut()[..2] {
+            view.write_input("lights", lights.clone());
+            view.write_input("camera-yaw", index as f64 * 1.3);
         }
         let layout =
             Rc::new(reference.layout_with_input(&root, Size::new(w as f32, h as f32), &input));
@@ -1133,14 +1165,16 @@ fn rdg_forward_triangle_visibility_overlaps_the_depth_branch() -> Result<()> {
         RenderFeature::geometry_group(TrianglePath::Hybrid, false),
     )?;
     let (mut root, _) = linked_scene(&candidate, 640, 360, false, false, true)?;
-    root.children[0].set_properties([
+    root.children_mut()[0].write_inputs([
         (
             "render-extensions",
-            Value::StringList(vec!["rdg/triangle-queue".into()]),
+            xrack_runtime::PropertyValue::StringList(std::rc::Rc::new(vec![
+                "rdg/triangle-queue".into(),
+            ])),
         ),
         ("model", single_triangle()?),
-        ("frustum-culling", Value::Bool(false)),
-        ("ray-tracing", Value::Bool(false)),
+        ("frustum-culling", xrack_runtime::PropertyValue::Bool(false)),
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(false)),
     ]);
     let mut reference = setup()?;
     candidate.set_scene_queue_policy(QueuePolicy::Overlap);
@@ -1197,42 +1231,54 @@ fn linked_scene(
         view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
     });
     let mut root = super::screen::lit_scene(w, h, true)?;
-    root.children[0].set_properties([
+    root.children_mut()[0].write_inputs([
         ("lights", super::compiler::scene_lights()),
-        ("shadow-map-size", Value::Int(512)),
-        ("scene-hdr", Value::Bool(true)),
-        ("ssgi-occlusion", Value::Float(0.)),
-        ("ao-softness", Value::Float(10.)),
-        ("scene-brightness", Value::Float(0.86)),
-        ("scene-exposure", Value::Float(1.15)),
-        ("bloom", Value::Bool(true)),
-        ("lens-flare", Value::Bool(false)),
-        ("fxaa", Value::Bool(false)),
-        ("multisampling", Value::Bool(false)),
+        ("shadow-map-size", xrack_runtime::PropertyValue::Int(512)),
+        ("scene-hdr", xrack_runtime::PropertyValue::Bool(true)),
+        ("ssgi-occlusion", xrack_runtime::PropertyValue::Float(0.)),
+        ("ao-softness", xrack_runtime::PropertyValue::Float(10.)),
+        (
+            "scene-brightness",
+            xrack_runtime::PropertyValue::Float(0.86),
+        ),
+        ("scene-exposure", xrack_runtime::PropertyValue::Float(1.15)),
+        ("bloom", xrack_runtime::PropertyValue::Bool(true)),
+        ("lens-flare", xrack_runtime::PropertyValue::Bool(false)),
+        ("fxaa", xrack_runtime::PropertyValue::Bool(false)),
+        ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
     ]);
     if plain {
-        root.children[0].set_properties([
-            ("screen-space-reflections", Value::Bool(false)),
-            ("screen-space-global-illumination", Value::Bool(false)),
-            ("scene-hdr", Value::Bool(hdr)),
-            ("scene-brightness", Value::Float(if hdr { 0.9 } else { 1. })),
-            ("scene-exposure", Value::Float(1.)),
-            ("bloom", Value::Bool(false)),
+        root.children_mut()[0].write_inputs([
+            (
+                "screen-space-reflections",
+                xrack_runtime::PropertyValue::Bool(false),
+            ),
+            (
+                "screen-space-global-illumination",
+                xrack_runtime::PropertyValue::Bool(false),
+            ),
+            ("scene-hdr", xrack_runtime::PropertyValue::Bool(hdr)),
+            (
+                "scene-brightness",
+                xrack_runtime::PropertyValue::Float(if hdr { 0.9 } else { 1. }),
+            ),
+            ("scene-exposure", xrack_runtime::PropertyValue::Float(1.)),
+            ("bloom", xrack_runtime::PropertyValue::Bool(false)),
         ]);
     }
     if pair {
-        root.children[0].set_property("width", Length(w as f64 * 0.5).into());
+        root.children_mut()[0].write_input("width", Length(w as f64 * 0.5));
         let mut second = root.children[0].clone();
-        second.set_property("x", Length(w as f64 * 0.5).into());
-        second.set_property("camera-yaw", Value::Float(-8.));
-        second.set_property("scene-exposure", Value::Float(0.85));
-        root.children.push(second);
+        second.write_input("x", Length(w as f64 * 0.5));
+        second.write_input("camera-yaw", -8.);
+        second.write_input("scene-exposure", 0.85);
+        root.push_child(second);
     }
     let mut overlay = Node::new("Rectangle", None);
-    overlay.set_property("width", Length(48.).into());
-    overlay.set_property("height", Length(32.).into());
-    overlay.set_property("color", Value::Color(Color(0x4070d0ff)));
-    root.children.push(overlay);
+    overlay.write_input("width", Length(48.));
+    overlay.write_input("height", Length(32.));
+    overlay.write_input("color", Color(0x4070d0ff));
+    root.push_child(overlay);
     camera(&mut root, 2., true);
 
     Ok((root, target))
@@ -1287,14 +1333,17 @@ fn rdg_benchmark_scene_recording() -> Result<()> {
     let motion = policies.map(|policy| {
         arms[0].set_scene_queue_policy(QueuePolicy::Serial);
         arms[1].set_scene_queue_policy(policy);
-        for view in &mut root.children[..2] {
-            view.set_properties([
-                ("shadows", Value::Bool(true)),
-                ("ambient-occlusion", Value::Bool(true)),
-                ("shadow-map-size", Value::Int(1024)),
-                ("ao-sample-rate", Value::Int(4)),
-                ("cache-rendering", Value::Bool(false)),
-                ("ray-tracing", Value::Bool(false)),
+        for view in &mut root.children_mut()[..2] {
+            view.write_inputs([
+                ("shadows", xrack_runtime::PropertyValue::Bool(true)),
+                (
+                    "ambient-occlusion",
+                    xrack_runtime::PropertyValue::Bool(true),
+                ),
+                ("shadow-map-size", xrack_runtime::PropertyValue::Int(1024)),
+                ("ao-sample-rate", xrack_runtime::PropertyValue::Int(4)),
+                ("cache-rendering", xrack_runtime::PropertyValue::Bool(false)),
+                ("ray-tracing", xrack_runtime::PropertyValue::Bool(false)),
             ]);
         }
         moving_ao_scene(w, h).1
@@ -1321,12 +1370,12 @@ fn rdg_benchmark_scene_recording() -> Result<()> {
             camera(&mut root, (i % 12) as f64 * 0.4 + 1.0, true);
             if let Some(models) = &motion {
                 let lights = super::compiler::scene_lights_at(5.0 + (i % 128) as f64 * 0.27);
-                for view in &mut root.children[..2] {
-                    view.set_property("model", models[i % 2].clone());
-                    view.set_property("lights", lights.clone());
+                for view in &mut root.children_mut()[..2] {
+                    view.write_input("model", models[i % 2].clone());
+                    view.write_input("lights", lights.clone());
                 }
             }
-            root.children[1].set_property("camera-yaw", Value::Float(-8. - (i % 12) as f64 * 0.35));
+            root.children_mut()[1].write_input("camera-yaw", -8. - (i % 12) as f64 * 0.35);
             let layout =
                 Rc::new(arms[0].layout_with_input(&root, Size::new(w as f32, h as f32), &input));
             let mut pair = [[0u64; 5]; 2];
@@ -1813,13 +1862,19 @@ fn single_pyramid_fixture(width: u32, height: u32) -> Result<([Renderer; 2], Nod
         r.scene3d.screen_lighting.force_shared_trace = Some(true);
     }
     let mut root = super::screen::reflective_scene(width, height)?;
-    root.children[0].set_properties([
-        ("ambient-occlusion", Value::Bool(false)),
-        ("bloom", Value::Bool(true)),
-        ("lens-flare", Value::Bool(false)),
-        ("bloom-threshold", Value::Float(0.12)),
-        ("bloom-levels", Value::Int(5)),
-        ("bloom-high-quality", Value::Bool(true)),
+    root.children_mut()[0].write_inputs([
+        (
+            "ambient-occlusion",
+            xrack_runtime::PropertyValue::Bool(false),
+        ),
+        ("bloom", xrack_runtime::PropertyValue::Bool(true)),
+        ("lens-flare", xrack_runtime::PropertyValue::Bool(false)),
+        ("bloom-threshold", xrack_runtime::PropertyValue::Float(0.12)),
+        ("bloom-levels", xrack_runtime::PropertyValue::Int(5)),
+        (
+            "bloom-high-quality",
+            xrack_runtime::PropertyValue::Bool(true),
+        ),
     ]);
     Ok((pair, root))
 }
@@ -1849,16 +1904,25 @@ fn shared_highlight_single_pyramid_reuses_only_released_view_slots() -> Result<(
         // Retaining the final viewport alone does not require the HDR head.
         // An independently editable exposure does require that lease.
         if i >= 2 {
-            root.children[0].set_property("scene-exposure", Value::Float(1.05));
+            root.children_mut()[0].write_input("scene-exposure", 1.05);
         }
-        root.children[0].set_properties([
-            ("ssr-scale", Value::Float(scale)),
-            ("ssgi-scale", Value::Float(scale)),
-            ("screen-space-reflections", Value::Bool(enabled)),
-            ("screen-space-global-illumination", Value::Bool(enabled)),
-            ("multisampling", Value::Bool(ms)),
-            ("cache-rendering", Value::Bool(retain || i == 1)),
-            ("bloom-level-mask", Value::Int(mask)),
+        root.children_mut()[0].write_inputs([
+            ("ssr-scale", xrack_runtime::PropertyValue::Float(scale)),
+            ("ssgi-scale", xrack_runtime::PropertyValue::Float(scale)),
+            (
+                "screen-space-reflections",
+                xrack_runtime::PropertyValue::Bool(enabled),
+            ),
+            (
+                "screen-space-global-illumination",
+                xrack_runtime::PropertyValue::Bool(enabled),
+            ),
+            ("multisampling", xrack_runtime::PropertyValue::Bool(ms)),
+            (
+                "cache-rendering",
+                xrack_runtime::PropertyValue::Bool(retain || i == 1),
+            ),
+            ("bloom-level-mask", xrack_runtime::PropertyValue::Int(mask)),
         ]);
         let mut reference = None;
         let mut allocations = [0; 2];
@@ -1958,26 +2022,32 @@ fn rdg_display_plan_reuses_full_size_lighting_for_fxaa() -> Result<()> {
         #[cfg(xrg_live)]
         if frame == 4 {
             root = super::screen::lit_scene(width, height, true)?;
-            root.children[0].set_properties([
+            root.children_mut()[0].write_inputs([
                 ("lights", super::compiler::scene_lights()),
-                ("shadow-map-size", Value::Int(512)),
-                ("ao-softness", Value::Float(10.)),
-                ("ssgi-occlusion", Value::Float(0.)),
-                ("bloom-levels", Value::Int(5)),
-                ("bloom-threshold", Value::Float(0.12)),
-                ("lens-flare", Value::Bool(false)),
+                ("shadow-map-size", xrack_runtime::PropertyValue::Int(512)),
+                ("ao-softness", xrack_runtime::PropertyValue::Float(10.)),
+                ("ssgi-occlusion", xrack_runtime::PropertyValue::Float(0.)),
+                ("bloom-levels", xrack_runtime::PropertyValue::Int(5)),
+                ("bloom-threshold", xrack_runtime::PropertyValue::Float(0.12)),
+                ("lens-flare", xrack_runtime::PropertyValue::Bool(false)),
             ]);
         }
         camera(&mut root, frame as f64 * 0.5 - 2., true);
-        root.children[0].set_properties([
-            ("ssr-scale", Value::Float(scale)),
-            ("ssgi-scale", Value::Float(scale)),
-            ("bloom", Value::Bool(bloom)),
-            ("fxaa", Value::Bool(true)),
-            ("scene-exposure", Value::Float(1.08)),
-            ("scene-dithering", Value::Bool(hdr_input)),
-            ("cache-rendering", Value::Bool(retain)),
-            ("multisampling", Value::Bool(false)),
+        root.children_mut()[0].write_inputs([
+            ("ssr-scale", xrack_runtime::PropertyValue::Float(scale)),
+            ("ssgi-scale", xrack_runtime::PropertyValue::Float(scale)),
+            ("bloom", xrack_runtime::PropertyValue::Bool(bloom)),
+            ("fxaa", xrack_runtime::PropertyValue::Bool(true)),
+            ("scene-exposure", xrack_runtime::PropertyValue::Float(1.08)),
+            (
+                "scene-dithering",
+                xrack_runtime::PropertyValue::Bool(hdr_input),
+            ),
+            (
+                "cache-rendering",
+                xrack_runtime::PropertyValue::Bool(retain),
+            ),
+            ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
         ]);
         let mut reference = None;
         for (index, renderer) in pair.iter_mut().enumerate() {
@@ -2123,12 +2193,12 @@ fn rdg_benchmark_single_bloom_handoff() -> Result<()> {
     let (mut pair, mut root) = single_pyramid_fixture(w, h)?;
     let fxaa = std::env::var_os("XRACK_TEST_DISPLAY_FXAA").is_some();
     let scale = if fxaa { 1. } else { 0.5 };
-    root.children[0].set_properties([
-        ("ssr-scale", Value::Float(scale)),
-        ("ssgi-scale", Value::Float(scale)),
-        ("fxaa", Value::Bool(fxaa)),
-        ("scene-dithering", Value::Bool(fxaa)),
-        ("multisampling", Value::Bool(false)),
+    root.children_mut()[0].write_inputs([
+        ("ssr-scale", xrack_runtime::PropertyValue::Float(scale)),
+        ("ssgi-scale", xrack_runtime::PropertyValue::Float(scale)),
+        ("fxaa", xrack_runtime::PropertyValue::Bool(fxaa)),
+        ("scene-dithering", xrack_runtime::PropertyValue::Bool(fxaa)),
+        ("multisampling", xrack_runtime::PropertyValue::Bool(false)),
     ]);
     let input = Interaction::default();
     let target = pair[0].device.create_texture(&wgpu::TextureDescriptor {

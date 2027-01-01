@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 # Begin generated host types from bindings/host/types.json
+INTERFACE_VERSION = 1
 SCALARS = {
     "point2d": "xrack::Point2D",
     "point3d": "xrack::Point3D",
@@ -16,10 +17,29 @@ SCALARS = {
     "int": "int64_t",
     "float": "double",
     "string": "std::string",
+    "Date": "xrack::Date",
+    "Time": "xrack::Time",
+    "ColorScheme": "xrack::ColorScheme",
     "length": "xrack::Length",
     "color": "xrack::Color",
 }
-MODEL_ELEMENTS = {"int", "string"}
+MODEL_ELEMENTS = {"int", "string", "Date"}
+
+
+def host_members(
+    components: dict[str, Any], root: str, group: str
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Return the wrapper name, qualified runtime key and declaration."""
+    result = []
+    for owner, component in components.items():
+        if owner != root and not component["global"]:
+            continue
+        prefix = owner[:1].lower() + owner[1:] + "-" if component["global"] else ""
+        for key, declaration in component.get(group, {}).items():
+            wire = f"{owner}.{key}" if component["global"] else key
+            result.append((prefix + key, wire, declaration))
+    return result
+
 # End generated host types
 KEYWORDS = set(
     "alignas alignof asm auto bool break case catch char char8_t char16_t char32_t "
@@ -54,7 +74,7 @@ def q(text: str) -> str:
 
 class Generator:
     def __init__(self, schema: dict[str, Any], namespace: str) -> None:
-        if schema.get("version") != 1:
+        if schema.get("version") != INTERFACE_VERSION:
             raise ValueError("unsupported XRack host interface version")
         self.schema = schema
         self.records: dict[str, Any] = schema["records"]
@@ -170,7 +190,13 @@ class Generator:
                     "        }",
                 ]
             )
-        lines.extend(["    }", f"    static {ty} decode(BorrowedValue value) {{"])
+        lines.extend(
+            [
+                "    }",
+                f"    static {ty} decode(BorrowedValue value) {{",
+                "        detail::check_collection(value, type_name);",
+            ]
+        )
         if not variants:
             if not fields:
                 lines.append("        (void)value;")
@@ -190,8 +216,9 @@ class Generator:
             )
         return [*lines, "    }", "};"]
 
-    def component(self, raw: str, info: dict[str, Any]) -> list[str]:
+    def component(self, raw: str) -> list[str]:
         wrapper = name(raw)
+        components = self.schema["components"]
         lines = [
             f"class {wrapper} {{",
             "public:",
@@ -202,21 +229,34 @@ class Generator:
             "    }",
         ]
         names = [wrapper, "run", "embed", "component_"]
-        for prop, spec in info["properties"].items():
+        for alias, prop, spec in host_members(components, raw, "properties"):
             ty = self.type(spec["type"])
-            getter = f"get_{name(prop)}"
+            getter = f"get_{name(alias)}"
             names.append(getter)
             lines.append(
                 f"    {ty} {getter}() const {{ return component_.get<{ty}>({q(prop)}); }}"
             )
+            raw_type = spec["type"]
+            if raw_type.startswith("[") and raw_type[1:-1] in self.records:
+                row = self.type(raw_type[1:-1])
+                writable = "true" if spec["writable"] else "false"
+                model = f"model_{name(alias)}"
+                names.append(model)
+                lines.extend(
+                    [
+                        f"    xrack::RecordModel<{row}, {writable}> {model}() const {{",
+                        f"        return component_.record_model<{row}, {writable}>({q(prop)});",
+                        "    }",
+                    ]
+                )
             if spec["writable"]:
-                setter = f"set_{name(prop)}"
+                setter = f"set_{name(alias)}"
                 names.append(setter)
                 lines.append(
                     f"    void {setter}(const {ty}& value) {{ component_.set({q(prop)}, value); }}"
                 )
-        for callback, spec in info["callbacks"].items():
-            base = name(callback)
+        for alias, callback, spec in host_members(components, raw, "callbacks"):
+            base = name(alias)
             args = [self.type(item["ty"]) for item in spec["parameters"]]
             result = "void" if spec["result"] is None else self.type(spec["result"])
             signature = ", ".join(args)
@@ -250,8 +290,8 @@ class Generator:
                         "    }",
                     ]
                 )
-        for signal, spec in info.get("signals", {}).items():
-            method = f"connect_{name(signal)}"
+        for alias, signal, spec in host_members(components, raw, "signals"):
+            method = f"connect_{name(alias)}"
             names.append(method)
             args = ", ".join(self.type(item["ty"]) for item in spec["parameters"])
             lines.extend(
@@ -297,8 +337,8 @@ class Generator:
         for raw in records:
             lines.extend(self.codec(raw))
         lines.extend(["}", f"namespace {ns} {{"])
-        for raw, info in components.items():
-            lines.extend(self.component(raw, info))
+        for raw in components:
+            lines.extend(self.component(raw))
         return "\n".join([*lines, "}", ""])
 
 

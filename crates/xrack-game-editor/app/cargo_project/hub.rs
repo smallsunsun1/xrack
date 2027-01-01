@@ -13,7 +13,7 @@ use std::{
 };
 use studio::game_content::Library;
 use xrack_game::{map::WorldMap, project::Manifest};
-use xrack_runtime::{Component, LocaleContext, SceneScope};
+use xrack_runtime::{ComponentExt, LocaleContext, SceneScope};
 
 #[derive(Clone, clap::Args)]
 pub(crate) struct Hub {

@@ -2266,6 +2266,7 @@ let _meter = register_custom_item_factory("level-meter", || LevelMeter)?;
 
 `update_paint_node` gets an empty node on first paint and the previous commands on subsequent updates. Coordinates are logical pixels relative to the top left of the item. XRack applies transforms, opacity and clipping on replay. Moving an item can reuse the drawing. Unmounting it releases the node.
 
+- Use `rect` for a gradient or bordered panel. For a static plot with a moving cursor, [record independently keyed parts](custom-items.md#reuse-parts-of-a-control).
 - Rebuild with `clear` and `fill`, or use `push` with `CustomItemDrawing` for polylines, polygons, images and text. Use `set_color(index, tint)` to retain prepared paths. Editing geometry with `get_mut(index)` invalidates that command's path. Clear the node to remove all previous content.
 - The default `update_effects` requests layout on data changes. Return `CustomItemUpdate::Paint` only when the new data cannot change measurement or arrangement.
 - XRack checks local size, enabled state, display scale, `data`, `revision` and explicit updates. When Rust state changes, request `ctx.request_update(CustomItemUpdate::Paint)` for drawing or `CustomItemUpdate::Layout` for measurement and placement. A weak `ctx.updater()` can schedule later updates on the UI thread. An unrelated redraw may skip your callback.

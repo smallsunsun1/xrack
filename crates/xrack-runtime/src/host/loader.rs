@@ -455,12 +455,12 @@ pub fn finish_loader_frame(scene: &Node) -> bool {
 #[derive(Clone, Debug)]
 pub struct LoaderMount {
     state: Rc<MountState>,
-    pub(crate) key: RowKey,
+    pub(crate) id: LoaderId,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct LoaderMountTarget {
-    pub(crate) key: RowKey,
+    pub(crate) id: LoaderId,
     state: Weak<MountState>,
 }
 
@@ -472,14 +472,29 @@ struct MountState {
 
 impl PartialEq for LoaderMountTarget {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
+        self.id == other.id
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct LoaderId(u64);
+
+impl LoaderId {
+    // Loader identities have no model or row scope. Preserve the ID after
+    // unmount, and expand it only when a caller needs a routing key.
+    pub(crate) fn row_key(self) -> RowKey {
+        RowKey {
+            model: 0,
+            row: self.0,
+            scope: 0,
+        }
     }
 }
 
 impl LoaderMountTarget {
     pub(crate) fn resolve(&self) -> Option<LoaderMount> {
         Some(LoaderMount {
-            key: self.key,
+            id: self.id,
             state: self.state.upgrade()?,
         })
     }
@@ -513,12 +528,12 @@ impl LoaderMount {
             .scene
             .borrow_mut()
             .get_or_insert_with(Box::default)
-            .project(&scene, self.key.row, placement)
+            .project(&scene, self.id.0, placement)
     }
 
     pub(crate) fn downgrade(&self) -> LoaderMountTarget {
         LoaderMountTarget {
-            key: self.key,
+            id: self.id,
             state: Rc::downgrade(&self.state),
         }
     }
@@ -532,11 +547,7 @@ impl Default for LoaderMount {
                 pending: Cell::new(true),
                 scene: RefCell::default(),
             }),
-            key: RowKey {
-                model: 0,
-                row: NEXT_MOUNT.fetch_add(1, Ordering::Relaxed),
-                scope: 0,
-            },
+            id: LoaderId(NEXT_MOUNT.fetch_add(1, Ordering::Relaxed)),
         }
     }
 }
@@ -549,8 +560,8 @@ pub struct LoaderLifecycle(OnceCell<Rc<LoaderHistory>>);
 
 #[derive(Default)]
 struct LoaderHistory {
-    prepared: Cell<Option<RowKey>>,
-    committed: Cell<Option<RowKey>>,
+    prepared: Cell<Option<LoaderId>>,
+    committed: Cell<Option<LoaderId>>,
 }
 
 impl LoaderLifecycle {
@@ -558,7 +569,7 @@ impl LoaderLifecycle {
     // committed scene must not produce an unload. Keep only weak references.
     fn transition(&self, mount: Option<&LoaderMount>) -> Option<impl Fn() -> bool + 'static> {
         let history = self.0.get_or_init(Rc::default);
-        let key = mount.map(|item| item.key);
+        let key = mount.map(|item| item.id);
         history.prepared.set(key);
         if history.committed.get() == key {
             return None;
@@ -667,18 +678,8 @@ impl SceneLoaderRegistration {
 
 impl PartialEq for LoaderMount {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
+        self.id == other.id
     }
-}
-
-/// Retry a commit invalidated by layout or a lifecycle callback, always
-/// against a newly prepared frame. Do not advance clocks or deferred loads
-/// here. Hosts that exhaust the budget must resume on a later frame.
-#[doc(hidden)]
-#[must_use]
-pub fn settle_scene(mut commit: impl FnMut(usize) -> bool) -> bool {
-    const MAX_PASSES: usize = 8;
-    (0..MAX_PASSES).any(&mut commit)
 }
 
 /// Dispatch mount notifications from a committed scene. A handler can change
@@ -746,7 +747,7 @@ pub fn loader_candidate_scene(children: Vec<Node>) -> Node {
         return Node::hidden();
     }
     let mut node = Node::new("LoaderCandidate", None);
-    node.children = children;
+    node.set_children(children);
     node
 }
 

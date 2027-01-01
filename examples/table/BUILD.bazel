@@ -4,7 +4,10 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 xr_ui_library(
     name = "records_ui",
     src = "records.xr",
-    visibility = ["//tests:__pkg__"],
+    visibility = [
+        "//benchmarks:__pkg__",
+        "//tests:__pkg__",
+    ],
 )
 
 rust_binary(

@@ -1,6 +1,6 @@
 use super::{
-    ContainerPaint, Item, ItemAction, ItemEvent, ItemLayout, ItemPaint, ItemRef, MeasureContext,
-    PageLayout, RowLayout,
+    ContainerPaint, ItemAction, ItemEvent, ItemLayout, ItemPaint, ItemRef, MeasureContext,
+    PageLayout, RowLayout, TypedItem,
 };
 use crate::{
     NavigationKey, Rect, Size, TableGeometry, TableSelectionKey, TreeRowGeometry, ViewCells,
@@ -19,8 +19,9 @@ use xrack_runtime::{
 
 pub(super) use xrack_runtime::items::Rows;
 
-impl Item for Rows {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Rows {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         let row = self.0 == RowLayout::Row;
         let mut plan = cx.framed(!row, Content::Empty);
@@ -102,8 +103,9 @@ impl Item for Rows {
 
 pub(super) use xrack_runtime::items::PageView;
 
-impl Item for PageView {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for PageView {
+    type Properties = xrack_runtime::InteractiveProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         if self.0 == PageLayout::Swipe {
             cx.focus_ring(Content::Empty)
@@ -133,10 +135,11 @@ impl Item for PageView {
     }
 
     fn event(&self, item: ItemRef<'_, '_>, event: ItemEvent) -> Option<ItemAction> {
+        let props = self.properties(item.node)?;
         let ItemEvent::Navigate(key) = event else {
             return None;
         };
-        if self.0 != PageLayout::Swipe || !item.node.boolean("interactive", true) {
+        if self.0 != PageLayout::Swipe || !props.interactive {
             return None;
         }
         let index = crate::swipe_view_selection(item.node, item.layout, key)?;
@@ -148,8 +151,9 @@ impl Item for PageView {
 
 pub(super) use xrack_runtime::items::SplitView;
 
-impl Item for SplitView {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for SplitView {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -178,8 +182,9 @@ impl Item for SplitView {
 
 pub(super) use xrack_runtime::items::TableRow;
 
-impl Item for TableRow {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for TableRow {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -217,7 +222,8 @@ pub(crate) fn arrange_row(
                     clip: None,
                     row_children: Some(RowPlacements::Tree {
                         geometry,
-                        has_children: node.boolean("tree-has-children", false),
+                        has_children: node
+                            .boolean(xrack_runtime::PropertyId::TREE_HAS_CHILDREN, false),
                     }),
                 }
             } else {
@@ -432,7 +438,7 @@ fn navigate_tree(
     let forward =
         (key == NavigationKey::Right) != (layout.layout_direction == LayoutDirection::RightToLeft);
     let tree = node.tree_view().snapshot.as_ref()?;
-    let index = tree.visible_index(node.int("current-key")?)?;
+    let index = tree.visible_index(node.field(xrack_runtime::fields::tree_view::CURRENT_KEY)?)?;
     let item = tree.rows().get(index)?;
     if !tree.is_filtering() && item.has_children && forward != item.expanded {
         return toggle_tree(node);
@@ -454,7 +460,7 @@ fn toggle_tree(node: &Node) -> Option<ControlAction> {
     if tree.is_filtering() {
         return None;
     }
-    let index = tree.visible_index(node.int("current-key")?)?;
+    let index = tree.visible_index(node.field(xrack_runtime::fields::tree_view::CURRENT_KEY)?)?;
     let row = tree.rows().get(index)?;
     row.has_children
         .then_some(ControlAction::Tree(TreeAction::SetExpanded {
@@ -475,7 +481,8 @@ fn select_tree_rows(node: &Node, key: TableSelectionKey) -> Option<ControlAction
             ControlAction::Tree(TreeAction::Selection(TreeSelectionAction::Clear))
         }
         TableSelectionKey::Toggle => {
-            let index = tree.visible_index(node.int("current-key")?)?;
+            let index =
+                tree.visible_index(node.field(xrack_runtime::fields::tree_view::CURRENT_KEY)?)?;
             crate::tree::tree_row_action(node, index, RowSelection::Toggle)?
         }
         _ => return None,

@@ -233,9 +233,8 @@ pub fn anchor_size_warnings(document: &ast::Document) -> Vec<Diagnostic> {
                     };
                     warnings.push(Diagnostic {
                         span: binding.span,
-                        message: format!(
-                            "`{size}` does not set the actual layout size because both edges are set by {anchors}"
-                        ),
+                        kind: xrack_syntax::ast::DiagnosticKind::RedundantAnchorSize{dimension:(*size).into()},
+                        message:format!("`{size}` does not set the actual layout size because both edges are set by {anchors}"),
                     });
                 }
             }

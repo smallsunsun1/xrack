@@ -23,6 +23,7 @@ pub(super) struct Key {
 }
 
 struct Draw {
+    id: crate::rdg::PassId,
     entry: &'static str,
     // A missing slot is an imported view or buffer.
     inputs: Vec<(u32, Option<usize>)>,
@@ -242,6 +243,7 @@ impl Layout {
                 lighting_slots = lighting_slots.max(index + 1);
             }
             draws.push(Draw {
+                id: b.graph.screen_pass(p.index),
                 entry,
                 inputs,
                 outputs,
@@ -494,11 +496,11 @@ impl Frames {
         let mut output = Some(attachment);
         let uninterrupted = probe.is_none();
         for (i, draw) in layout.draws.iter().enumerate() {
-            let _stage = if uninterrupted {
-                crate::viewport_gpu_timing::deferred::pure(draw.entry, i, layout.draws.len())
-            } else {
-                crate::viewport_gpu_timing::deferred::phase(draw.entry)
-            };
+            let _stage = crate::viewport_gpu_timing::deferred::screen(
+                draw.entry,
+                draw.id,
+                uninterrupted.then_some([i, layout.draws.len()]),
+            );
             let pass = program.pipeline(d, draw.entry, key, projection, clip, stats)?;
             entries.clear();
             for &(binding, slot) in &draw.inputs {

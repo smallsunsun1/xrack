@@ -113,6 +113,7 @@ impl<T> StateFrame<T> {
         selected: impl IntoIterator<Item = (Entity, NetId)>,
         mut project: impl FnMut(Entity) -> Option<T>,
     ) -> io::Result<Self> {
+        crate::app::check_committed_world(world)?;
         let mut rows = BTreeMap::new();
         let key = world.lookup::<NetId>();
         let mut keys = BTreeSet::new();

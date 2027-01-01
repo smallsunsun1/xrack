@@ -1,6 +1,7 @@
 //! Transcribe owned commands while a detachable viewport is being built.
 //! Each independently recorded pass owns the preceding native encoder.
 //! Copies and other raw commands keep their exact position in the submission.
+use crate::rdg::{PassId, PassKind};
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroU32,
@@ -9,6 +10,7 @@ use std::{
 use wgpu::{
     BindGroup, Buffer, BufferSlice, CommandEncoder, ComputePass, Device, RenderPass, TextureView,
 };
+use xrack_runtime::scene3d::forward_view::Pass;
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
@@ -103,6 +105,7 @@ pub(crate) fn activate(
         session.packets.push(Packet {
             phase: Stage {
                 name: "heap activation",
+                kind: PassKind::Custom,
                 rest: &[],
                 region: None,
                 movable: false,
@@ -171,7 +174,8 @@ pub(crate) struct Phase(Option<Stage>);
 #[derive(Clone, Copy)]
 pub(crate) struct Stage {
     pub(crate) name: &'static str,
-    pub(crate) rest: &'static [&'static str],
+    pub(crate) kind: PassKind,
+    pub(crate) rest: &'static [PassKind],
     // Only contiguous regions with all commands accounted for may move.
     pub(crate) region: Option<[usize; 2]>,
     pub(crate) movable: bool,
@@ -198,24 +202,28 @@ pub(crate) enum Producer {
 }
 
 impl Producer {
-    pub(crate) fn keys(self) -> (&'static str, &'static [&'static str]) {
+    pub(crate) fn keys(self) -> (PassKind, &'static [PassKind]) {
+        use PassKind::*;
         match self {
-            Self::Depth => ("Depth", &[]),
-            Self::Evaluate => ("Evaluate", &[]),
-            Self::Filter => ("Evaluate", &["Soften"]),
-            Self::Soften => ("Soften", &[]),
-            Self::Shadow => ("Shadow", &[]),
-            Self::TriangleClear => ("clear triangle masks", &[]),
-            Self::Triangles => ("Classify", &["Prefix", "Emit"]),
-            Self::MaskClear => ("clear cluster masks", &[]),
-            Self::Clusters => ("Clusters", &[]),
-            Self::MaskCopy => ("copy cluster masks", &[]),
-            Self::Forward => ("Forward", &[]),
+            Self::Depth => (View(Pass::Depth), &[]),
+            Self::Evaluate => (View(Pass::Evaluate), &[]),
+            Self::Filter => (View(Pass::Evaluate), &[View(Pass::Soften)]),
+            Self::Soften => (View(Pass::Soften), &[]),
+            Self::Shadow => (View(Pass::Shadow), &[]),
+            Self::TriangleClear => (ClearTriangleMasks, &[]),
+            Self::Triangles => (
+                View(Pass::Classify),
+                &[View(Pass::Prefix), View(Pass::Emit)],
+            ),
+            Self::MaskClear => (ClearClusterMasks, &[]),
+            Self::Clusters => (View(Pass::Clusters), &[]),
+            Self::MaskCopy => (CopyClusterMasks, &[]),
+            Self::Forward => (View(Pass::Forward), &[]),
         }
     }
     pub(crate) fn enter(self) -> Phase {
-        let (name, rest) = self.keys();
-        let scope = group(name, rest);
+        let (kind, rest) = self.keys();
+        let scope = group(kind, rest);
         if let Some(mut stage) = PHASE.get()
             && stage.resident.is_none()
         {
@@ -226,11 +234,27 @@ impl Producer {
     }
 }
 
-/// Use the key from the declaration site. Debug labels are not graph IDs.
+/// Unclassified commands cannot bind even if their label matches a pass.
 pub(crate) fn phase(name: &'static str) -> Phase {
-    group(name, &[])
+    stage(name, PassKind::Custom, &[], None, false)
 }
-pub(crate) fn group(name: &'static str, rest: &'static [&'static str]) -> Phase {
+pub(crate) fn group(kind: PassKind, rest: &'static [PassKind]) -> Phase {
+    stage(kind.label(), kind, rest, None, false)
+}
+pub(crate) fn screen(name: &'static str, id: PassId, region: Option<[usize; 2]>) -> Phase {
+    stage(name, PassKind::Screen(id), &[], region, region.is_some())
+}
+pub(crate) fn filter(kind: PassKind, index: usize, count: usize) -> Phase {
+    debug_assert!(kind.is_filter());
+    stage(kind.label(), kind, &[], Some([index, count]), false)
+}
+fn stage(
+    name: &'static str,
+    kind: PassKind,
+    rest: &'static [PassKind],
+    region: Option<[usize; 2]>,
+    movable: bool,
+) -> Phase {
     if let Some(current) = PHASE.get()
         && current.resident.is_some()
     {
@@ -238,21 +262,9 @@ pub(crate) fn group(name: &'static str, rest: &'static [&'static str]) -> Phase 
     }
     Phase(PHASE.replace(Some(Stage {
         name,
+        kind,
         rest,
-        region: None,
-        movable: false,
-        resident: None,
-        producer: None,
-    })))
-}
-pub(crate) fn pure(name: &'static str, index: usize, count: usize) -> Phase {
-    series(name, index, count, true)
-}
-pub(crate) fn series(name: &'static str, index: usize, count: usize, movable: bool) -> Phase {
-    Phase(PHASE.replace(Some(Stage {
-        name,
-        rest: &[],
-        region: Some([index, count]),
+        region,
         movable,
         resident: None,
         producer: None,
@@ -263,6 +275,7 @@ pub(crate) fn series(name: &'static str, index: usize, count: usize, movable: bo
 pub(crate) fn resident(start: usize, count: usize) -> Phase {
     Phase(PHASE.replace(Some(Stage {
         name: "GpuWorld",
+        kind: PassKind::Resident,
         rest: &[],
         region: None,
         movable: false,
@@ -479,6 +492,7 @@ pub(crate) fn native_prefix(
             s.packets.push(Packet {
                 phase: Stage {
                     name,
+                    kind: PassKind::Custom,
                     rest: &[],
                     region: None,
                     movable: false,
@@ -687,6 +701,7 @@ impl Packet {
         Self {
             phase: Stage {
                 name: "display transform",
+                kind: PassKind::DisplayTransform,
                 rest: &[],
                 region: None,
                 movable: false,

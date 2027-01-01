@@ -690,8 +690,5 @@ fn binary(op: &str, left: Expr, right: Expr, span: Span) -> Expr {
 }
 
 fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        span,
-        message: message.into(),
-    }
+    Diagnostic::new(span, message.into())
 }

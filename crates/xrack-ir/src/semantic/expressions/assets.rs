@@ -3,25 +3,21 @@ use super::*;
 pub(super) fn literal(value: &str, ty: &Type, span: Span) -> Result<ir::Expr> {
     match ty {
         Type::Int => {
-            value.parse::<i64>().map_err(|_| Diagnostic {
-                span,
-                message: "integer literal is outside i64 range".into(),
+            value.parse::<i64>().map_err(|_| {
+                Diagnostic::new(span, "integer literal is outside i64 range".into())
             })?;
         }
         Type::Float | Type::Length | Type::Percent => {
-            let number = value.parse::<f64>().map_err(|_| Diagnostic {
-                span,
-                message: "invalid number".into(),
-            })?;
+            let number = value
+                .parse::<f64>()
+                .map_err(|_| Diagnostic::new(span, "invalid number".into()))?;
             if !number.is_finite() {
                 return fail(span, "non-finite numeric literal");
             }
         }
         Type::String => {
-            serde_json::from_str::<String>(value).map_err(|e| Diagnostic {
-                span,
-                message: format!("invalid string: {e}"),
-            })?;
+            serde_json::from_str::<String>(value)
+                .map_err(|e| Diagnostic::new(span, format!("invalid string: {e}")))?;
         }
         Type::Color if !matches!(value.len(), 4 | 5 | 7 | 9) => {
             return fail(
@@ -35,10 +31,8 @@ pub(super) fn literal(value: &str, ty: &Type, span: Span) -> Result<ir::Expr> {
 }
 
 pub(super) fn markdown(markdown: &str, span: Span) -> Result<ir::Expr> {
-    let value = serde_json::from_str::<String>(markdown).map_err(|e| Diagnostic {
-        span,
-        message: format!("invalid Markdown string: {e}"),
-    })?;
+    let value = serde_json::from_str::<String>(markdown)
+        .map_err(|e| Diagnostic::new(span, format!("invalid Markdown string: {e}")))?;
     Ok(ir::Expr {
         value,
         ..ir::Expr::operation("markdown", Type::StyledText, vec![], span)
@@ -46,10 +40,8 @@ pub(super) fn markdown(markdown: &str, span: Span) -> Result<ir::Expr> {
 }
 
 pub(super) fn text_file(path: &str, span: Span) -> Result<ir::Expr> {
-    let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
-        span,
-        message: format!("invalid text file path: {error}"),
-    })?;
+    let value = serde_json::from_str::<String>(path)
+        .map_err(|error| Diagnostic::new(span, format!("invalid text file path: {error}")))?;
     if value.is_empty() || std::path::Path::new(&value).is_absolute() || value.contains(':') {
         return fail(
             span,
@@ -63,10 +55,8 @@ pub(super) fn text_file(path: &str, span: Span) -> Result<ir::Expr> {
 }
 
 pub(super) fn particle_shape(path: &str, span: Span) -> Result<ir::Expr> {
-    let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
-        span,
-        message: format!("invalid particle-shape path: {error}"),
-    })?;
+    let value = serde_json::from_str::<String>(path)
+        .map_err(|error| Diagnostic::new(span, format!("invalid particle-shape path: {error}")))?;
     if value.is_empty() {
         return fail(span, "particle-shape URL requires a nonempty path");
     }
@@ -77,10 +67,8 @@ pub(super) fn particle_shape(path: &str, span: Span) -> Result<ir::Expr> {
 }
 
 pub(super) fn instance_table(path: &str, span: Span) -> Result<ir::Expr> {
-    let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
-        span,
-        message: format!("invalid instance-table path: {error}"),
-    })?;
+    let value = serde_json::from_str::<String>(path)
+        .map_err(|error| Diagnostic::new(span, format!("invalid instance-table path: {error}")))?;
     if value.is_empty() {
         return fail(span, "instance-table URL requires a nonempty path");
     }
@@ -91,10 +79,8 @@ pub(super) fn instance_table(path: &str, span: Span) -> Result<ir::Expr> {
 }
 
 pub(super) fn shader(path: &str, kind: &ExprKind, span: Span) -> Result<ir::Expr> {
-    let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
-        span,
-        message: format!("invalid shader path: {error}"),
-    })?;
+    let value = serde_json::from_str::<String>(path)
+        .map_err(|error| Diagnostic::new(span, format!("invalid shader path: {error}")))?;
     if value.is_empty() {
         return fail(span, "shader URL requires a nonempty path");
     }
@@ -130,17 +116,13 @@ pub(super) fn texture(path: &str, options: &[String], span: Span) -> Result<ir::
     } else {
         "texture_mip_url"
     };
-    let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
-        span,
-        message: format!("invalid texture path: {error}"),
-    })?;
+    let value = serde_json::from_str::<String>(path)
+        .map_err(|error| Diagnostic::new(span, format!("invalid texture path: {error}")))?;
     if value.is_empty() {
         return fail(span, "texture URL requires a nonempty path");
     }
-    xrack_syntax::texture_source::cubemap_paths(&value).map_err(|error| Diagnostic {
-        span,
-        message: error.into(),
-    })?;
+    xrack_syntax::texture_source::cubemap_paths(&value)
+        .map_err(|error| Diagnostic::new(span, error.into()))?;
     Ok(ir::Expr {
         value,
         ..ir::Expr::operation(op, Type::String, vec![], span)
@@ -148,10 +130,8 @@ pub(super) fn texture(path: &str, options: &[String], span: Span) -> Result<ir::
 }
 
 pub(super) fn environment(path: &str, span: Span) -> Result<ir::Expr> {
-    let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
-        span,
-        message: format!("invalid environment path: {error}"),
-    })?;
+    let value = serde_json::from_str::<String>(path)
+        .map_err(|error| Diagnostic::new(span, format!("invalid environment path: {error}")))?;
     if value.is_empty() {
         return fail(span, "environment URL requires a nonempty path");
     }
@@ -187,10 +167,8 @@ pub(super) fn mesh(path: &str, kind: &ExprKind, span: Span) -> Result<ir::Expr> 
         (false, true) => "mesh_lightmap_url",
         (true, true) => "mesh_lod_lightmap_url",
     };
-    let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
-        span,
-        message: format!("invalid mesh path: {error}"),
-    })?;
+    let value = serde_json::from_str::<String>(path)
+        .map_err(|error| Diagnostic::new(span, format!("invalid mesh path: {error}")))?;
     if value.is_empty() {
         return fail(span, "mesh URL requires a nonempty path");
     }
@@ -201,10 +179,8 @@ pub(super) fn mesh(path: &str, kind: &ExprKind, span: Span) -> Result<ir::Expr> 
 }
 
 pub(super) fn image(path: &str, kind: &ExprKind, span: Span) -> Result<ir::Expr> {
-    let value = serde_json::from_str::<String>(path).map_err(|e| Diagnostic {
-        span,
-        message: format!("invalid image path: {e}"),
-    })?;
+    let value = serde_json::from_str::<String>(path)
+        .map_err(|e| Diagnostic::new(span, format!("invalid image path: {e}")))?;
     let source = ir::Expr {
         value,
         ..ir::Expr::operation("image_url", Type::Image, vec![], span)
@@ -225,9 +201,8 @@ pub(super) fn image(path: &str, kind: &ExprKind, span: Span) -> Result<ir::Expr>
             };
             let mut operands = vec![source];
             for edge in edges {
-                let value = edge.parse::<u32>().map_err(|_| Diagnostic {
-                    span,
-                    message: "nine-slice edges must be nonnegative integers".into(),
+                let value = edge.parse::<u32>().map_err(|_| {
+                    Diagnostic::new(span, "nine-slice edges must be nonnegative integers".into())
                 })?;
                 operands.push(ir::Expr::literal(Type::Int, value.to_string(), span));
             }

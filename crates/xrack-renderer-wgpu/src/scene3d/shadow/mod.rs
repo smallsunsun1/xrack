@@ -6,7 +6,7 @@ use std::{
 use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
-    Node, PhysicsDebugVertex, Value,
+    Node, PhysicsDebugVertex,
     scene_effect::{CaptureRenderables, CaptureShaderConstants},
     scene3d::{
         DirectionalShadowSpace, MAX_SCENE_LIGHTS, Mesh3D, PointShadowProjection, SceneCamera,
@@ -30,7 +30,9 @@ use super::{
 };
 
 mod fit;
+mod particle_key;
 mod receivers;
+use particle_key::ParticleShadowKey;
 
 pub(super) const MAX_SHADOW_MAPS: usize = 4;
 const CUBE_FACES: usize = PointShadowProjection::FACE_COUNT;
@@ -441,15 +443,6 @@ pub(super) struct ShadowRequest<'a> {
     debug: DebugSettings,
 }
 
-#[derive(PartialEq)]
-struct ParticleShadowKey {
-    budget: u32,
-    emitters: Option<Value>,
-    affectors: Option<Value>,
-    time: f64,
-    layers: u64,
-}
-
 impl<'a> ShadowRequest<'a> {
     pub fn for_view(
         node: &Node,
@@ -464,7 +457,9 @@ impl<'a> ShadowRequest<'a> {
             return None;
         }
         let resolution = match node.properties.get("shadow-map-size") {
-            Some(Value::Int(size)) => (*size).clamp(i64::from(MIN_SHADOW_SIZE), 4096) as u32,
+            Some(xrack_runtime::PropertyRef::Int(size)) => {
+                size.clamp(i64::from(MIN_SHADOW_SIZE), 4096) as u32
+            }
             _ => 1024,
         };
         let default_precision = node
@@ -492,13 +487,7 @@ impl<'a> ShadowRequest<'a> {
         let particles = model_batches
             .iter()
             .any(|batch| batch.shadow_bounds.is_some())
-            .then(|| ParticleShadowKey {
-                budget: super::particles::particle_budget(node),
-                emitters: node.properties.get("particle-emitters").cloned(),
-                affectors: node.properties.get("particle-affectors").cloned(),
-                time: node.number("particle-time").unwrap_or(0.0),
-                layers: camera.layer_mask(),
-            });
+            .then(|| ParticleShadowKey::capture(node, camera.layer_mask()));
         if objects.is_none() && particles.is_none() {
             return None;
         }

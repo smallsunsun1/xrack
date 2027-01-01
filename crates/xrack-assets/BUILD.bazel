@@ -1,28 +1,78 @@
-load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("//bazel:compiler_library.bzl", "compiler_library")
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//bazel:vscode.bzl", "preview_sdk_sources")
 
 preview_sdk_sources()
 
-rust_library(
+compiler_library(
     name = "xrack_assets",
-    srcs = glob(["src/*.rs", "src/native/*.rs"]),
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/compiler_data.rs"],
+    ),
     aliases = aliases(),
-    crate_features = ["render"],
+    crate_features = ["project", "render", "shader"],
+    crate_name = "xrack_assets",
+    crate_root = "src/lib.rs",
+    data_deps = crate_deps([
+        "naga",
+        "png",
+        "resvg",
+        "serde",
+        "serde_json",
+        "svgtypes",
+    ]),
+    data_root = "src/compiler_data.rs",
+    data_srcs = [
+        "src/compiler_data.rs",
+        "src/files.rs",
+        "src/image.rs",
+        "src/native/animation.rs",
+        "src/native/archive/mod.rs",
+        "src/native/material.rs",
+        "src/native/mesh.rs",
+        "src/native/mod.rs",
+        "src/native/wire.rs",
+        "src/native/writer.rs",
+        "src/project/format.rs",
+        "src/scene_effect.rs",
+        "src/shader2d.rs",
+        "src/shader_uniforms.rs",
+    ],
+    edition = "2024",
+    local_deps = [
+        "//crates/xrack-core:xrack_core",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+    version = "0.17.0",
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+# Standalone servers only need the indexed file and bundle readers.
+rust_library(
+    name = "project_reader",
+    srcs = [
+        "src/files.rs",
+        "src/lib.rs",
+    ] + glob(["src/project/*.rs"]),
+    crate_features = ["project"],
     crate_name = "xrack_assets",
     crate_root = "src/lib.rs",
     edition = "2024",
     version = "0.17.0",
     visibility = ["//visibility:public"],
     deps = [
-        "//crates/xrack-core:xrack_core",
-        "//crates/xrack-runtime:xrack_runtime",
-    ] + all_crate_deps(normal = True),
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
 )
 
 # Editor diagnostics need only WGSL validation and the shared type schema.
 rust_library(
     name = "shader_api",
+    crate_features = ["shader"],
     srcs = [
         "src/files.rs",
         "src/lib.rs",
@@ -44,5 +94,5 @@ rust_test(
     name = "assets_test",
     size = "small",
     crate = ":xrack_assets",
-    crate_features = ["render"],
+    crate_features = ["project", "render", "shader"],
 )

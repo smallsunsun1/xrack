@@ -229,6 +229,7 @@ impl Trace {
                 .collect::<Result<Vec<_>, &str>>()?;
             positions.insert(p.index, tasks.len());
             tasks.push(Task {
+                kind: crate::rdg::PassKind::Custom,
                 name: format!("batch {batch}/{}", p.name),
                 program: None,
                 async_eligible: p.on_compute,

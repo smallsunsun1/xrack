@@ -4,8 +4,8 @@ use crate::{
 };
 use std::rc::Rc;
 use xrack_runtime::ItemKind;
-use xrack_runtime::Node;
 use xrack_runtime::PropertyId as Prop;
+use xrack_runtime::{Node, PaintComparison};
 
 pub(crate) fn apply(
     node: &Node,
@@ -119,7 +119,7 @@ fn collect_leaf_changes(
         || layout.table_column_window != xrack_runtime::TableColumnWindow::default()
         || !layout.visible
         || !layout.world_transform().is_identity()
-        || !old.same_own_paint_inputs(node)
+        || !old.same_paint_inputs(node, PaintComparison::Item)
         || layout.children.len() != node.children.len()
         || old.children.len() != node.children.len()
     {
@@ -153,7 +153,7 @@ fn collect_leaf_changes(
             || !placed.visible
             || placed.details.is_some()
             || placed.space.is_some()
-            || !old.same_own_paint_except_position_and_background(child)
+            || !old.same_paint_inputs(child, PaintComparison::PositionAndBackgroundResolved)
         {
             return None;
         }
@@ -179,7 +179,7 @@ fn collect_leaf_changes(
 }
 
 fn can_reproject(old: &Node, node: &Node, layout: &LayoutNode, parent: Option<&Node>) -> bool {
-    let stable_window = parent.is_none() && old.same_own_paint_inputs(node);
+    let stable_window = parent.is_none() && old.same_paint_inputs(node, PaintComparison::Item);
     // Moving a sibling can resize or move an anchored item.
     crate::item::item(node.kind).reuses_placement()
         && !node.is_repeat_group()
@@ -261,7 +261,7 @@ fn project(
     } else {
         None
     };
-    let stable_window = old_root.filter(|old| old.same_own_paint_inputs(node));
+    let stable_window = old_root.filter(|old| old.same_paint_inputs(node, PaintComparison::Item));
     for (i, (child, placed)) in node.children.iter().zip(&mut layout.children).enumerate() {
         if stable_window.is_some_and(|old| old.children[i].shares_storage_with(child)) {
             continue;
@@ -301,17 +301,15 @@ mod tests {
         let mut scene = Rc::new(Node::new("Window", None));
         let window = Rc::make_mut(&mut scene);
         crate::set_window_safe_area(window, [8.0, 12.0, 3.0, 4.0]);
-        window.properties.insert("padding", Length(3.0).into());
+        window.write_input("padding", Length(3.0));
         let mut rectangle = Node::new("Rectangle", None);
         for (name, length) in [("x", 2.0), ("width", 18.0), ("height", 12.0)] {
-            rectangle.properties.insert(name, Length(length).into());
+            rectangle.write_input(name, Length(length));
         }
-        window.children.push(rectangle);
+        window.push_child(rectangle);
         let mut caption = Node::new("Label", None);
-        caption
-            .properties
-            .insert("text", "Status".to_owned().into());
-        window.children.push(caption);
+        caption.write_input("text", "Status".to_owned());
+        window.push_child(caption);
         let prepare = |scene: Rc<Node>| {
             let layout = layout_with_input(&scene, size, &mut Metrics, &input);
             (scene, layout)
@@ -320,9 +318,9 @@ mod tests {
             .prepare(scene.clone(), size, &input, prepare)
             .into_parts();
         for (x, y) in [(13.0, 16.0), (-5.0, 74.0), (115.0, 8.0)] {
-            let rectangle = &mut Rc::make_mut(&mut scene).children[0];
-            rectangle.properties.insert("x", Length(x).into());
-            rectangle.properties.insert("y", Length(y).into());
+            let rectangle = &mut Rc::make_mut(&mut scene).children_mut()[0];
+            rectangle.write_input("x", Length(x));
+            rectangle.write_input("y", Length(y));
             let (_, layout) = cache
                 .prepare(scene.clone(), size, &input, |_| {
                     panic!("moving a fixed rectangle should reuse the measured layout")
@@ -333,9 +331,7 @@ mod tests {
             assert_eq!(layout.children[1], first.children[1]);
         }
 
-        Rc::make_mut(&mut scene).children[0]
-            .properties
-            .insert("width", Length(28.0).into());
+        Rc::make_mut(&mut scene).children_mut()[0].write_input("width", Length(28.0));
         let mut measured = false;
         let (_, layout) = cache
             .prepare(scene.clone(), size, &input, |scene| {
@@ -356,28 +352,28 @@ mod tests {
         let mut camera = Node::new("Camera2D", Some("world"));
         let mut sprite = Node::new("Sprite2D", None);
         for (name, value) in [("x", 14.), ("y", 16.), ("width", 180.), ("height", 120.)] {
-            camera.set_property(name, Length(value).into());
-            sprite.set_property(name, Length(20.).into());
+            camera.write_input(name, Length(value));
+            sprite.write_input(name, Length(20.));
         }
-        camera.children.push(sprite);
+        camera.push_child(sprite);
         let mut tiles = Node::new("TileMap2D", None);
-        tiles.set_property("width", Length(256.).into());
-        tiles.set_property("height", Length(128.).into());
-        camera.children.push(tiles);
-        root.children.extend([camera, Node::new("Button", None)]);
+        tiles.write_input("width", Length(256.));
+        tiles.write_input("height", Length(128.));
+        camera.push_child(tiles);
+        root.extend_children([camera, Node::new("Button", None)]);
         let resolve = |s: Rc<Node>| {
             let l = layout_with_input(&s, size, &mut Metrics, &input);
             (s, l)
         };
         let first = cache.prepare(Rc::new(root.clone()), size, &input, resolve);
         for (x, zoom, angle) in [(20., 1., 0.), (32., 2., 18.), (90., 1., 0.)] {
-            let camera = &mut root.children[0];
-            camera.set_property(
+            let camera = &mut root.children_mut()[0];
+            camera.write_input(
                 "center",
-                xrack_runtime::Value::Point2D(xrack_runtime::Point2D::new(Length(x), Length(40.))),
+                xrack_runtime::Point2D::new(Length(x), Length(40.)),
             );
-            camera.set_property("zoom", xrack_runtime::Value::Float(zoom));
-            camera.set_property("rotation", xrack_runtime::Value::Float(angle));
+            camera.write_input("zoom", zoom);
+            camera.write_input("rotation", angle);
             let f = cache.prepare(Rc::new(root.clone()), size, &input, |_| {
                 panic!("camera should only project")
             });
@@ -403,17 +399,17 @@ mod tests {
             let mut root = Node::new("Window", None);
             let mut sprite = Node::new(kind, None);
             for name in ["width", "height"] {
-                sprite.set_property(name, Length(18.).into());
+                sprite.write_input(name, Length(18.));
             }
-            root.children.push(sprite);
-            root.children.push(Node::new("Text", None));
+            root.push_child(sprite);
+            root.push_child(Node::new("Text", None));
             let resolve = |s: Rc<Node>| {
                 let placed = layout_with_input(&s, size, &mut Metrics, &input);
                 (s, placed)
             };
             let original = cache.prepare(Rc::new(root.clone()), size, &input, resolve);
             for x in [132., -8., 152., 21.] {
-                root.children[0].set_property("x", Length(x).into());
+                root.children_mut()[0].write_input("x", Length(x));
                 let next = cache.prepare(Rc::new(root.clone()), size, &input, |_| {
                     panic!("remeasured {kind}")
                 });
@@ -429,7 +425,7 @@ mod tests {
                 }
             }
             assert_eq!(original.layout().children[0].bounds.x, 0.);
-            root.children[0].set_property("height", Length(29.).into());
+            root.children_mut()[0].write_input("height", Length(29.));
             let resized = cache.prepare(Rc::new(root), size, &input, resolve);
             assert_eq!(resized.preparation(), crate::FramePreparation::LaidOut);
             assert_eq!(resized.layout().children[0].bounds.height, 29.);
@@ -443,16 +439,14 @@ mod tests {
         let mut cache = FrameCache::default();
         let mut tile = Node::new("Rectangle", Some("tile"));
         for (name, length) in [("x", 12.0), ("width", 20.0), ("height", 8.0)] {
-            tile.properties.insert(name, Length(length).into());
+            tile.write_input(name, Length(length));
         }
         let mut follower = Node::new("Rectangle", None);
-        follower
-            .properties
-            .insert("anchor-left", "tile.right".to_owned().into());
-        follower.properties.insert("width", Length(12.0).into());
-        follower.properties.insert("height", Length(8.0).into());
+        follower.write_input("anchor-left", "tile.right".to_owned());
+        follower.write_input("width", Length(12.0));
+        follower.write_input("height", Length(8.0));
         let mut window = Node::new("Window", None);
-        window.children.extend([tile, follower]);
+        window.extend_children([tile, follower]);
         let mut scene = Rc::new(window);
         let resolve = |scene: Rc<Node>| {
             let layout = layout_with_input(&scene, size, &mut Metrics, &input);
@@ -461,9 +455,7 @@ mod tests {
 
         let first = cache.prepare(scene.clone(), size, &input, resolve);
         assert_eq!(first.layout().children[1].bounds.x, 32.0);
-        Rc::make_mut(&mut scene).children[0]
-            .properties
-            .insert("x", Length(26.0).into());
+        Rc::make_mut(&mut scene).children_mut()[0].write_input("x", Length(26.0));
         let current = cache.prepare(scene.clone(), size, &input, resolve);
         assert_eq!(current.layout().children[1].bounds.x, 46.0);
         assert_eq!(*current.layout().as_ref(), resolve(scene).1);
@@ -475,19 +467,17 @@ mod tests {
         let size = Size::new(196.0, 128.0);
         let place = |mut node: Node, lengths| {
             for (name, value) in ["x", "y", "width", "height"].into_iter().zip(lengths) {
-                node.properties.insert(name, Length(value).into());
+                node.write_input(name, Length(value));
             }
             node
         };
         let mut outer = place(Node::new("Rectangle", None), [12.0, 9.0, 100.0, 72.0]);
         let mut inner = place(Node::new("Rectangle", None), [7.0, 6.0, 60.0, 45.0]);
-        inner.properties.insert("clip", true.into());
-        inner
-            .children
-            .push(place(Node::new("Rectangle", None), [5.0, 4.0, 20.0, 12.0]));
-        outer.children.push(inner);
+        inner.write_input("clip", true);
+        inner.push_child(place(Node::new("Rectangle", None), [5.0, 4.0, 20.0, 12.0]));
+        outer.push_child(inner);
         let mut window = Node::new("Window", None);
-        window.children.push(outer);
+        window.push_child(outer);
         let mut scene = Rc::new(window);
         let mut cache = FrameCache::default();
         let (before_scene, before) = cache
@@ -496,9 +486,8 @@ mod tests {
                 (scene, layout)
             })
             .into_parts();
-        Rc::make_mut(&mut scene).children[0].children[0].children[0]
-            .properties
-            .insert("x", Length(49.0).into());
+        Rc::make_mut(&mut scene).children_mut()[0].children_mut()[0].children_mut()[0]
+            .write_input("x", Length(49.0));
         let (current_scene, current) = cache
             .prepare_reusing(scene.clone(), size, &input, |_, _| {
                 panic!(
@@ -527,11 +516,11 @@ mod tests {
         let mut window = Node::new("Window", None);
         let mut group = Node::new("Rectangle", None);
         let mut caption = Node::new("Label", None);
-        caption.properties.insert("width", Length(60.0).into());
-        caption.properties.insert("height", Length(18.0).into());
-        caption.properties.insert("text", "Ready".to_owned().into());
-        group.children.push(caption);
-        window.children.push(group);
+        caption.write_input("width", Length(60.0));
+        caption.write_input("height", Length(18.0));
+        caption.write_input("text", "Ready".to_owned());
+        group.push_child(caption);
+        window.push_child(group);
         let mut scene = Rc::new(window);
         let input = Interaction::default();
         let size = Size::new(120.0, 96.0);
@@ -541,11 +530,9 @@ mod tests {
             (scene, layout)
         });
 
-        let group = &mut Rc::make_mut(&mut scene).children[0];
-        group.properties.insert("transform-rotation", 18.0.into());
-        group.children[0]
-            .properties
-            .insert("text", "A new status".to_owned().into());
+        let group = &mut Rc::make_mut(&mut scene).children_mut()[0];
+        group.write_input("transform-rotation", 18.0);
+        group.children_mut()[0].write_input("text", "A new status".to_owned());
         let (prepared, reused) = cache
             .prepare(scene.clone(), size, &input, |_| {
                 panic!("a transform and fixed caption change should only project the layout")
@@ -572,14 +559,14 @@ mod tests {
             ("height", 42.0),
             ("border-radius", 9.0),
         ] {
-            group.properties.insert(key, Length(value).into());
+            group.write_input(key, Length(value));
         }
-        group.properties.insert("clip", true.into());
+        group.write_input("clip", true);
         let mut text = Node::new("Text", Some("content"));
-        text.properties.insert("text", "Hello".to_owned().into());
-        text.properties.insert("transform-scale-x", (-1.0).into());
-        group.children.push(text);
-        window.children.push(group);
+        text.write_input("text", "Hello".to_owned());
+        text.write_input("transform-scale-x", -1.0);
+        group.push_child(text);
+        window.push_child(group);
         let mut scene = Rc::new(window);
         let mut cache = FrameCache::default();
         let size = Size::new(110.0, 98.0);
@@ -590,9 +577,9 @@ mod tests {
         };
         cache.prepare(scene.clone(), size, &input, prepare);
         for (angle, scale) in [(37.0, 0.8), (-22.0, 1.1)] {
-            let group = &mut Rc::make_mut(&mut scene).children[0];
-            group.properties.insert("transform-rotation", angle.into());
-            group.properties.insert("transform-scale", scale.into());
+            let group = &mut Rc::make_mut(&mut scene).children_mut()[0];
+            group.write_input("transform-rotation", angle);
+            group.write_input("transform-scale", scale);
             let (_, cached) = cache
                 .prepare(scene.clone(), size, &input, |_| {
                     panic!("transform-only changes should reuse measured bounds")
@@ -602,9 +589,7 @@ mod tests {
             assert_eq!(*cached, fresh);
         }
         for scale in [0.0_f64, 0.9] {
-            Rc::make_mut(&mut scene).children[0]
-                .properties
-                .insert("transform-scale", scale.into());
+            Rc::make_mut(&mut scene).children_mut()[0].write_input("transform-scale", scale);
             let mut measured = false;
             let (_, actual) = cache
                 .prepare(scene.clone(), size, &input, |scene| {

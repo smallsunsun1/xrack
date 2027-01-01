@@ -2,16 +2,7 @@
 //! and latch button edges until the next simulation step consumes them.
 use crate::{Vector3D, world::*};
 
-/// Logical key identity shared by FocusScope and fixed-step input maps.
-pub fn normalize_key(key: &str) -> String {
-    if key == " " {
-        "Space".into()
-    } else if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() {
-        key.to_ascii_lowercase()
-    } else {
-        key.to_owned()
-    }
-}
+pub use crate::input::game_actions::normalize_key;
 
 fn strength(axis: Vector3D) -> f64 {
     axis.x.hypot(axis.y).hypot(axis.z)

@@ -11,7 +11,6 @@ use std::{
     thread,
 };
 use xrack_runtime::ItemKind;
-use xrack_runtime::Value;
 
 mod keyboard_touch;
 mod numeric_accessibility;
@@ -112,34 +111,28 @@ fn native_cursor_resolution_prefers_resize_then_explicit_shapes_then_text() {
     let rect = |kind, x, y, width, height| {
         let mut node = Node::new(kind, None);
         for (name, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
-            node.properties.insert(name, Length(value).into());
+            node.write_input(name, Length(value));
         }
         node
     };
     let mut scene = Node::new("Window", None);
     let mut outer = rect("HoverHandler", 0.0, 0.0, 280.0, 160.0);
     outer.set_hover_handle(Some(HoverHandle::default()));
-    outer
-        .properties
-        .insert("cursor-shape", CursorShape::Crosshair.into());
+    outer.write_input("cursor-shape", CursorShape::Crosshair);
     let mut inner = rect("HoverHandler", 12.0, 12.0, 110.0, 44.0);
     inner.set_hover_handle(Some(HoverHandle::default()));
-    inner
-        .properties
-        .insert("cursor-shape", CursorShape::Pointer.into());
-    inner.children.push(rect("LineEdit", 0.0, 0.0, 110.0, 44.0));
-    outer.children.push(inner);
+    inner.write_input("cursor-shape", CursorShape::Pointer);
+    inner.push_child(rect("LineEdit", 0.0, 0.0, 110.0, 44.0));
+    outer.push_child(inner);
     let mut touch = rect("TouchArea", 140.0, 12.0, 110.0, 44.0);
-    touch
-        .properties
-        .insert("cursor-shape", CursorShape::Grab.into());
-    outer.children.push(touch);
+    touch.write_input("cursor-shape", CursorShape::Grab);
+    outer.push_child(touch);
     let mut split = rect("SplitView", 12.0, 82.0, 230.0, 54.0);
-    split.children.push(Node::new("Rectangle", None));
-    split.children.push(Node::new("Rectangle", None));
+    split.push_child(Node::new("Rectangle", None));
+    split.push_child(Node::new("Rectangle", None));
     split.add_split_handles();
-    outer.children.push(split);
-    scene.children.push(outer);
+    outer.push_child(split);
+    scene.push_child(outer);
     let mut app = Application::new(View(Rc::new(scene)), LocalExecutor::new(|| {}));
     let size = Size::new(280.0, 160.0);
     let mut measure = Measure;
@@ -161,16 +154,12 @@ fn native_cursor_resolution_prefers_resize_then_explicit_shapes_then_text() {
     assert_eq!(app.pointer_cursor(), CursorIcon::Pointer);
 
     app.edit_test_scene(|scene| {
-        scene.children[0].children[0]
-            .properties
-            .insert("cursor-shape", CursorShape::Auto.into());
+        scene.children_mut()[0].children_mut()[0].write_input("cursor-shape", CursorShape::Auto);
     });
     assert!(sync(&mut app, &mut measure, text).is_empty());
     assert_eq!(app.pointer_cursor(), CursorIcon::Crosshair);
     app.edit_test_scene(|scene| {
-        scene.children[0].children[0]
-            .properties
-            .insert("blocking", true.into());
+        scene.children_mut()[0].children_mut()[0].write_input("blocking", true);
     });
     sync(&mut app, &mut measure, text);
     assert_eq!(app.pointer_cursor(), CursorIcon::Text);
@@ -206,9 +195,9 @@ fn native_cursor_resolution_prefers_resize_then_explicit_shapes_then_text() {
     sync(&mut app, &mut measure, touch);
     assert_eq!(app.pointer_cursor(), CursorIcon::Grab);
     let mut dialog = rect("Dialog", 0.0, 0.0, 100.0, 60.0);
-    dialog.properties.insert("open", true.into());
+    dialog.write_input("open", true);
     app.edit_test_scene(|scene| {
-        scene.children.push(dialog);
+        scene.push_child(dialog);
     });
     let frame = Rc::new(layout(app.frame.scene(), size, &mut measure));
     app.hover_observers
@@ -235,9 +224,11 @@ fn a_denied_control_publishes_guard_side_effects_without_claiming_navigation_suc
         dirty: Cell<bool>,
     }
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut scene = Node::new("Window", None);
-            scene.properties.insert("prompt", self.prompt.into());
+            scene.write_input("prompt", self.prompt);
             self.dirty.set(false);
             scene
         }
@@ -249,7 +240,8 @@ fn a_denied_control_publishes_guard_side_effects_without_claiming_navigation_suc
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn control_at(&mut self, _: &Node, _: &[usize], action: ControlAction) -> bool {
             assert!(matches!(action, ControlAction::StackBack { .. }));
             self.prompt = true;
@@ -294,9 +286,9 @@ fn a_deferred_focus_command_is_consumed_with_an_unchanged_scene() {
     let mut scene = Node::new("Window", None);
     let mut target = Node::new("Button", Some("target"));
     target.set_focus_handle(&handle);
-    target.properties.insert("width", Length(100.0).into());
-    target.properties.insert("height", Length(48.0).into());
-    scene.children.push(target);
+    target.write_input("width", Length(100.0));
+    target.write_input("height", Length(48.0));
+    scene.push_child(target);
     let mut app = Application::new(View(Rc::new(scene)), LocalExecutor::new(|| {}));
     app.set_test_layout(Rc::new(layout(
         app.frame.scene(),
@@ -326,17 +318,21 @@ fn native_text_replacements_keep_focus_and_leave_ime_preedit_intact() {
         text: String,
     }
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut input = Node::new("LineEdit", Some("editor"));
             input.set_focus_handle(&self.handle);
-            input.properties.insert("width", Length(180.0).into());
-            input.properties.insert("height", Length(34.0).into());
-            input.properties.insert("text", self.text.clone().into());
+            input.write_input("width", Length(180.0));
+            input.write_input("height", Length(34.0));
+            input.write_input("text", self.text.clone());
             input
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn edit_at(&mut self, _: &Node, path: &[usize], text: String) -> bool {
             assert!(path.is_empty());
             self.text = text;
@@ -429,9 +425,7 @@ fn a_deferred_scroll_command_is_consumed_with_an_unchanged_scene() {
     let handle = ViewportHandle::default();
     let mut scene = Node::new("ScrollView", Some("viewport"));
     scene.set_viewport_handle(&handle);
-    scene
-        .properties
-        .insert("content-height", Length(320.0).into());
+    scene.write_input("content-height", Length(320.0));
     let mut app = Application::new(View(Rc::new(scene)), LocalExecutor::new(|| {}));
     app.set_test_layout(Rc::new(layout(
         app.frame.scene(),
@@ -473,8 +467,7 @@ fn bound_scroll_offsets_invalidate_layout_without_rebuilding_the_scene() {
     );
     let mut node = Node::new("ScrollView", Some("viewport"));
     node.set_viewport_handle(&handle);
-    node.properties
-        .insert("content-height", Length(320.0).into());
+    node.write_input("content-height", Length(320.0));
     let scene = Rc::new(node);
     let size = Size::new(160.0, 100.0);
     let input = Interaction::default();
@@ -509,12 +502,8 @@ fn paint_only_updates_replace_the_scene_without_resolving_layout() {
     let scene = |color, width| {
         let mut rectangle = Node::new("Rectangle", Some("swatch"));
         rectangle.mark_paint_only_background();
-        rectangle
-            .properties
-            .insert("background", Value::Color(Color(color)));
-        rectangle
-            .properties
-            .insert("width", Value::Length(Length(width)));
+        rectangle.write_input("background", Color(color));
+        rectangle.write_input("width", Length(width));
         Rc::new(rectangle)
     };
     let viewport = Size::new(160.0, 100.0);
@@ -563,19 +552,15 @@ fn text_color_marker_preserves_layout_inputs_but_not_text_edits() {
     use xrack_runtime::Color;
 
     let mut original = Node::new("Text", None);
-    original
-        .properties
-        .insert("text", "before".to_owned().into());
-    original
-        .properties
-        .insert("color", Color(0x112233ff).into());
+    original.write_input("text", "before".to_owned());
+    original.write_input("color", Color(0x112233ff));
     original.mark_paint_only("color");
 
     let mut updated = original.clone();
-    updated.properties.insert("color", Color(0x445566ff).into());
+    updated.write_input("color", Color(0x445566ff));
     assert!(original.same_frame_inputs(&updated));
 
-    updated.properties.insert("text", "after".to_owned().into());
+    updated.write_input("text", "after".to_owned());
     assert!(!original.same_frame_inputs(&updated));
 }
 
@@ -630,11 +615,11 @@ fn rich_text_clipboard_requests_include_a_plain_alternative_only_when_allowed() 
         let mut field = Node::new(kind, None);
         let doc = StyledText::from_markdown("[**North**](#n) route").unwrap();
         if kind == "StyledText" {
-            field.set_property("selectable", true.into());
-            field.set_property("text", doc.clone().into());
+            field.write_input("selectable", true);
+            field.write_input("text", doc.clone());
         } else {
-            field.set_property("text", doc.text().to_owned().into());
-            field.set_property("styled-content", doc.clone().into());
+            field.write_input("text", doc.text().to_owned());
+            field.write_input("styled-content", doc.clone());
         }
         let mut input = Interaction::default();
         input.focused = Some(Target::from_node(vec![], &field, true, None));
@@ -647,7 +632,7 @@ fn rich_text_clipboard_requests_include_a_plain_alternative_only_when_allowed() 
         assert!(
             matches!(clipboard::edit_request(&input,&field,&ClipboardShortcut::Copy),Some((clipboard::Operation::Write(plain),_)) if plain==doc.text())
         );
-        field.set_property("copy-with-formatting", true.into());
+        field.write_input("copy-with-formatting", true);
         let (clipboard::Operation::WriteHtml { plain, html }, _) =
             clipboard::edit_request(&input, &field, &ClipboardShortcut::Copy).unwrap()
         else {
@@ -662,7 +647,7 @@ fn rich_text_clipboard_requests_include_a_plain_alternative_only_when_allowed() 
                 clipboard::edit_request(&input, &field, &ClipboardShortcut::Cut),
                 Some((clipboard::Operation::WriteHtml { .. }, _))
             ));
-            field.set_property("read-only", true.into());
+            field.write_input("read-only", true);
             assert!(clipboard::edit_request(&input, &field, &ClipboardShortcut::Cut).is_none());
             assert!(matches!(
                 clipboard::edit_request(&input, &field, &ClipboardShortcut::Copy),
@@ -678,9 +663,9 @@ fn formatted_paste_only_requests_html_for_the_original_writable_document() {
     use xrack_runtime::StyledText;
     let mut field = Node::new("TextArea", None);
     let value = StyledText::from_html("<b>North</b>").unwrap();
-    field.set_property("text", value.text().to_owned().into());
-    field.set_property("styled-content", value.clone().into());
-    field.set_property("paste-with-formatting", true.into());
+    field.write_input("text", value.text().to_owned());
+    field.write_input("styled-content", value.clone());
+    field.write_input("paste-with-formatting", true);
     let mut input = Interaction::default();
     input.focused = Some(Target::from_node(vec![], &field, true, None));
     input.sync_editor(&field);
@@ -696,17 +681,17 @@ fn formatted_paste_only_requests_html_for_the_original_writable_document() {
         panic!("expected a rich request")
     };
     assert!(context.is_current(&input, &field) && context.wants_formatted_paste(&field));
-    field.set_property("paste-with-formatting", false.into());
+    field.write_input("paste-with-formatting", false);
     assert!(!context.wants_formatted_paste(&field));
     let (clipboard::Operation::Read, plain) = request(&input, &field).unwrap() else {
         panic!("expected a plain request")
     };
-    field.set_property("paste-with-formatting", true.into());
+    field.write_input("paste-with-formatting", true);
     assert!(!plain.wants_formatted_paste(&field));
     field.set_editable_styled_text(StyledText::from_html("<i>North</i>").unwrap());
     assert!(!context.is_current(&input, &field));
     assert!(!context.wants_formatted_paste(&field));
-    field.set_property("read-only", true.into());
+    field.write_input("read-only", true);
     assert!(request(&input, &field).is_none());
 }
 
@@ -715,9 +700,7 @@ fn password_clipboard_allows_paste_and_rejects_copy_and_cut_even_when_revealed()
     use xrack_runtime::InputType;
 
     let mut field = Node::new("LineEdit", None);
-    field
-        .properties
-        .insert("text", "e\u{301}👩‍💻".to_owned().into());
+    field.write_input("text", "e\u{301}👩‍💻".to_owned());
     let mut input = Interaction::default();
     input.focused = Some(Target::from_node(vec![], &field, true, None));
     input.sync_editor(&field);
@@ -727,14 +710,12 @@ fn password_clipboard_allows_paste_and_rejects_copy_and_cut_even_when_revealed()
         .unwrap()
         .apply(field.text("text").unwrap(), EditAction::SelectAll);
     let (_, normal) = clipboard::edit_request(&input, &field, &ClipboardShortcut::Cut).unwrap();
-    field
-        .properties
-        .insert("input-type", InputType::Password.into());
-    field.set_property("copy-with-formatting", true.into());
+    field.write_input("input-type", InputType::Password);
+    field.write_input("copy-with-formatting", true);
     assert!(!normal.is_current(&input, &field));
     assert!(normal.selection_html(&field).is_none());
     for revealed in [false, true] {
-        field.properties.insert("password-visible", revealed.into());
+        field.write_input("password-visible", revealed);
         assert!(clipboard::edit_request(&input, &field, &ClipboardShortcut::Copy).is_none());
         assert!(clipboard::edit_request(&input, &field, &ClipboardShortcut::Cut).is_none());
         assert!(matches!(
@@ -759,22 +740,14 @@ fn accessibility_scrolls_the_requested_container_without_moving_its_parent() {
     impl Component for View {
         fn render(&self) -> Node {
             let mut outer = Node::new("ScrollView", Some("outer"));
-            outer
-                .properties
-                .insert("content-height", Length(500.0).into());
+            outer.write_input("content-height", Length(500.0));
             let mut inner = Node::new("ScrollView", Some("inner"));
-            inner.properties.insert("width", Length(160.0).into());
-            inner.properties.insert("height", Length(90.0).into());
-            inner
-                .properties
-                .insert("content-width", Length(400.0).into());
-            inner
-                .properties
-                .insert("content-height", Length(420.0).into());
-            inner
-                .properties
-                .insert("accessible-name", "Workspace".to_owned().into());
-            outer.children.push(inner);
+            inner.write_input("width", Length(160.0));
+            inner.write_input("height", Length(90.0));
+            inner.write_input("content-width", Length(400.0));
+            inner.write_input("content-height", Length(420.0));
+            inner.write_input("accessible-name", "Workspace".to_owned());
+            outer.push_child(inner);
             outer
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
@@ -849,29 +822,28 @@ fn modified_tab_runs_shortcut_and_plain_tab_moves_focus() {
     struct View(usize);
 
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let button = |id, x| {
                 let mut node = Node::new("Button", Some(id));
-                node.properties.insert("x", Length(x).into());
-                node.properties.insert("width", Length(70.0).into());
-                node.properties.insert("height", Length(30.0).into());
+                node.write_input("x", Length(x));
+                node.write_input("width", Length(70.0));
+                node.write_input("height", Length(30.0));
                 node
             };
             let mut window = Node::new("Window", None);
             let mut shortcut = Node::new("Shortcut", Some("next-tab"));
-            shortcut
-                .properties
-                .insert("sequence", "Ctrl+Tab".to_owned().into());
-            window
-                .children
-                .extend([button("first", 0.0), button("second", 80.0), shortcut]);
+            shortcut.write_input("sequence", "Ctrl+Tab".to_owned());
+            window.extend_children([button("first", 0.0), button("second", 80.0), shortcut]);
             window
         }
 
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn control_at(&mut self, _: &Node, path: &[usize], action: ControlAction) -> bool {
             assert_eq!(path, [2]);
             assert_eq!(action, ControlAction::ActivateShortcut);
@@ -1000,10 +972,10 @@ fn accessibility_escape_rejects_an_old_choice_on_the_same_control() {
     let mut app = Application::new(TestUi::default(), LocalExecutor::new(|| {}));
     let mut scene = Node::new("Window", None);
     let mut combo = Node::new("ComboBox", Some("source"));
-    combo.set_property("width", Length(140.).into());
-    combo.set_property("height", Length(36.).into());
-    combo.set_property("model", Value::StringList(vec!["One".into(), "Two".into()]));
-    scene.children.push(combo);
+    combo.write_input("width", Length(140.));
+    combo.write_input("height", Length(36.));
+    combo.write_input("model", vec!["One".to_owned(), "Two".to_owned()]);
+    scene.push_child(combo);
     let scene = Rc::new(scene);
     let frame = Rc::new(layout(&scene, Size::new(280., 200.), &mut Measure));
     app.set_test_scene(scene.clone());
@@ -1038,29 +1010,29 @@ fn accessibility_escape_respects_topmost_overlay_policy_and_restores_focus() {
     }
 
     impl Component for OverlayDemo {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             fn button(id: &'static str) -> Node {
                 let mut button = Node::new("Button", Some(id));
-                button.properties.insert("width", Length(100.0).into());
-                button.properties.insert("height", Length(40.0).into());
+                button.write_input("width", Length(100.0));
+                button.write_input("height", Length(40.0));
                 button
             }
 
             let mut window = Node::new("Window", None);
-            window.children.push(button("opener"));
+            window.push_child(button("opener"));
             for (id, open, close_on_escape) in [
                 ("outer", self.outer, true),
                 ("inner", self.inner, !self.inner_locked),
             ] {
                 let mut dialog = Node::new("Dialog", Some(id));
-                dialog.properties.insert("open", open.into());
-                dialog.properties.insert("width", Length(220.0).into());
-                dialog.properties.insert("height", Length(130.0).into());
-                dialog
-                    .properties
-                    .insert("close-on-escape", close_on_escape.into());
-                dialog.children.push(button("confirm"));
-                window.children.push(dialog);
+                dialog.write_input("open", open);
+                dialog.write_input("width", Length(220.0));
+                dialog.write_input("height", Length(130.0));
+                dialog.write_input("close-on-escape", close_on_escape);
+                dialog.push_child(button("confirm"));
+                window.push_child(dialog);
             }
             window
         }
@@ -1068,7 +1040,8 @@ fn accessibility_escape_respects_topmost_overlay_policy_and_restores_focus() {
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for OverlayDemo {
         fn control_at(&mut self, _: &Node, path: &[usize], action: ControlAction) -> bool {
             assert_eq!(action, ControlAction::Dialog(DialogRole::Reject));
             match path {
@@ -1165,19 +1138,20 @@ fn accessibility_resizes_the_addressed_splitter_and_rejects_an_old_neighbor() {
     }
 
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut window = Node::new("Window", None);
             if self.rtl {
-                window.properties.insert(
+                window.write_input(
                     "layout-direction",
-                    xrack_runtime::LayoutDirection::RightToLeft.into(),
+                    xrack_runtime::LayoutDirection::RightToLeft,
                 );
             }
             let mut view = Node::new("SplitView", Some("work"));
-            view.properties.insert("width", Length(300.0).into());
-            view.properties.insert("height", Length(100.0).into());
-            view.properties
-                .insert("accessible-name", "Workspace".to_owned().into());
+            view.write_input("width", Length(300.0));
+            view.write_input("height", Length(100.0));
+            view.write_input("accessible-name", "Workspace".to_owned());
             view.split_view_mut().fill_pane = Some("middle");
             view.split_view_mut().sizes = self.sizes.clone();
             for (id, title, preferred, min, max, visible) in [
@@ -1186,24 +1160,23 @@ fn accessibility_resizes_the_addressed_splitter_and_rejects_an_old_neighbor() {
                 ("right", "Inspector", 70.0, 60.0, 180.0, true),
             ] {
                 let mut pane = Node::new("Rectangle", Some(id));
-                pane.properties
-                    .insert("accessible-name", title.to_owned().into());
-                pane.properties
-                    .insert("preferred-width", Length(preferred).into());
-                pane.properties.insert("min-width", Length(min).into());
-                pane.properties.insert("max-width", Length(max).into());
-                pane.properties.insert("visible", visible.into());
-                view.children.push(pane);
+                pane.write_input("accessible-name", title.to_owned());
+                pane.write_input("preferred-width", Length(preferred));
+                pane.write_input("min-width", Length(min));
+                pane.write_input("max-width", Length(max));
+                pane.write_input("visible", visible);
+                view.push_child(pane);
             }
             view.add_split_handles();
-            window.children.push(view);
+            window.push_child(view);
             window
         }
 
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn resize_split_sizes_at(
             &mut self,
             scene: &Node,
@@ -1381,25 +1354,23 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
         slider: f64,
     }
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut root = Node::new("Window", None);
             let mut button = Node::new("Button", Some("save"));
-            button.properties.insert("text", "Save".to_owned().into());
+            button.write_input("text", "Save".to_owned());
             let mut editor = Node::new("LineEdit", Some("editor"));
-            editor.properties.insert("y", Length(50.0).into());
-            editor
-                .properties
-                .insert("input-type", InputType::Search.into());
-            editor.properties.insert("maximum-length", 3_i64.into());
-            editor.properties.insert("text", self.text.clone().into());
+            editor.write_input("y", Length(50.0));
+            editor.write_input("input-type", InputType::Search);
+            editor.write_input("maximum-length", 3_i64);
+            editor.write_input("text", self.text.clone());
             let mut slider = Node::new("Slider", Some("volume"));
-            slider.properties.insert("y", Length(90.0).into());
-            slider.properties.insert("value", self.slider.into());
-            slider.properties.insert("step", 10.0_f64.into());
-            slider
-                .properties
-                .insert("snap-mode", ScrollSnapMode::OnRelease.into());
-            root.children = vec![button, editor, slider];
+            slider.write_input("y", Length(90.0));
+            slider.write_input("value", self.slider);
+            slider.write_input("step", 10.0_f64);
+            slider.write_input("snap-mode", ScrollSnapMode::OnRelease);
+            root.set_children(vec![button, editor, slider]);
             root
         }
         fn dispatch(&mut self, id: &str, event: &str) -> bool {
@@ -1408,6 +1379,8 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
             self.saved.clone_from(&self.text);
             true
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn adjust_range_at(&mut self, scene: &Node, path: &[usize], action: RangeAction) -> bool {
             assert_eq!(path, &[2]);
             let range =
@@ -1510,7 +1483,7 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
     );
     editor.set_preedit("候選🚀".into(), None);
     app.edit_test_scene(|scene| {
-        scene.children[0].properties.insert("enabled", false.into());
+        scene.children_mut()[0].write_input("enabled", false);
     });
     app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
     app.accessibility_action(route.clone(), request(click, AccessibleAction::Click, None));
@@ -1519,10 +1492,8 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
     assert_eq!(app.input.editor.as_ref().unwrap().preedit, "候選🚀");
 
     app.edit_test_scene(|scene| {
-        scene.children[0].properties.insert("enabled", true.into());
-        scene.children[0]
-            .properties
-            .insert("focus-on-click", false.into());
+        scene.children_mut()[0].write_input("enabled", true);
+        scene.children_mut()[0].write_input("focus-on-click", false);
     });
     app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
     app.accessibility_action(route.clone(), request(click, AccessibleAction::Click, None));
@@ -1531,9 +1502,7 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
     assert_eq!(app.input.editor.as_ref().unwrap().preedit, "候選🚀");
 
     app.edit_test_scene(|scene| {
-        scene.children[0]
-            .properties
-            .insert("focus-on-click", true.into());
+        scene.children_mut()[0].write_input("focus-on-click", true);
     });
     app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
     app.accessibility_action(route.clone(), request(click, AccessibleAction::Click, None));
@@ -1541,7 +1510,7 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
     assert_eq!(app.component.saved, "候選🚀");
 
     app.edit_test_scene(|scene| {
-        scene.children[0].set_static_id(Some("recycled"));
+        scene.children_mut()[0].set_static_id(Some("recycled"));
     });
     app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
     app.accessibility_action(route, request(click, AccessibleAction::Click, None));
@@ -1558,9 +1527,9 @@ fn touch_text_hold_uses_the_event_loop_deadline_and_yields_to_queued_motion() {
         fn render(&self) -> Node {
             let mut root = Node::new("Window", None);
             let mut editor = Node::new("TextEdit", Some("entry"));
-            editor.properties.insert("width", Length(140.0).into());
-            editor.properties.insert("height", Length(80.0).into());
-            root.children.push(editor);
+            editor.write_input("width", Length(140.0));
+            editor.write_input("height", Length(80.0));
+            root.push_child(editor);
             root
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
@@ -1614,23 +1583,23 @@ fn touch_context_menu_owns_the_hold_and_scrolls_its_own_rows() {
         selected: Option<String>,
     }
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut area = Node::new("ContextMenuArea", Some("area"));
             let mut button = Node::new("Button", Some("row"));
-            button.properties.insert("width", Length(180.0).into());
-            button.properties.insert("height", Length(164.0).into());
-            area.children.push(button);
+            button.write_input("width", Length(180.0));
+            button.write_input("height", Length(164.0));
+            area.push_child(button);
 
             let mut menu = Node::new("Menu", Some("menu"));
             for index in 0..8 {
                 let mut item = Node::new("MenuItem", None);
-                item.properties
-                    .insert("text", format!("Option {index}").into());
-                item.properties
-                    .insert("enabled", (!(2..=4).contains(&index)).into());
-                menu.children.push(item);
+                item.write_input("text", format!("Option {index}"));
+                item.write_input("enabled", !(2..=4).contains(&index));
+                menu.push_child(item);
             }
-            area.children.push(menu);
+            area.push_child(menu);
             area
         }
 
@@ -1639,7 +1608,8 @@ fn touch_context_menu_owns_the_hold_and_scrolls_its_own_rows() {
             self.taps += usize::from(tapped);
             tapped
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn control_at(&mut self, scene: &Node, path: &[usize], action: ControlAction) -> bool {
             assert_eq!(action, ControlAction::ActivateMenuItem);
             self.selected = scene
@@ -1768,24 +1738,27 @@ fn native_touch_keeps_range_capture_until_its_own_contact_ends() {
     struct View(Vec<RangeAction>);
 
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut root = Node::new("Window", None);
             let mut plane = Node::new("ColorPlane", Some("plane"));
-            plane.properties.insert("width", Length(120.0).into());
-            plane.properties.insert("height", Length(80.0).into());
+            plane.write_input("width", Length(120.0));
+            plane.write_input("height", Length(80.0));
             let mut slider = Node::new("Slider", Some("deferred"));
-            slider.properties.insert("y", Length(96.0).into());
-            slider.properties.insert("width", Length(120.0).into());
-            slider.properties.insert("height", Length(28.0).into());
-            slider.properties.insert("live", false.into());
-            root.children.extend([plane, slider]);
+            slider.write_input("y", Length(96.0));
+            slider.write_input("width", Length(120.0));
+            slider.write_input("height", Length(28.0));
+            slider.write_input("live", false);
+            root.extend_children([plane, slider]);
             root
         }
 
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             panic!("a captured touch must not dispatch a click");
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn adjust_range_at(&mut self, _scene: &Node, path: &[usize], action: RangeAction) -> bool {
             assert_eq!(
                 path,
@@ -1872,30 +1845,30 @@ fn native_split_drag_uses_one_touch_contact_and_cancels_without_a_tap() {
     }
 
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut root = Node::new("Window", None);
             let mut split = Node::new("SplitView", Some("split"));
-            split.properties.insert("width", Length(160.0).into());
-            split.properties.insert("height", Length(64.0).into());
-            split
-                .properties
-                .insert("handle-hit-size", Length(24.0).into());
+            split.write_input("width", Length(160.0));
+            split.write_input("height", Length(64.0));
+            split.write_input("handle-hit-size", Length(24.0));
             split.set_split_resize_handle(Some(self.resizing.clone()));
             for id in ["left", "right"] {
                 let mut pane = Node::new("Button", Some(id));
-                pane.properties
-                    .insert("preferred-width", Length(76.0).into());
-                split.children.push(pane);
+                pane.write_input("preferred-width", Length(76.0));
+                split.push_child(pane);
             }
             split.add_split_handles();
-            root.children.push(split);
+            root.push_child(split);
             root
         }
 
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             panic!("a split drag must not dispatch a pane click");
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn resize_split_at(&mut self, _: &Node, path: &[usize], weights: &[(usize, f32)]) -> bool {
             assert_eq!(path, &[0]);
             self.updates.push(weights.to_vec());
@@ -1961,12 +1934,11 @@ fn native_touch_adapter_activates_taps_and_keeps_pans_out_of_click_dispatch() {
     impl Component for View {
         fn render(&self) -> Node {
             let mut view = Node::new("ScrollView", None);
-            view.properties
-                .insert("content-height", Length(480.0).into());
+            view.write_input("content-height", Length(480.0));
             let mut action = Node::new("Button", Some("action"));
-            action.properties.insert("width", Length(90.0).into());
-            action.properties.insert("height", Length(40.0).into());
-            view.children.push(action);
+            action.write_input("width", Length(90.0));
+            action.write_input("height", Length(40.0));
+            view.push_child(action);
             view
         }
 
@@ -2045,9 +2017,9 @@ fn native_buttons_pair_mouse_and_touch_separately_after_both_clicks() {
         fn render(&self) -> Node {
             let mut root = Node::new("Window", None);
             let mut button = Node::new("Button", Some("button"));
-            button.properties.insert("width", Length(120.0).into());
-            button.properties.insert("height", Length(72.0).into());
-            root.children.push(button);
+            button.write_input("width", Length(120.0));
+            button.write_input("height", Length(72.0));
+            root.push_child(button);
             root
         }
 
@@ -2132,27 +2104,19 @@ fn native_pointer_delivers_release_clicks_double_click_and_pan_cancel_in_order()
     }
 
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut scroll = Node::new("ScrollView", None);
-            scroll
-                .properties
-                .insert("content-height", Length(480.0).into());
+            scroll.write_input("content-height", Length(480.0));
             let mut area = Node::new("TouchArea", Some("area"));
-            area.properties.insert("width", Length(150.0).into());
-            area.properties.insert("height", Length(80.0).into());
+            area.write_input("width", Length(150.0));
+            area.write_input("height", Length(80.0));
             area.set_pointer_handle(Some(self.pointer.clone()));
             area.set_press_and_hold_handler(true);
-            area.properties
-                .insert("press-and-hold-interval", 120_i64.into());
-            scroll.children.push(area);
+            area.write_input("press-and-hold-interval", 120_i64);
+            scroll.push_child(area);
             scroll
-        }
-
-        fn pointer_event_at(&mut self, _: &Node, path: &[usize], event: &PointerEvent) -> bool {
-            assert_eq!(path, &[0]);
-            assert_eq!(event.button, PointerButton::Primary);
-            self.events.push(*event);
-            true
         }
 
         fn dispatch(&mut self, id: &str, event: &str) -> bool {
@@ -2170,6 +2134,14 @@ fn native_pointer_delivers_release_clicks_double_click_and_pan_cancel_in_order()
             assert_eq!(self.events.last().unwrap().kind, PointerEventKind::Up);
             assert!(!self.pointer.pressed());
             self.clicks.push(event.into());
+            true
+        }
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
+        fn pointer_event_at(&mut self, _: &Node, path: &[usize], event: &PointerEvent) -> bool {
+            assert_eq!(path, &[0]);
+            assert_eq!(event.button, PointerButton::Primary);
+            self.events.push(*event);
             true
         }
     }
@@ -2243,9 +2215,7 @@ fn native_pointer_delivers_release_clicks_double_click_and_pan_cancel_in_order()
     assert!(app.input.owns_pointer_press(capture.sequence.target()));
     for enabled in [false, true] {
         app.edit_test_scene(|scene| {
-            scene.children[0]
-                .properties
-                .insert("enabled", enabled.into());
+            scene.children_mut()[0].write_input("enabled", enabled);
         });
         let layout = Rc::new(layout_with_input(
             app.frame.scene(),
@@ -2397,14 +2367,12 @@ fn native_swipe_routes_mouse_touch_scroll_and_callback_cancellation() {
         cancel_on_move: bool,
     }
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             self.scene.clone()
         }
-        fn pointer_event_at(&mut self, _: &Node, path: &[usize], event: &PointerEvent) -> bool {
-            assert_eq!(path, &[0, 0]);
-            self.pointer_events.push(*event);
-            true
-        }
+
         fn dispatch(&mut self, id: &str, event: &str) -> bool {
             if id == "tap" {
                 if event != "clicked" {
@@ -2429,23 +2397,28 @@ fn native_swipe_routes_mouse_touch_scroll_and_callback_cancellation() {
             true
         }
     }
+    impl xrack_runtime::capabilities::InputRouter for View {
+        fn pointer_event_at(&mut self, _: &Node, path: &[usize], event: &PointerEvent) -> bool {
+            assert_eq!(path, &[0, 0]);
+            self.pointer_events.push(*event);
+            true
+        }
+    }
     let handle = SwipeHandle::default();
     let mut view = Node::new("ScrollView", None);
-    view.properties
-        .insert("content-height", Length(400.0).into());
-    view.properties
-        .insert("mouse-drag-pan-enabled", true.into());
+    view.write_input("content-height", Length(400.0));
+    view.write_input("mouse-drag-pan-enabled", true);
     let mut swipe = Node::new("SwipeGestureHandler", Some("swipe"));
-    swipe.properties.insert("width", Length(180.0).into());
-    swipe.properties.insert("height", Length(400.0).into());
-    swipe.properties.insert("handle-swipe-right", true.into());
+    swipe.write_input("width", Length(180.0));
+    swipe.write_input("height", Length(400.0));
+    swipe.write_input("handle-swipe-right", true);
     swipe.set_swipe_handle(Some(handle.clone()));
     let mut area = Node::new("TouchArea", Some("tap"));
-    area.properties.insert("width", Length(100.0).into());
-    area.properties.insert("height", Length(80.0).into());
+    area.write_input("width", Length(100.0));
+    area.write_input("height", Length(80.0));
     area.set_pointer_handle(Some(Default::default()));
-    swipe.children.push(area);
-    view.children.push(swipe);
+    swipe.push_child(area);
+    view.push_child(swipe);
     let mut app = Application::new(
         View {
             scene: view,
@@ -2535,7 +2508,7 @@ fn native_swipe_routes_mouse_touch_scroll_and_callback_cancellation() {
         now + Duration::from_millis(20),
     );
     app.edit_test_scene(|scene| {
-        scene.children[0].properties.insert("enabled", false.into());
+        scene.children_mut()[0].write_input("enabled", false);
     });
     app.update_touch(
         device,
@@ -2594,14 +2567,12 @@ fn native_multi_touch_keeps_contact_ids_and_releases_each_contact_independently(
         clicks: usize,
     }
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             self.area.clone()
         }
-        fn pointer_event_at(&mut self, _: &Node, path: &[usize], event: &PointerEvent) -> bool {
-            assert!(path.is_empty());
-            self.events.push(*event);
-            true
-        }
+
         fn dispatch(&mut self, id: &str, event: &str) -> bool {
             if event != "clicked" {
                 return false;
@@ -2611,12 +2582,19 @@ fn native_multi_touch_keeps_contact_ids_and_releases_each_contact_independently(
             true
         }
     }
+    impl xrack_runtime::capabilities::InputRouter for View {
+        fn pointer_event_at(&mut self, _: &Node, path: &[usize], event: &PointerEvent) -> bool {
+            assert!(path.is_empty());
+            self.events.push(*event);
+            true
+        }
+    }
     let handle = PointerHandle::default();
     let mut area = Node::new("TouchArea", Some("area"));
     area.set_pointer_handle(Some(handle.clone()));
-    area.properties.insert("width", Length(180.0).into());
-    area.properties.insert("height", Length(140.0).into());
-    area.properties.insert("multi-touch", true.into());
+    area.write_input("width", Length(180.0));
+    area.write_input("height", Length(140.0));
+    area.write_input("multi-touch", true);
     let mut app = Application::new(
         View {
             area,
@@ -2674,7 +2652,7 @@ fn native_multi_touch_keeps_contact_ids_and_releases_each_contact_independently(
     app.update_touch(device, 4, TouchPhase::Started, second, now);
     let extra_id = app.component.events.last().unwrap().touch_finger_id;
     app.edit_test_scene(|scene| {
-        scene.properties.insert("multi-touch", false.into());
+        scene.write_input("multi-touch", false);
     });
     app.reconcile_pointer();
     assert_eq!(handle.active_touch_count(), 1);
@@ -2709,13 +2687,12 @@ fn native_scale_rotate_arbitrates_touch_and_combines_trackpad_channels() {
         taps: usize,
     }
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             self.node.clone()
         }
-        fn pointer_event_at(&mut self, _: &Node, path: &[usize], event: &PointerEvent) -> bool {
-            self.pointers.push((path.to_vec(), *event));
-            true
-        }
+
         fn dispatch(&mut self, id: &str, event: &str) -> bool {
             if id == "tap" {
                 if event == "clicked" {
@@ -2742,6 +2719,12 @@ fn native_scale_rotate_arbitrates_touch_and_combines_trackpad_channels() {
             true
         }
     }
+    impl xrack_runtime::capabilities::InputRouter for View {
+        fn pointer_event_at(&mut self, _: &Node, path: &[usize], event: &PointerEvent) -> bool {
+            self.pointers.push((path.to_vec(), *event));
+            true
+        }
+    }
     let mut area = Node::new("ScaleRotateGestureHandler", Some("gesture"));
     area.set_scale_rotate_handle(Some(ScaleRotateHandle::default()));
     for (name, value) in [
@@ -2750,23 +2733,23 @@ fn native_scale_rotate_arbitrates_touch_and_combines_trackpad_channels() {
         ("width", 200.0),
         ("height", 160.0),
     ] {
-        area.properties.insert(name, Length(value).into());
+        area.write_input(name, Length(value));
     }
     let mut button = Node::new("TouchArea", Some("tap"));
     button.set_pointer_handle(Some(PointerHandle::default()));
     for (name, value) in [("width", 100.0), ("height", 80.0)] {
-        button.properties.insert(name, Length(value).into());
+        button.write_input(name, Length(value));
     }
-    area.children.push(button);
+    area.push_child(button);
     let mut window = Node::new("Window", None);
-    window.children.push(area);
+    window.push_child(area);
     let mut independent = Node::new("TouchArea", Some("independent"));
     independent.set_pointer_handle(Some(PointerHandle::default()));
-    independent.properties.insert("multi-touch", true.into());
+    independent.write_input("multi-touch", true);
     for (name, value) in [("x", 230.0), ("width", 40.0), ("height", 80.0)] {
-        independent.properties.insert(name, Length(value).into());
+        independent.write_input(name, Length(value));
     }
-    window.children.push(independent);
+    window.push_child(independent);
     let mut app = Application::new(
         View {
             node: window,
@@ -2870,7 +2853,7 @@ fn native_scale_rotate_arbitrates_touch_and_combines_trackpad_channels() {
     app.update_touch(device, 4, TouchPhase::Started, first, now);
     app.update_touch(device, 5, TouchPhase::Started, second, now);
     app.edit_test_scene(|scene| {
-        scene.children[0].properties.insert("enabled", false.into());
+        scene.children_mut()[0].write_input("enabled", false);
     });
     app.update_touch(device, 5, TouchPhase::Moved, moved, now);
     assert_eq!(app.component.events.last().unwrap().0, "cancelled");
@@ -2886,6 +2869,8 @@ fn native_wheel_preserves_another_spin_draft_and_active_ime_composition() {
 
     struct View(Node);
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             self.0.clone()
         }
@@ -2893,7 +2878,8 @@ fn native_wheel_preserves_another_spin_draft_and_active_ime_composition() {
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
-
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn control_at(&mut self, scene: &Node, path: &[usize], action: ControlAction) -> bool {
             if let [slot] = path
                 && let ControlAction::Spin(action) = action
@@ -2901,9 +2887,7 @@ fn native_wheel_preserves_another_spin_draft_and_active_ime_composition() {
                     .at_path(path)
                     .and_then(|node| spin_value_after(node, action))
             {
-                self.0.children[*slot]
-                    .properties
-                    .insert("value", value.into());
+                self.0.children_mut()[*slot].write_input("value", value);
                 return true;
             }
             false
@@ -2920,11 +2904,11 @@ fn native_wheel_preserves_another_spin_draft_and_active_ime_composition() {
     for (id, x) in [("editor", 0.0), ("other", 128.0)] {
         let mut spin = Node::new("SpinBox", Some(id));
         for (name, value) in [("x", x), ("width", 100.0), ("height", 40.0)] {
-            spin.properties.insert(name, Length(value).into());
+            spin.write_input(name, Length(value));
         }
-        spin.properties.insert("wheel-enabled", true.into());
-        spin.properties.insert("value", 10_i64.into());
-        scene.children.push(spin);
+        spin.write_input("wheel-enabled", true);
+        spin.write_input("value", 10_i64);
+        scene.push_child(spin);
     }
     let mut app = Application::new(View(scene), LocalExecutor::new(|| {}));
     let frame = Rc::new(layout(
@@ -2989,18 +2973,17 @@ fn native_scroll_bar_touch_release_snaps_and_cancellation_keeps_the_dragged_posi
         ("height", 100.0),
         ("content-height", 500.0),
     ] {
-        view.properties.insert(name, Length(value).into());
+        view.write_input(name, Length(value));
     }
     let mut bar = Node::new("ScrollBar", Some("bar"));
     bar.set_scroll_target(&handle);
-    bar.properties.insert("x", Length(120.0).into());
-    bar.properties.insert("width", Length(12.0).into());
-    bar.properties.insert("height", Length(100.0).into());
-    bar.properties
-        .insert("snap-mode", ScrollSnapMode::OnRelease.into());
-    bar.properties.insert("step-size", 0.25_f64.into());
+    bar.write_input("x", Length(120.0));
+    bar.write_input("width", Length(12.0));
+    bar.write_input("height", Length(100.0));
+    bar.write_input("snap-mode", ScrollSnapMode::OnRelease);
+    bar.write_input("step-size", 0.25_f64);
     let mut window = Node::new("Window", None);
-    window.children.extend([view, bar]);
+    window.extend_children([view, bar]);
     let mut app = Application::new(View(window), LocalExecutor::new(|| {}));
     let viewport = Size::new(160.0, 120.0);
     let now = Instant::now();
@@ -3054,16 +3037,16 @@ fn touch_table_drag_commits_only_the_owned_contact(reorder: bool) {
         actions: Vec<ControlAction>,
     }
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut window = Node::new("Window", None);
             let mut table = Node::new("TableView", Some("table"));
-            table.properties.insert("width", Length(180.0).into());
-            table.properties.insert("height", Length(120.0).into());
-            table.properties.insert("drag-select", true.into());
-            table
-                .properties
-                .insert("row-header-width", Length(24.0).into());
-            table.properties.insert("movable-rows", true.into());
+            table.write_input("width", Length(180.0));
+            table.write_input("height", Length(120.0));
+            table.write_input("drag-select", true);
+            table.write_input("row-header-width", Length(24.0));
+            table.write_input("movable-rows", true);
             table.set_model_stamp(Some((10, 1)));
             table.table_view_mut().header = Some(TableHeader {
                 columns: vec![Node::new("TableColumn", None)].into(),
@@ -3081,19 +3064,20 @@ fn touch_table_drag_commits_only_the_owned_contact(reorder: bool) {
                 row_count: 2,
                 first_row: 0,
             });
-            table.children.extend((0..2).map(|index| {
+            table.extend_children((0..2).map(|index| {
                 let mut row = Node::new("ListRow", None);
-                row.row_key = self.model.row_key(index);
-                row.properties
-                    .insert("row-header-text", (index + 1).to_string().into());
+                row.set_row_key(self.model.row_key(index));
+                row.write_input("row-header-text", (index + 1).to_string());
                 row
             }));
-            window.children.push(table);
+            window.push_child(table);
             window
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn control_at(&mut self, _: &Node, path: &[usize], action: ControlAction) -> bool {
             assert_eq!(path, [0]);
             self.actions.push(action);
@@ -3206,24 +3190,28 @@ fn touch_drag_claims_one_contact_and_dispatches_drop_or_cancel() {
     #[derive(Default)]
     struct View(Vec<DragEvent>);
     impl Component for View {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut window = Node::new("Window", None);
             let area = |kind, x| {
                 let mut node = Node::new(kind, None);
                 for (property, value) in [("x", x), ("width", 80.0), ("height", 60.0)] {
-                    node.properties.insert(property, Length(value).into());
+                    node.write_input(property, Length(value));
                 }
                 node
             };
             let mut source = area("DragArea", 0.0);
-            source.properties.insert("allow-copy", true.into());
-            source.properties.insert("data", "touch".to_owned().into());
-            window.children.extend([source, area("DropArea", 100.0)]);
+            source.write_input("allow-copy", true);
+            source.write_input("data", "touch".to_owned());
+            window.extend_children([source, area("DropArea", 100.0)]);
             window
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for View {
         fn drag_event_at(&mut self, _: &Node, _: &[usize], event: &DragEvent) -> bool {
             self.0.push(event.clone());
             true
@@ -3293,7 +3281,7 @@ fn replacing_text_stops_an_active_touch_selection_scroll() {
     impl Component for Notes {
         fn render(&self) -> Node {
             let mut node = Node::new("TextArea", Some("notes"));
-            node.properties.insert("text", self.0.to_owned().into());
+            node.write_input("text", self.0.to_owned());
             node
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
@@ -3354,14 +3342,18 @@ fn replacing_text_stops_an_active_touch_selection_scroll() {
 fn clipboard_reply_commits_only_for_the_current_selection() {
     struct Editor(String);
     impl Component for Editor {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut node = Node::new("TextEdit", None);
-            node.properties.insert("text", self.0.clone().into());
+            node.write_input("text", self.0.clone());
             node
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for Editor {
         fn edit_at(&mut self, _: &Node, _: &[usize], value: String) -> bool {
             self.0 = value;
             true
@@ -3476,22 +3468,24 @@ fn vetoed_close_refreshes_the_scene_and_consumes_synchronous_retries() {
         requests: i64,
     }
     impl Component for Editor {
+        xrack_runtime::component_capabilities!(WindowController);
+
         fn render(&self) -> Node {
             let mut root = Node::new("Window", None);
-            root.properties.insert("requests", self.requests.into());
+            root.write_input("requests", self.requests);
             root
         }
 
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
-
+    }
+    impl xrack_runtime::capabilities::WindowController for Editor {
         fn close_requested(&mut self) -> bool {
             self.requests += 1;
             self.close = true;
             self.can_close
         }
-
         fn take_window_close_request(&mut self) -> bool {
             std::mem::take(&mut self.close)
         }
@@ -3580,6 +3574,8 @@ fn frame_cache_observes_visible_rows_and_ignores_offscreen_row_updates() {
     }
 
     impl Component for ListUi {
+        xrack_runtime::component_capabilities!(VirtualContent);
+
         fn render(&self) -> Node {
             let mut node = Node::new("ListView", None);
             node.list_view_mut().metrics = Some(ListMetrics {
@@ -3589,20 +3585,21 @@ fn frame_cache_observes_visible_rows_and_ignores_offscreen_row_updates() {
             node
         }
 
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+    impl xrack_runtime::capabilities::VirtualContent for ListUi {
         fn list_rows(&self, _: &[usize], range: Range<usize>) -> Vec<Node> {
             self.repeater.render_range(
                 || self.model.clone(),
                 range,
                 |_, item, _| {
                     let mut node = Node::new("Text", None);
-                    node.properties.insert("text", Value::String(item()));
+                    node.write_input("text", item());
                     node
                 },
             )
-        }
-
-        fn dispatch(&mut self, _: &str, _: &str) -> bool {
-            false
         }
     }
 
@@ -3664,13 +3661,13 @@ fn window_timer_schedule_tracks_the_active_component_layout() {
     ] {
         let mut window = Node::new("Window", None);
         let mut child = Node::new("Rectangle", None);
-        child.properties.insert("visible", visible.into());
+        child.write_input("visible", visible);
         child.set_item_mount(&mounts, "timer-owner");
         child.set_window_registrations(xrack_runtime::WindowRegistrations {
             timers: vec![slot.register(TimerConfig::new(80, true, false).unwrap(), |_| true)],
             ..xrack_runtime::WindowRegistrations::default()
         });
-        window.children.push(child);
+        window.push_child(child);
         app.set_test_scene(Rc::new(window));
         app.set_test_layout(Rc::new(layout(
             app.frame.scene(),
@@ -3696,14 +3693,9 @@ fn elastic_displacement_invalidates_prepared_geometry_without_offset_changes() {
     let mut scene = Node::new("Flickable", None);
     let viewport = ViewportHandle::for_flickable(false);
     scene.set_viewport_handle(&viewport);
-    scene.properties.insert(
-        "bounds-behavior",
-        FlickBoundsBehavior::DragOverBounds.into(),
-    );
-    scene
-        .properties
-        .insert("content-height", Length(260.0).into());
-    scene.children.push(Node::new("Rectangle", None));
+    scene.write_input("bounds-behavior", FlickBoundsBehavior::DragOverBounds);
+    scene.write_input("content-height", Length(260.0));
+    scene.push_child(Node::new("Rectangle", None));
     let scene = Rc::new(scene);
     let viewport = Size::new(120.0, 100.0);
     let mut input = Interaction::default();
@@ -3760,18 +3752,16 @@ fn reduced_motion_finishes_running_transitions_and_restores_future_animation() {
     let make_scene = |index: i64, progress: f64| {
         let mut scene = Node::new("Window", None);
         let mut badge = Node::new("ProgressIndicator", Some("progress"));
-        badge.properties.insert("progress", progress.into());
+        badge.write_input("progress", progress);
         badge.set_animation("progress", Animation::new(800, 0, Easing::LINEAR));
         let mut pages = Node::new("SwipeView", Some("pages"));
-        pages.properties.insert("current-index", index.into());
-        pages
-            .properties
-            .insert("transition-duration", 800_i64.into());
-        pages.children.extend([
+        pages.write_input("current-index", index);
+        pages.write_input("transition-duration", 800_i64);
+        pages.extend_children([
             Node::new("SwipePage", Some("first")),
             Node::new("SwipePage", Some("second")),
         ]);
-        scene.children.extend([badge, pages]);
+        scene.extend_children([badge, pages]);
         Rc::new(scene)
     };
     let size = Size::new(240.0, 180.0);
@@ -3839,12 +3829,10 @@ fn reduced_motion_preserves_direct_page_drag_and_skips_settling() {
         }
     }
     let mut scene = Node::new("SwipeView", None);
-    scene.properties.insert("current-index", 0_i64.into());
-    scene
-        .properties
-        .insert("transition-duration", 300_i64.into());
+    scene.write_input("current-index", 0_i64);
+    scene.write_input("transition-duration", 300_i64);
     scene.enable_swipe_preview(SwipePreviewHandle::default());
-    scene.children.extend([
+    scene.extend_children([
         Node::new("SwipePage", Some("first")),
         Node::new("SwipePage", Some("second")),
     ]);
@@ -3891,9 +3879,8 @@ fn swipe_preview_invalidates_the_native_frame_cache_until_canceled() {
     }
     let mut row = Node::new("SwipeDelegate", None);
     let mut actions = Node::new("SwipeRight", None);
-    actions.properties.insert("width", Length(96.0).into());
-    row.children
-        .extend([Node::new("SwipeContent", None), actions]);
+    actions.write_input("width", Length(96.0));
+    row.extend_children([Node::new("SwipeContent", None), actions]);
     let scene = Rc::new(row);
     let mut cache = FrameCache::default();
     let mut input = Interaction::default();
@@ -3940,13 +3927,13 @@ fn range_preview_updates_cached_thumb_geometry_and_cancellation_restores_it() {
     }
 
     let mut node = Node::new("RangeSlider", None);
-    node.properties.insert("live", false.into());
-    node.properties.insert("lower-value", 20.0_f64.into());
-    node.properties.insert("upper-value", 80.0_f64.into());
+    node.write_input("live", false);
+    node.write_input("lower-value", 20.0_f64);
+    node.write_input("upper-value", 80.0_f64);
     node.add_range_thumbs();
     let mut art = Node::new("RangeLowerHandle", None);
-    art.properties.insert("width", Length(40.0).into());
-    node.children.push(art);
+    art.write_input("width", Length(40.0));
+    node.push_child(art);
     let scene = Rc::new(node);
     let mut input = Interaction::default();
     let mut cache = FrameCache::default();
@@ -3992,7 +3979,7 @@ fn switch_drag_updates_cached_thumb_geometry_until_canceled() {
     }
 
     let mut node = Node::new("Switch", None);
-    node.properties.insert("checked", true.into());
+    node.write_input("checked", true);
     let scene = Rc::new(node);
     let viewport = Size::new(160.0, 44.0);
     let mut cache = FrameCache::default();
@@ -4043,7 +4030,7 @@ fn horizontal_scroll_invalidates_cached_table_geometry() {
     }
 
     let mut column = Node::new("TableColumn", None);
-    column.properties.insert("width", Length(240.0).into());
+    column.write_input("width", Length(240.0));
     let mut table = Node::new("TableView", None);
     table.table_view_mut().header = Some(TableHeader {
         columns: vec![column].into(),
@@ -4082,8 +4069,7 @@ impl Component for TestUi {
     fn render(&self) -> Node {
         self.renders.set(self.renders.get() + 1);
         let mut node = Node::new("Window", None);
-        node.properties
-            .insert("value", Value::Int(self.value.get()));
+        node.write_input("value", self.value.get());
         node
     }
 
@@ -4218,12 +4204,8 @@ fn image_playback_wakes_the_window_only_at_visible_frame_boundaries() {
     impl Component for View {
         fn render(&self) -> Node {
             let mut image = Node::new("AnimatedImage", None);
-            image
-                .properties
-                .insert("source", Image::Animated(&ANIMATION).into());
-            image
-                .properties
-                .insert("x", xrack_runtime::Length(self.x).into());
+            image.write_input("source", Image::Animated(&ANIMATION));
+            image.write_input("x", xrack_runtime::Length(self.x));
             image.set_item_mount(&self.mounts, "image");
             let playback = self.slot.populate(&mut image, || false);
             image.set_window_registrations(xrack_runtime::WindowRegistrations {
@@ -4231,7 +4213,7 @@ fn image_playback_wakes_the_window_only_at_visible_frame_boundaries() {
                 ..xrack_runtime::WindowRegistrations::default()
             });
             let mut window = Node::new("Window", None);
-            window.children.push(image);
+            window.push_child(image);
             window
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
@@ -4289,14 +4271,18 @@ fn image_playback_wakes_the_window_only_at_visible_frame_boundaries() {
 fn unconsumed_keys_continue_after_a_native_suggestion_region() {
     struct Editor(String);
     impl Component for Editor {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut input = Node::new("LineEdit", Some("editor"));
-            input.properties.insert("text", self.0.clone().into());
+            input.write_input("text", self.0.clone());
             input
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for Editor {
         fn edit_at(&mut self, _: &Node, _: &[usize], text: String) -> bool {
             self.0 = text;
             true
@@ -4336,14 +4322,18 @@ fn selecting_committed_ime_text_preserves_real_composition_and_avoids_model_writ
         writes: usize,
     }
     impl Component for Editor {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut node = Node::new("LineEdit", Some("editor"));
-            node.properties.insert("text", self.value.clone().into());
+            node.write_input("text", self.value.clone());
             node
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for Editor {
         fn edit_at(&mut self, _: &Node, _: &[usize], text: String) -> bool {
             self.writes += 1;
             self.value = text;
@@ -4391,16 +4381,20 @@ fn swapping_an_identical_builtin_document_retires_ime_selection_and_paste() {
         revision: i64,
     }
     impl Component for Field {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut field = Node::new("TextArea", Some("draft"));
-            field.set_property("text", self.text.clone().into());
-            field.set_property("persistent-selection", true.into());
-            field.set_property("document-revision", self.revision.into());
+            field.write_input("text", self.text.clone());
+            field.write_input("persistent-selection", true);
+            field.write_input("document-revision", self.revision);
             field
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for Field {
         fn edit_at(&mut self, _: &Node, _: &[usize], value: String) -> bool {
             self.text = value;
             true
@@ -4448,18 +4442,22 @@ fn swapping_an_identical_builtin_document_retires_ime_selection_and_paste() {
 fn native_ime_keeps_the_original_selection_and_rejects_late_commits() {
     struct Fields([String; 2]);
     impl Component for Fields {
+        xrack_runtime::component_capabilities!(InputRouter);
+
         fn render(&self) -> Node {
             let mut scene = Node::new("Window", None);
             for (i, name) in ["first", "second"].into_iter().enumerate() {
                 let mut field = Node::new("TextEdit", Some(name));
-                field.set_property("text", self.0[i].clone().into());
-                scene.children.push(field);
+                field.write_input("text", self.0[i].clone());
+                scene.push_child(field);
             }
             scene
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {
             false
         }
+    }
+    impl xrack_runtime::capabilities::InputRouter for Fields {
         fn edit_at(&mut self, _: &Node, path: &[usize], value: String) -> bool {
             self.0[path[0]] = value;
             true
@@ -4599,9 +4597,9 @@ fn custom_editor_rejects_stale_native_ime_and_clipboard_transactions() {
         fn render(&self) -> Node {
             let mut window = Node::new("Window", None);
             let mut node = Node::new("CustomItem", Some("native"));
-            node.set_property("implementation", "ime-client-test".to_owned().into());
+            node.write_input("implementation", "ime-client-test".to_owned());
             node.set_geometry_handle(&self.0);
-            window.children.push(node);
+            window.push_child(node);
             window
         }
         fn dispatch(&mut self, _: &str, _: &str) -> bool {

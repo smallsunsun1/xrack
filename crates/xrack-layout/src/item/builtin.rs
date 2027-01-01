@@ -1,8 +1,8 @@
 use super::container::{ContentLayout, LineOrFlow};
 use super::{
-    ArrangeContext, ButtonStyle, ContainerPaint, DeferredLayout, HitBehavior, Item, ItemAction,
+    ArrangeContext, ButtonStyle, ContainerPaint, DeferredLayout, HitBehavior, ItemAction,
     ItemEvent, ItemLayout, ItemPaint, ItemRef, MeasureContext, OverlayLayout, PageLayout,
-    PartPaint, RowLayout, ScrollContainer, ToggleStyle, container, overlays, views,
+    PartPaint, RowLayout, ScrollContainer, ToggleStyle, TypedItem, container, overlays, views,
 };
 use crate::{
     ImageRegion, NavigationKey, Size, ToggleGeometry,
@@ -15,7 +15,8 @@ use xrack_runtime::items::{
 };
 use xrack_runtime::{ControlBehavior as B, Node, Orientation, is_multiline_text_input};
 
-impl Item for Camera2D {
+impl TypedItem for Camera2D {
+    type Properties = xrack_runtime::CommonProperties;
     fn reuses_placement(&self) -> bool {
         true
     }
@@ -24,7 +25,7 @@ impl Item for Camera2D {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -37,11 +38,12 @@ impl Item for Camera2D {
     }
 }
 
-impl Item for Area2D {
+impl TypedItem for Area2D {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
     fn paint_role(&self, _: &Node) -> ItemPaint {
@@ -49,11 +51,12 @@ impl Item for Area2D {
     }
 }
 
-impl Item for Media {
+impl TypedItem for Media {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.content(super::visual::Content::Video)
     }
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
@@ -68,18 +71,24 @@ struct ScrollBar {
     interactive: bool,
 }
 
-impl Item for ScrollBar {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
-        let mut plan = cx.plain();
-        plan.overlay.scroll_focus = self.interactive && cx.input.is_focused(cx.path);
-        plan.overlay.indicator = !self.interactive || !cx.node.boolean("interactive", true);
-        plan
+impl TypedItem for ScrollBar {
+    type Properties = xrack_runtime::InteractiveProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.with_properties(self, |cx, props| {
+            let mut plan = cx.plain();
+            plan.overlay.scroll_focus = self.interactive && cx.input.is_focused(cx.path);
+            plan.overlay.indicator = !self.interactive || !props.interactive;
+            plan
+        })
     }
 
     fn focus_bounds(&self, item: super::ItemRef<'_, '_>) -> Option<crate::Rect> {
         let layout = item.layout;
         if !self.interactive
-            || !item.node.boolean("interactive", true)
+            || !item
+                .node
+                .interactive_properties()
+                .is_some_and(|p| p.interactive)
             || !layout
                 .scroll_control_geometry(item.node)
                 .is_some_and(crate::ScrollBarGeometry::scrollable)
@@ -91,12 +100,14 @@ impl Item for ScrollBar {
 
     fn paint_role(&self, node: &Node) -> ItemPaint {
         ItemPaint::ScrollBar {
-            interactive: self.interactive.then(|| node.boolean("interactive", true)),
+            interactive: self
+                .interactive
+                .then(|| node.interactive_properties().is_some_and(|p| p.interactive)),
         }
     }
 
     fn hit_behavior(&self, node: &Node) -> HitBehavior {
-        if self.interactive && node.boolean("interactive", true) {
+        if self.interactive && node.interactive_properties().is_some_and(|p| p.interactive) {
             HitBehavior::ScrollBar
         } else {
             HitBehavior::Transparent
@@ -147,12 +158,13 @@ impl Item for ScrollBar {
     }
 }
 
-impl Item for Text {
+impl TypedItem for Text {
+    type Properties = xrack_runtime::TextProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(match self.paint_role(cx.node) {
             ItemPaint::StyledText => Content::Styled,
@@ -207,31 +219,34 @@ impl Item for Text {
     }
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
-        let _measurement = xrack_runtime::update_profile::work(
-            "text-measure",
-            cx.node.element_id().unwrap_or("<unnamed>"),
-            None,
-        );
+        cx.with_properties(self, |cx, props| {
+            let _measurement = xrack_runtime::update_profile::work(
+                "text-measure",
+                cx.node.element_id().unwrap_or("<unnamed>"),
+                None,
+            );
 
-        let size = if crate::uses_label_layout(cx.node) {
-            cx.layout.measure_label(cx.node, cx.available.width)
-        } else if cx.node.kind == ItemKind::Text {
-            cx.layout.measure_node(
-                cx.node,
-                cx.node.text("text").unwrap_or(""),
-                cx.available.width,
-            )
-        } else {
-            Size::default()
-        };
-        cx.intrinsic(size)
+            let size = if crate::uses_label_layout(cx.node) {
+                cx.layout.measure_label(cx.node, cx.available.width)
+            } else if cx.node.kind == ItemKind::Text {
+                cx.layout.measure_node(
+                    cx.node,
+                    props.text.as_str().unwrap_or_default(),
+                    cx.available.width,
+                )
+            } else {
+                Size::default()
+            };
+            cx.intrinsic(size)
+        })
     }
 }
 
 pub(super) use xrack_runtime::items::TextInput;
 
-impl Item for TextInput {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for TextInput {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Editor;
         cx.editor(if is_multiline_text_input(cx.node.kind) {
             Editor::Area
@@ -301,8 +316,9 @@ struct Toggle {
     style: ToggleStyle,
 }
 
-impl Item for Toggle {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Toggle {
+    type Properties = xrack_runtime::ToggleProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.focus_ring(Content::Toggle)
     }
@@ -324,26 +340,30 @@ impl Item for Toggle {
     }
 
     fn arrange(&self, cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
-        if cx.node.control_part(ItemKind::ToggleIndicator).is_none()
-            && cx.node.control_part(ItemKind::SwitchThumb).is_none()
-        {
-            return None;
-        }
-        let geometry = ToggleGeometry::new(cx.node, cx.bounds, cx.direction);
-        let checked = cx.node.boolean("checked", false);
-        Some(
-            cx.node
-                .children
-                .iter()
-                .map(|child| {
-                    Placement::plain(match child.kind {
-                        ItemKind::ToggleIndicator => geometry.indicator,
-                        ItemKind::SwitchThumb => geometry.switch_thumb(checked, cx.switch_position),
-                        _ => cx.layout.absolute_child(child, cx.bounds),
+        cx.with_properties(self, |cx, props| {
+            if cx.node.control_part(ItemKind::ToggleIndicator).is_none()
+                && cx.node.control_part(ItemKind::SwitchThumb).is_none()
+            {
+                return None;
+            }
+            let geometry = ToggleGeometry::new(cx.node, cx.bounds, cx.direction);
+            let checked = props.checked.unwrap_or(false);
+            Some(
+                cx.node
+                    .children
+                    .iter()
+                    .map(|child| {
+                        Placement::plain(match child.kind {
+                            ItemKind::ToggleIndicator => geometry.indicator,
+                            ItemKind::SwitchThumb => {
+                                geometry.switch_thumb(checked, cx.switch_position)
+                            }
+                            _ => cx.layout.absolute_child(child, cx.bounds),
+                        })
                     })
-                })
-                .collect(),
-        )
+                    .collect(),
+            )
+        })
     }
 
     fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
@@ -351,27 +371,29 @@ impl Item for Toggle {
     }
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
-        let indicator = crate::toggle_indicator_size(cx.node);
-        let decoration = indicator.map_or(self.decoration, |size| {
-            size.width
-                + if cx.node.is_item_delegate() {
-                    34.0
-                } else {
-                    13.0
-                }
-        });
-        let label = cx.layout.measure_node(
-            cx.node,
-            cx.node.text("text").unwrap_or(""),
-            (cx.available.width - decoration).max(0.0),
-        );
-        let size = Size::new(
-            label.width + decoration,
-            label
-                .height
-                .max(indicator.map_or(26.0, |size| size.height.max(26.0))),
-        );
-        cx.intrinsic(size)
+        cx.with_properties(self, |cx, props| {
+            let indicator = crate::toggle_indicator_size(cx.node);
+            let decoration = indicator.map_or(self.decoration, |size| {
+                size.width
+                    + if cx.node.is_item_delegate() {
+                        34.0
+                    } else {
+                        13.0
+                    }
+            });
+            let label = cx.layout.measure_node(
+                cx.node,
+                props.text.as_deref().map_or("", String::as_str),
+                (cx.available.width - decoration).max(0.0),
+            );
+            let size = Size::new(
+                label.width + decoration,
+                label
+                    .height
+                    .max(indicator.map_or(26.0, |size| size.height.max(26.0))),
+            );
+            cx.intrinsic(size)
+        })
     }
 }
 
@@ -379,12 +401,13 @@ pub(super) use xrack_runtime::items::Image;
 
 struct TileMap;
 
-impl Item for TileMap {
+impl TypedItem for TileMap {
+    type Properties = xrack_runtime::CommonProperties;
     fn reuses_placement(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(Content::Tiles)
     }
@@ -412,12 +435,13 @@ impl Item for TileMap {
     }
 }
 
-impl Item for Image {
+impl TypedItem for Image {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(Content::Image {
             animated: self.animated,
@@ -461,8 +485,9 @@ impl Item for Image {
 
 struct SwipeDelegate;
 
-impl Item for SwipeDelegate {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for SwipeDelegate {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         let mut plan = cx.plain();
         plan.overlay.outline = cx.input.is_focused(cx.path);
         plan
@@ -506,8 +531,9 @@ impl Item for SwipeDelegate {
     }
 }
 
-impl Item for TableCell {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for TableCell {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::{Content, Editor, Surface};
         let editing = cx.input.table_cell_editing(cx.path);
         let invalid = cx.input.table_cell_edit_invalid(cx.node, cx.path);
@@ -541,8 +567,9 @@ impl Item for TableCell {
 
 struct FocusItem(ItemPaint, HitBehavior);
 
-impl Item for FocusItem {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for FocusItem {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::{Children, Content};
         match self.0 {
             ItemPaint::FocusScope => cx.focus_ring(Content::Empty),
@@ -564,7 +591,11 @@ impl Item for FocusItem {
 
     fn hit_behavior(&self, node: &Node) -> HitBehavior {
         match self.0 {
-            ItemPaint::FocusScope if !node.boolean("focus-on-click", true) => {
+            ItemPaint::FocusScope
+                if !node
+                    .field(xrack_runtime::fields::focus_scope::FOCUS_ON_CLICK)
+                    .unwrap_or(true) =>
+            {
                 HitBehavior::ChildrenOnly
             }
             _ => self.1,
@@ -582,8 +613,9 @@ impl Item for FocusItem {
 
 struct Indicator;
 
-impl Item for Indicator {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+impl TypedItem for Indicator {
+    type Properties = xrack_runtime::CommonProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         match self.paint_role(cx.node) {
             ItemPaint::Indicator(state) => cx.progress(state),
             _ => cx.plain(),
@@ -605,12 +637,13 @@ impl Item for Indicator {
 
 struct PointerItem(HitBehavior);
 
-impl Item for PointerItem {
+impl TypedItem for PointerItem {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -624,12 +657,13 @@ impl Item for PointerItem {
 }
 
 struct DefaultItem;
-impl Item for DefaultItem {
+impl TypedItem for DefaultItem {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
 
@@ -638,14 +672,15 @@ impl Item for DefaultItem {
     }
 }
 
-impl Item for Rectangle {
+impl TypedItem for Rectangle {
+    type Properties = xrack_runtime::RectangleProperties;
     fn reuses_placement(&self) -> bool {
         true
     }
     fn node_only_descriptor(&self) -> bool {
         true
     }
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
     fn paint_role(&self, _: &Node) -> ItemPaint {
@@ -653,11 +688,12 @@ impl Item for Rectangle {
     }
 }
 
-impl Item for SceneView3D {
+impl TypedItem for SceneView3D {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.content(super::visual::Content::Scene)
     }
     fn hit_behavior(&self, _: &Node) -> HitBehavior {
@@ -668,11 +704,12 @@ impl Item for SceneView3D {
     }
 }
 
-impl Item for CustomRender {
+impl TypedItem for CustomRender {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.content(super::visual::Content::External)
     }
     fn paint_role(&self, _: &Node) -> ItemPaint {
@@ -682,12 +719,13 @@ impl Item for CustomRender {
 
 struct Draw(ItemPaint);
 
-impl Item for Draw {
+impl TypedItem for Draw {
+    type Properties = xrack_runtime::CommonProperties;
     fn node_only_descriptor(&self) -> bool {
         true
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         match self.0 {
             ItemPaint::Vector => cx.content(Content::Path),
@@ -703,7 +741,7 @@ impl Item for Draw {
 
 /// Shared control behavior selects the item. Only visual variants need a
 /// concrete kind. A new behavior must explicitly opt into structural layout.
-pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
+pub(crate) fn item(kind: ItemKind) -> &'static dyn TypedItem {
     match kind.behavior() {
         B::ComboBox => &super::combo_box::ComboBox,
         B::SearchField => &super::search::SearchField,
@@ -822,7 +860,7 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
     }
 }
 
-fn structural_item(kind: ItemKind) -> &'static dyn Item {
+fn structural_item(kind: ItemKind) -> &'static dyn TypedItem {
     match kind {
         ItemKind::SceneView3D => &SceneView3D,
         ItemKind::Path => &Draw(ItemPaint::Vector),

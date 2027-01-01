@@ -949,8 +949,8 @@ mod tests {
     fn rich_table_accessibility_keeps_coordinates_and_text_offsets_on_cell_runs() {
         let rich = StyledText::from_markdown("| Name | Qty |\n|---|---|\n| 北 | 12 |").unwrap();
         let mut area = Node::new("TextArea", Some("notes"));
-        area.set_property("text", rich.text().to_owned().into());
-        area.set_property("styled-content", rich.clone().into());
+        area.write_input("text", rich.text().to_owned());
+        area.write_input("styled-content", rich.clone());
         let (_, runs) = runs_for(&area);
         assert_eq!(
             runs.iter()
@@ -982,8 +982,8 @@ mod tests {
         )
         .unwrap();
         let mut area = Node::new("TextArea", Some("document"));
-        area.set_property("text", rich.text().to_owned().into());
-        area.set_property("styled-content", rich.clone().into());
+        area.write_input("text", rich.text().to_owned());
+        area.write_input("styled-content", rich.clone());
         let (_, runs) = runs_for(&area);
         let visible = runs
             .iter()
@@ -1006,8 +1006,8 @@ mod tests {
         )
         .unwrap();
         let mut area = Node::new("TextArea", Some("document"));
-        area.set_property("text", rich.text().to_owned().into());
-        area.set_property("styled-content", rich.clone().into());
+        area.write_input("text", rich.text().to_owned());
+        area.write_input("styled-content", rich.clone());
         let (_, runs) = runs_for(&area);
         let visible = runs
             .iter()
@@ -1098,8 +1098,8 @@ mod tests {
             }],
         )
         .unwrap();
-        area.set_property("text", value.to_owned().into());
-        area.set_property("styled-content", rich.into());
+        area.write_input("text", value.to_owned());
+        area.write_input("styled-content", rich);
         let (document, runs) = runs_for(&area);
         let values: Vec<_> = runs.iter().map(|(_, n)| n.value().unwrap()).collect();
         assert_eq!(values, ["北", "e\u{301}", "👩‍💻", "عرب"]);
@@ -1135,7 +1135,7 @@ mod tests {
             assert_eq!(pair[0].1.next_on_line(), Some(pair[1].0));
             assert_eq!(pair[1].1.previous_on_line(), Some(pair[0].0));
         }
-        area.set_property("text", "changed".to_owned().into());
+        area.write_input("text", "changed".to_owned());
         let (_, stale) = runs_for(&area);
         assert_eq!(stale.len(), 1);
         assert!(stale[0].1.url().is_none());
@@ -1146,9 +1146,9 @@ mod tests {
     fn a_secret_editor_does_not_leak_style_splits_or_destinations() {
         let mut node = Node::new("LineEdit", None);
         let rich = StyledText::from_markdown("a[**key**](#private)").unwrap();
-        node.set_property("text", rich.text().to_owned().into());
-        node.set_property("styled-content", rich.into());
-        node.set_property("input-type", xrack_runtime::InputType::Password.into());
+        node.write_input("text", rich.text().to_owned());
+        node.write_input("styled-content", rich);
+        node.write_input("input-type", xrack_runtime::InputType::Password);
         let (_, runs) = runs_for(&node);
         assert_eq!(runs.len(), 1);
         let run = &runs[0].1;
@@ -1225,7 +1225,7 @@ mod tests {
     fn links_long_text_runs_on_the_same_line() {
         let value = format!("{} two", "a".repeat(RUN_CHARACTERS + 1));
         let mut field = Node::new("LineEdit", None);
-        field.properties.insert("text", value.clone().into());
+        field.write_input("text", value.clone());
         let mut id = 0;
         let (document, runs) = project_text(
             &field,

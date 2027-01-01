@@ -29,14 +29,14 @@ impl<'input, R: Recognizer<'input>> ErrorListener<'input, R> for Errors {
         message: &str,
         _: Option<&ANTLRError>,
     ) {
-        self.0.borrow_mut().push(Diagnostic {
-            span: Span {
+        self.0.borrow_mut().push(Diagnostic::new(
+            Span {
                 line: line as usize,
                 column: (column + 1) as usize,
                 source: 0,
             },
-            message: message.to_owned(),
-        });
+            message.to_owned(),
+        ));
     }
 }
 
@@ -91,14 +91,14 @@ fn parse_tree(source: &str) -> Result<Rc<DocumentContextAll<'_>>, Vec<Diagnostic
         return Err(diagnostics);
     }
     tree.map_err(|error| {
-        vec![Diagnostic {
-            span: Span {
+        vec![Diagnostic::new(
+            Span {
                 line: 1,
                 column: 1,
                 source: 0,
             },
-            message: error.to_string(),
-        }]
+            error.to_string(),
+        )]
     })
 }
 

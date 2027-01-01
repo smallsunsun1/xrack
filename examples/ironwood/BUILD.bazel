@@ -157,8 +157,7 @@ xr_ui_library(
     live_reload = True,
 )
 
-_SIM_SOURCES = [
-    "authored.rs",
+_CORE_SOURCES = [
     "balance.rs",
     "battle.rs",
     "tactics.rs",
@@ -181,6 +180,8 @@ _SIM_SOURCES = [
     "terrain.rs",
     "wilds.rs",
 ]
+
+_SIM_SOURCES = _CORE_SOURCES + ["authored.rs", "project_tape.rs"]
 
 _SIM_DEPS = [
     "//crates/xrack-ecs:xrack_ecs",
@@ -245,11 +246,48 @@ example_asset_launcher(
 )
 
 rust_binary(
+    name = "simulate_core",
+    srcs = [
+        "simulate_core.rs",
+        "workload.rs",
+    ] + _CORE_SOURCES,
+    crate_root = "simulate_core.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game_runtime",
+        "//crates/xrack-assets:project_reader",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:clap",
+    ],
+)
+
+rust_binary(
     name = "simulate",
-    srcs = ["headless.rs"] + _SIM_SOURCES,
+    srcs = [
+        "headless.rs",
+        "workload.rs",
+    ] + _SIM_SOURCES,
     crate_root = "headless.rs",
     edition = "2024",
-    deps = _SIM_DEPS + ["@crates//:clap","//crates/xrack-game-editor:headless"],
+    deps = _SIM_DEPS + [
+        "@crates//:clap",
+        "//crates/xrack-game-editor:headless",
+    ],
+)
+
+py_test(
+    name = "simulation_parity_test",
+    srcs = ["simulation_parity_test.py"],
+    args = [
+        "$(location :simulate_core)",
+        "$(location :simulate)",
+    ],
+    data = [
+        ":simulate",
+        ":simulate_core",
+    ],
+    python_version = "3.11",
 )
 
 rust_test(

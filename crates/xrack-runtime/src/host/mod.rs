@@ -3,6 +3,7 @@ pub(crate) mod event_loop;
 pub(crate) mod external_loader;
 pub(crate) mod image_animation;
 pub(crate) mod image_asset;
+pub(crate) mod image_playback;
 pub(crate) mod loader;
 pub(crate) mod media;
 pub(crate) mod native_dialog;

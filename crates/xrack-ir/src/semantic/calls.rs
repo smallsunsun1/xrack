@@ -20,10 +20,7 @@ impl<'a> Scope<'a> {
             .callback_info(owner, name)
             .map(|info| &info.signature)
             .or_else(|| self.owners[owner].callbacks.get(name).copied())
-            .ok_or_else(|| Diagnostic {
-                span,
-                message: format!("unknown callback `{reference}`"),
-            })?;
+            .ok_or_else(|| Diagnostic::new(span, format!("unknown callback `{reference}`")))?;
         if callback.private && self.is_external_access(current, owner) {
             return fail(span, format!("function `{reference}` is private"));
         }
@@ -260,15 +257,15 @@ impl<'a> Scope<'a> {
                     "column-index-for-field() requires a constant string field path",
                 );
             };
-            let name = serde_json::from_str::<String>(value).map_err(|error| Diagnostic {
-                span: field.span,
-                message: error.to_string(),
-            })?;
+            let name = serde_json::from_str::<String>(value)
+                .map_err(|error| Diagnostic::new(field.span, error.to_string()))?;
             let mut fields = Vec::new();
             if named_binding(target.members, "columns-model").is_some() {
-                let model = named_binding(target.members, "model").ok_or_else(|| Diagnostic {
-                    span: field.span,
-                    message: "column-index-for-field() requires a table model".into(),
+                let model = named_binding(target.members, "model").ok_or_else(|| {
+                    Diagnostic::new(
+                        field.span,
+                        "column-index-for-field() requires a table model".into(),
+                    )
                 })?;
                 let caller = self.for_caller(owner, "model");
                 if let Type::RecordList(row) =
@@ -570,9 +567,11 @@ impl<'a> Scope<'a> {
         }
         builtins::function(namespace, member)
             .map(Some)
-            .ok_or_else(|| Diagnostic {
-                span: call.span,
-                message: format!("unknown built-in function `{}`", call.callee),
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    call.span,
+                    format!("unknown built-in function `{}`", call.callee),
+                )
             })
     }
 

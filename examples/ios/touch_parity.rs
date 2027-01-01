@@ -2412,10 +2412,7 @@ fn exercise_system_direction<C: Component>(mut component: C) {
     let original = component.render_shared();
     assert_eq!(original.layout_direction(), None);
     let mut fixed = original.clone();
-    Rc::make_mut(&mut fixed).properties.insert(
-        "layout-direction",
-        Value::LayoutDirection(LayoutDirection::LeftToRight),
-    );
+    Rc::make_mut(&mut fixed).write_input("layout-direction", LayoutDirection::LeftToRight);
     let prepared =
         xrack_layout::apply_system_layout_direction(fixed.clone(), LayoutDirection::RightToLeft);
     assert!(Rc::ptr_eq(&prepared, &fixed));
@@ -4785,8 +4782,8 @@ fn exercise_native_action_fixture<C: Component>(app: C) {
     assert!(ui.find_path("network-details").is_err());
     assert_eq!(
         ui.node("checks-status").properties.get("accessible-live"),
-        Some(&xrack_runtime::Value::AccessibleLive(
-            xrack_runtime::AccessibleLive::Off
+        Some(xrack_runtime::PropertyRef::AccessibleLive(
+            &xrack_runtime::AccessibleLive::Off
         )),
     );
     ui.update(|app| assert!(app.control_at(&scene, &details, ControlAction::Expander(true))));
@@ -4794,8 +4791,8 @@ fn exercise_native_action_fixture<C: Component>(app: C) {
     assert_eq!(ui.node("checks-status").text("text"), Some("Checks 1"));
     assert_eq!(
         ui.node("checks-status").properties.get("accessible-live"),
-        Some(&xrack_runtime::Value::AccessibleLive(
-            xrack_runtime::AccessibleLive::Polite
+        Some(xrack_runtime::PropertyRef::AccessibleLive(
+            &xrack_runtime::AccessibleLive::Polite
         )),
     );
     input.reconcile(ui.scene(), ui.layout());

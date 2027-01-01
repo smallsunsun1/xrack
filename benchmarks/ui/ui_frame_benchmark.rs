@@ -1,4 +1,5 @@
 mod frame_benchmark_support;
+mod records_frame;
 
 use frame_benchmark_support::{SCALE, milliseconds, offscreen_target, percentiles};
 use std::{

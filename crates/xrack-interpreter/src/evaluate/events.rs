@@ -240,7 +240,7 @@ impl Instance {
             }
             return Ok(handled || finished);
         }
-        if xrack_runtime::supports_untyped_dispatch(kind, event) {
+        if kind.supports_untyped_dispatch(event) {
             if let Some(input) = input
                 && event == "accepted"
                 && matches!(kind.behavior(), xrack_runtime::ControlBehavior::TextEntry)

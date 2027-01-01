@@ -1,6 +1,6 @@
 //! Decode records used in expressions.
 use super::{Loader, Op, Parameter, RecordUpdateRef, Type, invalid, operand};
-use crate::{BuiltinField, Expression, Result, Value};
+use crate::{Expression, FieldReader, Result, Value};
 
 // Hints in a parsed module must never turn a mutable handle or a callback
 // into a value shared across invocations.
@@ -86,7 +86,7 @@ impl<'m> Loader<'m> {
         let argument = |this: &mut Self, index| this.expression(operand(op, index)?, parameters);
         Ok(Expression::BuiltinField(
             argument(self, 0)?,
-            BuiltinField::from_operation(op).map_err(|error| invalid(op, error))?,
+            FieldReader::from_operation(op).map_err(|error| invalid(op, error))?,
         ))
     }
 }

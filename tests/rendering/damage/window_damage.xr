@@ -426,3 +426,44 @@ export component SparseStreamProbe inherits Window {
         shadows:false;
     }
 }
+
+export component LocalPaintProbe inherits Window {
+    in property <bool> direct: false;
+    in property <int> frame-number: 0;
+    in property <int> page: 0;
+    in property <bool> shown: true;
+    in property <length> shift: 0px;
+    in property <bool> dim: false;
+    width <- 240px;
+    height <- 144px;
+    background <- #f2f6fc;
+    viewport := Rectangle {
+        x <- 8px; y <- 4px;
+        width <- 208px; height <- 91px;
+        clip <- true;
+        opacity <- root.dim ? 60% : 100%;
+        series := CustomItem {
+            x <- root.shift; y <- 2px;
+            width <- 200px; height <- 86px;
+            implementation: "local-probe";
+            data <- root.direct ? "direct" : "retained";
+            visible <- root.shown;
+            revision <- root.frame-number;
+        }
+        Rectangle {
+            x <- 138px; y <- 10px; width <- 64px; height <- 48px;
+            background <- #1560a260;
+            border-radius <- 7px;
+        }
+    }
+    pages := PageIndicator {
+        x <- 8px; y <- 99px; width <- 140px; height <- 32px;
+        count <- 7;
+        current-index <- root.page;
+        interactive <- true;
+    }
+    confirm := Button {
+        x <- 156px; y <- 99px; width <- 76px; height <- 32px;
+        text <- "Apply";
+    }
+}

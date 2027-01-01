@@ -223,7 +223,7 @@ mod tests {
     use super::super::{numbered_lines, set_patch, split};
     use super::*;
     use std::time::Duration;
-    use xrack_runtime::{EventResult, KeyEvent, KeyPhase, Length, Orientation};
+    use xrack_runtime::{ComponentExt, EventResult, KeyEvent, KeyPhase, Length, Orientation};
     use xrack_testing::{Size, UiDriver};
 
     #[test]

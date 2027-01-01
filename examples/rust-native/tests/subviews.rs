@@ -1,5 +1,5 @@
 use std::{rc::Rc, time::Duration};
-use xrack::{Component, Value, layout::Size, ui::*};
+use xrack::{Component, ComponentExt, Value, layout::Size, ui::*};
 use xrack_testing::UiDriver;
 
 #[test]
@@ -126,7 +126,7 @@ fn only_explicit_links_write_back_and_the_last_setter_wins() {
                     .y(px(120))
                     .link_text(&discarded)
                     .configure(|node| {
-                        node.set_property("text", Value::String("configured".into()));
+                        node.write_input("text", "configured");
                     }),
             )
     });
@@ -218,7 +218,9 @@ fn replacing_bound_list_and_mesh_refreshes_only_their_projections() {
     let c = app.render_shared();
     assert!(b.children[0].shares_storage_with(&c.children[0]));
     for (scene, expected) in [(a, Mesh3D::Box), (c, Mesh3D::Sphere)] {
-        let Some(Value::SceneObjects(model)) = scene.children[1].properties.get("model") else {
+        let Some(xrack::PropertyRef::SceneObjects(model)) =
+            scene.children[1].properties.get("model")
+        else {
             panic!("missing model")
         };
         assert_eq!(model.objects()[0].mesh, expected);
@@ -397,7 +399,9 @@ fn changing_a_spatial_child_recomputes_its_viewport_projection() {
     mesh.set("cube");
     let second = app.render_shared();
     for (scene, expected) in [(first, Mesh3D::Sphere), (second, Mesh3D::Box)] {
-        let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model") else {
+        let Some(xrack::PropertyRef::SceneObjects(model)) =
+            scene.children[0].properties.get("model")
+        else {
             panic!("missing scene")
         };
         assert_eq!(model.objects()[0].mesh, expected);
@@ -611,7 +615,9 @@ fn replacing_assets_reprojects_without_losing_neighboring_mounts() {
     let after = app.render_shared();
     assert!(after.children[1].shares_storage_with(&before.children[1]));
     for (frame, shape) in [(before, Mesh3D::Sphere), (after, Mesh3D::Box)] {
-        let Some(Value::SceneObjects(model)) = frame.children[0].properties.get("model") else {
+        let Some(xrack::PropertyRef::SceneObjects(model)) =
+            frame.children[0].properties.get("model")
+        else {
             panic!("missing model")
         };
         assert_eq!(model.objects()[0].mesh, shape);

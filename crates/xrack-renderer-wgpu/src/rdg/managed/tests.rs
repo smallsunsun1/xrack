@@ -2025,6 +2025,32 @@ fn rdg_one_submission_combines_aliases_merged_draws_and_two_forks() -> Result<()
     Ok(())
 }
 
+// Both array fixtures use a reflected dispatch on every backend. Only
+// builds with a private shader translator can offer it to the queue planner.
+// Even there, the selected device may still execute it on the primary queue.
+fn assert_array_dispatch(graph: &FrameGraph, pass: usize, entry: &str, grid: [u32; 3]) {
+    let task = &graph.tasks[pass];
+    let Some(Program::Shader(shader)) = &task.program else {
+        panic!("missing managed shader for pass {pass}");
+    };
+    let KindOfProgram::Dispatch {
+        entry: name,
+        count: DispatchCount::Direct(groups),
+    } = &shader.op
+    else {
+        panic!("expected a direct dispatch for pass {pass}");
+    };
+    assert_eq!((name.as_ref(), *groups), (entry, grid));
+    let mut candidates = graph.kernels().map(|p| (p.pass, p.grid));
+    if cfg!(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    )) {
+        assert_eq!(candidates.next(), Some((pass, Grid::Direct(grid))));
+    }
+    assert_eq!(candidates.next(), None);
+}
+
 #[test]
 #[ignore = "requires a GPU"]
 fn rdg_native_disjoint_bindings_and_mip_arrays() -> Result<(), String> {
@@ -2105,7 +2131,7 @@ fn rdg_native_disjoint_bindings_and_mip_arrays() -> Result<(), String> {
         g.read_image("layer one", output.plane(0, 1))?,
     ];
     let bytes = 32 + 2 * 128 + 2 * (128 + 32) * 4 + 2 * 128;
-    assert_eq!(g.kernels().map(|p| p.pass).collect::<Vec<_>>(), [job]);
+    assert_array_dispatch(&g, job, "run", [1, 1, 2]);
     let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(bytes))?;
     let native = r.compute.independent();
     if native {
@@ -2241,7 +2267,7 @@ fn rdg_native_depth_array_shadow_compare() -> Result<(), String> {
         )?;
         independent_color(&mut g)?;
         let read = g.read_buffer("visibility", result, 0..8)?;
-        assert_eq!(g.kernels().next().map(|p| p.pass), Some(id));
+        assert_array_dispatch(&g, id, "shadow", [1; 3]);
         let (exec, report) = capture(|| r.prepare_graph(&g, GraphBudget::default()));
         let mut exec = exec?;
         let native = r.compute.independent();

@@ -29,7 +29,8 @@ use xrack_painter::{
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Color as UiColor, Image, ImageAsset, ImageFit, ImageFormat, ImageHorizontalAlignment,
-    ImageIdentity, ImagePixels, ImageRendering, ImageVerticalAlignment, MediaFrame, Node, Value,
+    ImageIdentity, ImagePixels, ImageRendering, ImageVerticalAlignment, MediaFrame, Node,
+    PropertyRef,
 };
 
 struct CanvasBitmapPlacement {
@@ -467,16 +468,16 @@ impl CanvasPatternAxis {
     }
 }
 
-pub(super) fn has_sampling_window(value: &Value) -> bool {
+pub(super) fn has_sampling_window(value: PropertyRef<'_>) -> bool {
     match value {
-        Value::Image(Image::Loaded(image)) => image.sampling_region().is_some(),
-        Value::ImageAsset(asset) => asset.sampling_region().is_some(),
+        PropertyRef::Image(Image::Loaded(image)) => image.sampling_region().is_some(),
+        PropertyRef::ImageAsset(asset) => asset.sampling_region().is_some(),
         _ => false,
     }
 }
 
 pub(super) struct PlainImage<'a> {
-    source: Option<&'a Value>,
+    source: Option<PropertyRef<'a>>,
     sprite: Option<&'a Node>,
     fit: Option<ImageFit>,
     rendering: ImageRendering,
@@ -494,9 +495,9 @@ pub(super) fn faded_mask(node: &Node, layout: &LayoutNode) -> Option<(ImageAsset
         || !*ENABLED.get_or_init(|| std::env::var_os("XRACK_FX_IMAGES").is_none_or(|v| v != "0"))
         || !matches!(
             node.properties.get("image-fit"),
-            Some(Value::ImageFit(ImageFit::Fill))
+            Some(xrack_runtime::PropertyRef::ImageFit(ImageFit::Fill))
         )
-        || !node.properties.keys().all(|&k| {
+        || !node.properties.keys().all(|k| {
             matches!(
                 k,
                 "x" | "y"
@@ -554,18 +555,24 @@ impl<'a> PlainImage<'a> {
         };
         // Collect presentation while checking the properties that are safe
         // in an ordinary quad. The full painter handles everything else.
-        for (&name, value) in &node.properties {
+        for (name, value) in &node.properties {
             match (name, value) {
                 ("source", value) if sprite.is_none() && has_sampling_window(value) => return None,
                 ("source", value) => image.source = Some(value),
-                ("image-fit", Value::ImageFit(fit)) => image.fit = Some(*fit),
-                ("image-rendering", Value::ImageRendering(rendering)) => {
+                ("image-fit", xrack_runtime::PropertyRef::ImageFit(fit)) => image.fit = Some(*fit),
+                ("image-rendering", xrack_runtime::PropertyRef::ImageRendering(rendering)) => {
                     image.rendering = *rendering
                 }
-                ("horizontal-alignment", Value::ImageHorizontalAlignment(alignment)) => {
+                (
+                    "horizontal-alignment",
+                    xrack_runtime::PropertyRef::ImageHorizontalAlignment(alignment),
+                ) => {
                     image.horizontal = Some(*alignment);
                 }
-                ("vertical-alignment", Value::ImageVerticalAlignment(alignment)) => {
+                (
+                    "vertical-alignment",
+                    xrack_runtime::PropertyRef::ImageVerticalAlignment(alignment),
+                ) => {
                     image.vertical = Some(*alignment);
                 }
                 (
@@ -604,8 +611,8 @@ impl<'a> PlainImage<'a> {
 
     pub(super) fn asset(&self) -> Option<ImageAsset> {
         match self.source? {
-            Value::Image(image) => Some(image.clone().into()),
-            Value::ImageAsset(asset) => Some(asset.clone()),
+            PropertyRef::Image(image) => Some(image.clone().into()),
+            PropertyRef::ImageAsset(asset) => Some(asset.clone()),
             _ => None,
         }
     }

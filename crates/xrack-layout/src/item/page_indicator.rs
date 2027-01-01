@@ -1,4 +1,4 @@
-use super::{Item, ItemAction, ItemEvent, ItemPaint, ItemRef, MeasureContext};
+use super::{ItemAction, ItemEvent, ItemPaint, ItemRef, MeasureContext, TypedItem};
 use crate::{NavigationKey, input::navigation_axis};
 use crate::{Point, Rect, Size};
 use xrack_runtime::{ControlAction, page_indicator_step};
@@ -153,9 +153,20 @@ impl PageIndicatorGeometry {
 }
 
 fn sizing(node: &Node) -> (f32, f32, f32) {
-    let dot = node.length("dot-size").unwrap_or(8.0).clamp(2.0, 32.0);
-    let spacing = node.length("spacing").unwrap_or(8.0).clamp(0.0, 48.0);
-    let (min_step, min_cross) = if node.boolean("interactive", false) {
+    let dot = node
+        .field(xrack_runtime::fields::page_indicator::DOT_SIZE)
+        .and_then(xrack_runtime::Dimension::pixels)
+        .unwrap_or(8.0)
+        .clamp(2.0, 32.0);
+    let spacing = node
+        .field(xrack_runtime::fields::page_indicator::SPACING)
+        .and_then(xrack_runtime::Dimension::pixels)
+        .unwrap_or(8.0)
+        .clamp(0.0, 48.0);
+    let (min_step, min_cross) = if node
+        .page_indicator_properties()
+        .is_some_and(|p| p.interactive)
+    {
         (18.0, 22.0)
     } else {
         (6.0, 16.0)
@@ -169,13 +180,16 @@ fn sizing(node: &Node) -> (f32, f32, f32) {
 
 pub(super) struct PageIndicator;
 
-impl Item for PageIndicator {
+impl TypedItem for PageIndicator {
+    type Properties = xrack_runtime::PageIndicatorProperties;
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::INTRINSIC_HEIGHT
     }
 
     fn focusable(&self, node: &Node) -> bool {
-        node.boolean("interactive", false) && page_indicator_count(node) != 0
+        node.page_indicator_properties()
+            .is_some_and(|p| p.interactive)
+            && page_indicator_count(node) != 0
     }
 
     fn event(&self, item: ItemRef<'_, '_>, event: ItemEvent) -> Option<ItemAction> {
@@ -216,53 +230,56 @@ impl Item for PageIndicator {
         ItemPaint::PageIndicator
     }
 
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
-        let style = (cx.style)();
-        let geometry = PageIndicatorGeometry::with_layout_direction(
-            cx.node,
-            Rect::new(0., 0., cx.bounds.width, cx.bounds.height),
-            cx.direction,
-        );
-        let hovered = geometry.and_then(|g| {
-            (cx.enabled && cx.input.is_hovered(cx.path))
-                .then(|| {
-                    g.markers()
-                        .find(|m| cx.input.page_marker_hovered(cx.path, m.index))
-                        .map(|m| m.index)
-                })
-                .flatten()
-        });
-        let tints = if cx.enabled {
-            [
-                cx.node.color("color").unwrap_or(style.border),
-                cx.node.color("current-color").unwrap_or(style.accent),
-                style.text,
-            ]
-        } else {
-            [style.disabled, style.disabled_text, style.text]
-        };
-        let plan = cx.focus_ring(super::visual::Content::Empty);
-        cx.retain(plan, (geometry, hovered, tints), |paint| {
-            paint.clear();
-            let Some(geometry) = geometry else {
-                return;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.with_properties(self, |cx, props| {
+            let style = (cx.style)();
+            let geometry = PageIndicatorGeometry::with_layout_direction(
+                cx.node,
+                Rect::new(0., 0., cx.bounds.width, cx.bounds.height),
+                cx.direction,
+            );
+            let hovered = geometry.and_then(|g| {
+                (cx.enabled && cx.input.is_hovered(cx.path))
+                    .then(|| {
+                        g.markers()
+                            .find(|m| cx.input.page_marker_hovered(cx.path, m.index))
+                            .map(|m| m.index)
+                    })
+                    .flatten()
+            });
+            let tints = if cx.enabled {
+                [
+                    props.color.unwrap_or(style.border),
+                    props.current_color.unwrap_or(style.accent),
+                    style.text,
+                ]
+            } else {
+                [style.disabled, style.disabled_text, style.text]
             };
-            let mut groups = [Vec::new(), Vec::new(), Vec::new()];
-            for m in geometry.markers() {
-                let i = if m.selected {
-                    1
-                } else if Some(m.index) == hovered {
-                    2
-                } else {
-                    0
+            let plan = cx.focus_ring(super::visual::Content::Empty);
+            cx.retain(plan, (geometry, hovered, tints), |paint| {
+                let Some(geometry) = geometry else {
+                    paint.clear();
+                    return;
                 };
-                groups[i].push([m.center.x, m.center.y, m.diameter * 0.5]);
-            }
-            for (circles, color) in groups.into_iter().zip(tints) {
-                if !circles.is_empty() {
-                    paint.push(xrack_runtime::CustomItemDrawing::Circles { circles, color });
+                let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+                for m in geometry.markers() {
+                    let i = if m.selected {
+                        1
+                    } else if Some(m.index) == hovered {
+                        2
+                    } else {
+                        0
+                    };
+                    groups[i].push([m.center.x, m.center.y, m.diameter * 0.5]);
                 }
-            }
+                paint.replace_drawings(groups.into_iter().zip(tints).filter_map(
+                    |(circles, color)| {
+                        (!circles.is_empty())
+                            .then_some(xrack_runtime::CustomItemDrawing::Circles { circles, color })
+                    },
+                ));
+            })
         })
     }
 

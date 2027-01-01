@@ -975,10 +975,9 @@ impl StyledText {
                 event,
                 Event::Start(Tag::HtmlBlock) | Event::Html(_) | Event::InlineHtml(_)
             ) {
-                return Self::from_markdown_with_inline_images(source, |_| {
-                    Err("unresolved image".into())
-                })
-                .map_err(|_| StyledTextError::Unsupported("unsafe or invalid Markdown fragment"));
+                return Self::markdown_fragment(source).map_err(|_| {
+                    StyledTextError::Unsupported("unsafe or invalid Markdown fragment")
+                });
             }
             builder.push_event(event)?;
         }

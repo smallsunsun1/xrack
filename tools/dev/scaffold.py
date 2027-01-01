@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
-BUILTINS = "crates/xrack-syntax/src/builtins.rs"
+BUILTINS = "crates/xrack-syntax/src/builtins/mod.rs"
+OPERATIONS = "crates/xrack-syntax/src/builtins/operations.rs"
+FUNCTIONS = "crates/xrack-syntax/src/builtins/functions/standard.rs"
 PIPELINE = "mlir/lib/Pass/XrackPipeline.cc"
 PASSES = "mlir/include/xrack/Dialect/XR/Transforms/Passes.td"
 
@@ -272,17 +274,17 @@ mod tests {{
 def builtin(plan: Plan, name: str, key: str) -> None:
     spelling = key.replace("_", "-")
     functions = (
-        plan.source(BUILTINS)
+        plan.source(OPERATIONS)
         .split("operations!(MathFunction {", 1)[1]
         .split("});", 1)[0]
     )
     if f'"{spelling}"' in functions:
         raise ValueError(f"Math.{spelling} already exists")
     plan.insert(
-        BUILTINS, '    IsFinite => "is-finite",', f'    {name} => "{spelling}",\n'
+        OPERATIONS, '    IsFinite => "is-finite",', f'    {name} => "{spelling}",\n'
     )
     plan.insert(
-        BUILTINS,
+        FUNCTIONS,
         "    math(\n        MathFunction::Sin,",
         f"""    math(
         MathFunction::{name},

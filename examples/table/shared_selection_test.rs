@@ -75,6 +75,7 @@ fn changes_from_either_view_publish_one_key_snapshot() {
         .unwrap()
         .create("SharedSelectionDemo")
         .unwrap();
+    assert!(interpreted.try_render().unwrap().find("toggle").is_some());
     exercise(
         interpreted,
         |ui| {

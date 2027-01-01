@@ -1,3 +1,4 @@
+pub use crate::scene3d::prepared::sky::{SKY_PROGRAM_ENTRY, SKY_RAY_WGSL, SKY_SCREEN_ENTRY};
 use std::{f32::consts::TAU, sync::Arc};
 
 use nalgebra::Vector3;
@@ -9,30 +10,20 @@ use crate::{
 
 use super::sky_uniforms::SkyShader;
 
-/// Raw shader entrypoint shared by compile-time WGSL validation and the GPU.
-#[doc(hidden)]
-pub const SKY_PROGRAM_ENTRY: &str = include_str!("sky_program.wgsl");
-
-#[doc(hidden)]
-pub const SKY_RAY_WGSL: &str = include_str!("sky_ray.wgsl");
-
-#[doc(hidden)]
-pub const SKY_SCREEN_ENTRY: &str = include_str!("sky_screen.wgsl");
-
 #[doc(hidden)]
 pub fn prepare_sky_record(
     record: RecordValue,
     resolve: impl FnOnce(&str) -> Option<Arc<SkyShader>>,
     textures: impl FnOnce(&RecordValue) -> Vec<BufferInput>,
-) -> Value {
+) -> crate::PropertyValue {
     if record.field("enabled") != Some(&Value::Bool(false))
         && let Some(Value::String(key)) = record.field("shader")
         && let Some(shader) = resolve(key).filter(|shader| !shader.source.is_empty())
     {
         let inputs = textures(&record);
-        return Value::SceneSky(Arc::new(SkyProgram::new(&record, shader, inputs)));
+        return crate::PropertyValue::SceneSky(Arc::new(SkyProgram::new(&record, shader, inputs)));
     }
-    Value::Record(record)
+    record.into()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

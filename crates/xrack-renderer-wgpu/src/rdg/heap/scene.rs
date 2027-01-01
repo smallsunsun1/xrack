@@ -232,6 +232,31 @@ pub(crate) struct ViewLease {
     ids: Vec<Resource>,
 }
 
+impl ViewLease {
+    fn submit_epoch(
+        &self,
+        _queue: &wgpu::Queue,
+        _phase: usize,
+        _commands: wgpu::CommandBuffer,
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        match &self.markers {
+            Markers::Plain => Err("missing native heap markers".into()),
+            #[cfg(all(
+                target_arch = "x86_64",
+                any(target_os = "linux", target_os = "windows")
+            ))]
+            Markers::Vulkan(markers) => markers.submit_epoch(
+                &self.device,
+                _queue,
+                vec![(_phase, _commands)],
+                _phase == 0 && self.shared != 0,
+            ),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            Markers::Dx12(markers) => markers.submit(_queue, vec![(_phase, _commands)]),
+        }
+    }
+}
+
 pub(crate) struct Activation {
     phase: usize,
     lease: Arc<ViewLease>,
@@ -262,26 +287,7 @@ impl Activation {
         m.switches += r.switches.len();
     }
     pub(in crate::rdg) fn issue(self, queue: &wgpu::Queue) -> Result<Arc<ViewLease>, String> {
-        let parts = vec![(self.phase, self.commands)];
-        match &self.lease.markers {
-            Markers::Plain => return Err("missing native heap markers".into()),
-            #[cfg(all(
-                target_arch = "x86_64",
-                any(target_os = "linux", target_os = "windows")
-            ))]
-            Markers::Vulkan(m) => {
-                m.submit_epoch(
-                    &self.lease.device,
-                    queue,
-                    parts,
-                    self.phase == 0 && self.lease.shared != 0,
-                )?;
-            }
-            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-            Markers::Dx12(m) => {
-                m.submit(queue, parts)?;
-            }
-        }
+        self.lease.submit_epoch(queue, self.phase, self.commands)?;
         if self.phase == 0 {
             observe("viewport heap", &self.lease.plan);
             self.lease.report.emit(&self.lease.device, &self.lease.plan);

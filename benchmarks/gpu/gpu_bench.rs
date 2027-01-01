@@ -74,14 +74,14 @@ impl Component for Layers {
         };
         let [width, height] = Self::SIZE.map(f64::from);
         for (property, value) in [("x", 0.), ("y", 0.), ("width", width), ("height", height)] {
-            scene.set_property(property, Length(value).into());
+            scene.write_input(property, Length(value));
         }
-        scene.set_property("camera-orthographic-height", 4.4.into());
-        scene.set_property("camera-yaw", self.yaw.into());
+        scene.write_input("camera-orthographic-height", 4.4);
+        scene.write_input("camera-yaw", self.yaw);
         let mut root = Node::new("Window", None);
-        root.set_property("width", Length(width).into());
-        root.set_property("height", Length(height).into());
-        root.children.push(scene);
+        root.write_input("width", Length(width));
+        root.write_input("height", Length(height));
+        root.push_child(scene);
         root
     }
 

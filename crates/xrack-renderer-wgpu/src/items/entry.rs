@@ -1641,7 +1641,7 @@ pub(crate) fn draw_area(
         .or_else(|| {
             matches!(
                 node.properties.get("horizontal-alignment"),
-                Some(xrack_runtime::Value::TextHorizontalAlignment(
+                Some(xrack_runtime::PropertyRef::TextHorizontalAlignment(
                     xrack_runtime::TextHorizontalAlignment::Justify
                 ))
             )

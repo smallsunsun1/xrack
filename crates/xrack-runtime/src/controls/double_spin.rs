@@ -188,11 +188,11 @@ mod tests {
     #[test]
     fn draft_step_wraps_at_the_display_precision_and_rejects_a_stale_step_size() {
         let mut node = Node::new("DoubleSpinBox", None);
-        node.properties.insert("value", 0.2_f64.into());
-        node.properties.insert("minimum", (-0.4_f64).into());
-        node.properties.insert("maximum", 0.3_f64.into());
-        node.properties.insert("wrap", true.into());
-        node.properties.insert("step-size", 0.1_f64.into());
+        node.write_input("value", 0.2_f64);
+        node.write_input("minimum", -0.4_f64);
+        node.write_input("maximum", 0.3_f64);
+        node.write_input("wrap", true);
+        node.write_input("step-size", 0.1_f64);
         let action = SpinAction::StepFromDecimalDraft {
             original: SpinDecimal::new(0.2),
             draft: SpinDecimal::parse("0,30", ',').unwrap(),
@@ -203,47 +203,56 @@ mod tests {
                 &node,
                 action,
                 || true,
-                || live.properties["value"].clone(),
-                |name| live.properties.get(name).cloned(),
+                || {
+                    live.properties
+                        .get("value")
+                        .and_then(crate::PropertyRef::to_value)
+                        .unwrap()
+                },
+                |name| {
+                    live.properties
+                        .get(name)
+                        .and_then(crate::PropertyRef::to_value)
+                },
                 || decimal_spin_value_after(&node, action),
             )
         };
         assert_eq!(prepare(&node), Some(-0.4));
         let mut live = node.clone();
-        live.properties.insert("step-size", 0.25_f64.into());
+        live.write_input("step-size", 0.25_f64);
         assert_eq!(prepare(&live), None);
         assert_eq!(decimal_spin_value_after(&live, action), Some(-0.4));
-        live.properties.insert("value", 0.1_f64.into());
+        live.write_input("value", 0.1_f64);
         assert_eq!(decimal_spin_value_after(&live, action), None);
     }
 
     #[test]
     fn decimal_steps_compare_rounded_values_before_wrapping() {
         let mut node = Node::new("DoubleSpinBox", None);
-        node.properties.insert("minimum", (-0.4_f64).into());
-        node.properties.insert("maximum", 0.3_f64.into());
-        node.properties.insert("step-size", 0.1_f64.into());
-        node.properties.insert("wrap", true.into());
-        node.properties.insert("value", 0.2_f64.into());
+        node.write_input("minimum", -0.4_f64);
+        node.write_input("maximum", 0.3_f64);
+        node.write_input("step-size", 0.1_f64);
+        node.write_input("wrap", true);
+        node.write_input("value", 0.2_f64);
         assert_eq!(
             decimal_spin_value_after(&node, SpinAction::Increase),
             Some(0.3)
         );
-        node.properties.insert("value", 0.3_f64.into());
+        node.write_input("value", 0.3_f64);
         assert_eq!(
             decimal_spin_value_after(&node, SpinAction::Increase),
             Some(-0.4)
         );
-        node.properties.insert("value", (-0.4_f64).into());
+        node.write_input("value", -0.4_f64);
         assert_eq!(
             decimal_spin_value_after(&node, SpinAction::Decrease),
             Some(0.3)
         );
 
-        node.properties.insert("minimum", (-f64::MAX).into());
-        node.properties.insert("maximum", f64::MAX.into());
-        node.properties.insert("value", f64::MAX.into());
-        node.properties.insert("step-size", f64::MAX.into());
+        node.write_input("minimum", -f64::MAX);
+        node.write_input("maximum", f64::MAX);
+        node.write_input("value", f64::MAX);
+        node.write_input("step-size", f64::MAX);
         assert_eq!(
             decimal_spin_value_after(&node, SpinAction::Increase),
             Some(-f64::MAX)

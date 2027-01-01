@@ -124,79 +124,77 @@ pub(super) fn kind(op: Op<'_>, ty: &Type) -> Result<ValueType> {
 pub(super) fn prepare_literal_properties(
     visual: &Visual,
     bindings: &mut [Binding],
-) -> Option<Box<xrack_runtime::NodeProperties>> {
+) -> std::result::Result<Option<Box<xrack_runtime::PreparedInputs>>, xrack_runtime::PropertyError> {
     let Visual::Builtin(
-        ItemKind::Window
+        kind @ (ItemKind::Window
         | ItemKind::ApplicationWindow
         | ItemKind::Rectangle
         | ItemKind::Text
         | ItemKind::Label
         | ItemKind::HorizontalLayout
-        | ItemKind::VerticalLayout,
+        | ItemKind::VerticalLayout),
     ) = visual
     else {
-        return None;
+        return Ok(None);
     };
-    let values: xrack_runtime::NodeProperties = bindings
-        .iter()
-        .enumerate()
-        .filter_map(|(index, binding)| {
-            if binding.vector_path.is_some()
-                || !matches!(
-                    binding.id,
-                    Prop::X
-                        | Prop::Y
-                        | Prop::Z
-                        | Prop::WIDTH
-                        | Prop::HEIGHT
-                        | Prop::MIN_WIDTH
-                        | Prop::MAX_WIDTH
-                        | Prop::MIN_HEIGHT
-                        | Prop::MAX_HEIGHT
-                        | Prop::BACKGROUND
-                        | Prop::BORDER_COLOR
-                        | Prop::BORDER_WIDTH
-                        | Prop::BORDER_RADIUS
-                        | Prop::OPACITY
-                        | Prop::CLIP
-                        | Prop::VISIBLE
-                        | Prop::COLOR
-                        | Prop::TEXT
-                        | Prop::FONT_SIZE
-                        | Prop::FONT_FAMILY
-                        | Prop::FONT_WEIGHT
-                        | Prop::HORIZONTAL_ALIGNMENT
-                        | Prop::VERTICAL_ALIGNMENT
-                        | Prop::WRAP
-                        | Prop::SPACING
-                )
-                || bindings
-                    .iter()
-                    .enumerate()
-                    .any(|(other, candidate)| other != index && candidate.id == binding.id)
-            {
-                return None;
-            }
-            let value = binding.expression.fixed_literal()?;
-            Some((binding.id, crate::evaluate::scene_value(value.clone())))
-        })
-        .collect();
+    let (kind, _) = xrack_syntax::builtins::scene_element(*kind);
+    let mut builder = xrack_runtime::Node::builder(kind, None);
+    for (index, binding) in bindings.iter().enumerate() {
+        if binding.vector_path.is_some()
+            || !matches!(
+                binding.input.id(),
+                Prop::X
+                    | Prop::Y
+                    | Prop::Z
+                    | Prop::WIDTH
+                    | Prop::HEIGHT
+                    | Prop::MIN_WIDTH
+                    | Prop::MAX_WIDTH
+                    | Prop::MIN_HEIGHT
+                    | Prop::MAX_HEIGHT
+                    | Prop::BACKGROUND
+                    | Prop::BORDER_COLOR
+                    | Prop::BORDER_WIDTH
+                    | Prop::BORDER_RADIUS
+                    | Prop::OPACITY
+                    | Prop::CLIP
+                    | Prop::VISIBLE
+                    | Prop::COLOR
+                    | Prop::TEXT
+                    | Prop::FONT_SIZE
+                    | Prop::FONT_FAMILY
+                    | Prop::FONT_WEIGHT
+                    | Prop::HORIZONTAL_ALIGNMENT
+                    | Prop::VERTICAL_ALIGNMENT
+                    | Prop::WRAP
+                    | Prop::SPACING
+            )
+            || bindings.iter().enumerate().any(|(other, candidate)| {
+                other != index && candidate.input.id() == binding.input.id()
+            })
+        {
+            continue;
+        }
+        if let Some(value) = binding.expression.fixed_literal() {
+            let value = value.clone();
+            builder = builder.input(binding.input.id(), binding.input.convert(kind, value)?);
+        }
+    }
+    let values = builder.into_inputs();
     if values.len() < 2 {
-        return None;
+        return Ok(None);
     }
     // Keep the original bindings available for property reads and inspection.
     for binding in bindings {
-        if values.contains_key(binding.id) {
+        if values.contains_key(binding.input.id()) {
             binding.prepared_literal = true;
         }
     }
-    Some(Box::new(values))
+    Ok(Some(Box::new(values)))
 }
 
 pub(super) fn literal(op: Op<'_>, ty: &Type, spelling: &str) -> Result<Value> {
-    xrack_resources::literal::decode(ty, spelling)
-        .map(xrack_resources::literal::Literal::into_value)
-        .map_err(|error| invalid(op, error))
+    super::literal::materialize(op, ty, spelling)
 }
 
 pub(super) fn load_control(op: Op<'_>, name: &'static str, ty: Type) -> Result<Control> {

@@ -1,6 +1,6 @@
 use lifecycle_ui::ApplicationLifecycleConsumer;
 use xrack_interpreter::{ReloadableInstance, load_mlir_file};
-use xrack_runtime::{ApplicationState, Component};
+use xrack_runtime::{ApplicationState, Component, ComponentExt};
 use xrack_testing::{Size, UiDriver};
 
 #[test]

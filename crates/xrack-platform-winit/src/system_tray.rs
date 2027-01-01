@@ -367,7 +367,7 @@ impl TrayHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xrack_runtime::{Image, ImageFormat, Value};
+    use xrack_runtime::{Image, ImageFormat};
 
     #[test]
     fn windows_payload_preserves_signed_anchors_and_unicode_boundaries() {
@@ -392,24 +392,22 @@ mod tests {
 
     fn tray() -> Node {
         let mut tray = Node::new("SystemTrayIcon", None);
-        tray.properties.insert(
+        tray.write_input(
             "icon",
-            Value::Image(Image::Embedded {
+            Image::Embedded {
                 format: ImageFormat::Png,
                 bytes: b"projection only",
                 size: [1, 1],
-            }),
+            },
         );
         tray
     }
 
     fn command(id: &'static str) -> Node {
         let mut command = Node::new("MenuItem", Some(id));
-        command
-            .properties
-            .insert("text", "Toggle".to_owned().into());
-        command.properties.insert("checkable", true.into());
-        command.properties.insert("checked", true.into());
+        command.write_input("text", "Toggle".to_owned());
+        command.write_input("checkable", true);
+        command.write_input("checked", true);
         command
     }
 
@@ -418,12 +416,12 @@ mod tests {
         let mut tray = tray();
         let mut menu = Node::new("Menu", None);
         let mut next = command("next");
-        next.properties.insert("visible", false.into());
+        next.write_input("visible", false);
         let mut disabled = Node::new("Menu", Some("disabled"));
-        disabled.properties.insert("enabled", false.into());
-        disabled.children.push(command("disabled-command"));
-        menu.children.extend([command("previous"), next, disabled]);
-        tray.children.push(menu);
+        disabled.write_input("enabled", false);
+        disabled.push_child(command("disabled-command"));
+        menu.extend_children([command("previous"), next, disabled]);
+        tray.push_child(menu);
         let first = TrayPresentation::project(&tray).unwrap();
         assert_eq!(
             first.resolve_activation(&tray, TrayActivation::Clicked { mount: 1 }, 1, 10),
@@ -444,12 +442,8 @@ mod tests {
         );
         assert_eq!(first.resolve_activation(&tray, activate(1), 1, 10), None);
 
-        tray.children[0].children[0]
-            .properties
-            .insert("visible", false.into());
-        tray.children[0].children[1]
-            .properties
-            .insert("visible", true.into());
+        tray.children_mut()[0].children_mut()[0].write_input("visible", false);
+        tray.children_mut()[0].children_mut()[1].write_input("visible", true);
         let second = TrayPresentation::project(&tray).unwrap();
         assert_eq!(first.menu.items, second.menu.items);
         assert_ne!(first.menu, second.menu);
@@ -474,8 +468,8 @@ mod tests {
         let mut menu = Node::new("Menu", None);
         let mut item = command("generated");
         item.set_owned_id(Some("original".into()));
-        menu.children.push(item);
-        tray.children.push(menu);
+        menu.push_child(item);
+        tray.push_child(menu);
         let presentation = TrayPresentation::project(&tray).unwrap();
         let event = || TrayActivation::Menu {
             revision: 10,
@@ -486,7 +480,7 @@ mod tests {
             Some(ResolvedActivation::Menu(&[0, 0]))
         );
 
-        tray.children[0].children[0].set_owned_id(Some("replacement".into()));
+        tray.children_mut()[0].children_mut()[0].set_owned_id(Some("replacement".into()));
         assert_eq!(presentation.resolve_activation(&tray, event(), 1, 10), None);
     }
 
@@ -496,8 +490,8 @@ mod tests {
 
         let mut tray = tray();
         let mut menu = Node::new("Menu", None);
-        menu.children.push(command("toggle"));
-        tray.children.push(menu);
+        menu.push_child(command("toggle"));
+        tray.push_child(menu);
         let loaded = ImageAsset::Loaded(LoadedImage::new(
             ImageFormat::Png,
             b"projection only".to_vec(),
@@ -505,14 +499,9 @@ mod tests {
         ));
         let mut compiled = tray.clone();
         let embedded = compiled.image("icon").unwrap();
-        compiled.children[0].children[0]
-            .properties
-            .insert("icon", Value::Image(embedded));
-        tray.properties
-            .insert("icon", Value::ImageAsset(loaded.clone()));
-        tray.children[0].children[0]
-            .properties
-            .insert("icon", Value::ImageAsset(loaded));
+        compiled.children_mut()[0].children_mut()[0].write_input("icon", embedded);
+        tray.write_input("icon", loaded.clone());
+        tray.children_mut()[0].children_mut()[0].write_input("icon", loaded);
         assert_eq!(
             TrayPresentation::project(&tray),
             TrayPresentation::project(&compiled)
@@ -531,7 +520,7 @@ mod tests {
             projection.resolve_activation(&tray, TrayActivation::Clicked { mount: 3 }, 4, 1),
             None
         );
-        tray.properties.insert("visible", false.into());
+        tray.write_input("visible", false);
         assert!(TrayPresentation::project(&tray).is_none());
         assert!(TrayPresentation::project(&Node::new("SystemTrayIcon", None)).is_none());
     }

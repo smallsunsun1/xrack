@@ -38,11 +38,14 @@ fn shared_screen_receivers_compare_pixels_and_time() -> Result<()> {
         (true, false, 0., 0.5),
         (false, false, 0.5, 0.5),
     ] {
-        root.children[0].set_properties([
-            ("multisampling", Value::Bool(ms)),
-            ("ssgi-simulated-bounce-enabled", Value::Bool(bounce)),
-            ("ssgi-occlusion", Value::Float(ao)),
-            ("ssgi-scale", Value::Float(scale)),
+        root.children_mut()[0].write_inputs([
+            ("multisampling", xrack_runtime::PropertyValue::Bool(ms)),
+            (
+                "ssgi-simulated-bounce-enabled",
+                xrack_runtime::PropertyValue::Bool(bounce),
+            ),
+            ("ssgi-occlusion", xrack_runtime::PropertyValue::Float(ao)),
+            ("ssgi-scale", xrack_runtime::PropertyValue::Float(scale)),
         ]);
         let [a, b] = engines
             .each_mut()
@@ -123,7 +126,7 @@ fn shared_screen_receivers_compare_pixels_and_time() -> Result<()> {
     cold.set_render_quality(crate::RenderQuality::Native);
     for i in 0..24 {
         camera(&mut root, i as f64 * 0.19, true);
-        root.children[0].set_property("ssgi-simulated-bounce-enabled", Value::Bool(i % 3 == 0));
+        root.children_mut()[0].write_input("ssgi-simulated-bounce-enabled", i % 3 == 0);
         trace.record(&mut cold, |renderer| {
             renderer.snapshot(&root, width, height, 1., &input)
         })?;
@@ -168,7 +171,7 @@ fn shared_screen_receivers_compare_pixels_and_time() -> Result<()> {
             serde_json::to_vec_pretty(&insights)?,
         )?;
     }
-    root.children[0].set_property("ssgi-simulated-bounce-enabled", Value::Bool(false));
+    root.children_mut()[0].write_input("ssgi-simulated-bounce-enabled", false);
     for i in 0..48 {
         camera(&mut root, i as f64 * 0.25, true);
         e.snapshot(&root, width, height, 1., &input)?;
@@ -223,20 +226,32 @@ pub(super) fn lit_scene(width: u32, height: u32, shadows: bool) -> Result<Node> 
         .prepare(|_| None, true)
     });
     let mut root = scene(1, false);
-    root.children[0].set_properties([
-        ("model", Value::SceneObjects(model)),
+    root.children_mut()[0].write_inputs([
+        ("model", xrack_runtime::PropertyValue::SceneObjects(model)),
         ("width", Length(width as f64).into()),
         ("height", Length(height as f64).into()),
-        ("screen-space-reflections", Value::Bool(true)),
-        ("screen-space-global-illumination", Value::Bool(true)),
-        ("ambient-occlusion", Value::Bool(true)),
-        ("ssgi-steps", Value::Int(10)),
-        ("ssgi-rays", Value::Int(4)),
-        ("ssr-steps", Value::Int(32)),
-        ("ray-tracing", Value::Bool(false)),
-        ("cache-rendering", Value::Bool(false)),
-        ("shadows", Value::Bool(shadows)),
-        ("ambient-intensity", Value::Float(0.5)),
+        (
+            "screen-space-reflections",
+            xrack_runtime::PropertyValue::Bool(true),
+        ),
+        (
+            "screen-space-global-illumination",
+            xrack_runtime::PropertyValue::Bool(true),
+        ),
+        (
+            "ambient-occlusion",
+            xrack_runtime::PropertyValue::Bool(true),
+        ),
+        ("ssgi-steps", xrack_runtime::PropertyValue::Int(10)),
+        ("ssgi-rays", xrack_runtime::PropertyValue::Int(4)),
+        ("ssr-steps", xrack_runtime::PropertyValue::Int(32)),
+        ("ray-tracing", xrack_runtime::PropertyValue::Bool(false)),
+        ("cache-rendering", xrack_runtime::PropertyValue::Bool(false)),
+        ("shadows", xrack_runtime::PropertyValue::Bool(shadows)),
+        (
+            "ambient-intensity",
+            xrack_runtime::PropertyValue::Float(0.5),
+        ),
     ]);
     Ok(root)
 }

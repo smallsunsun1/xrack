@@ -4,14 +4,11 @@ use super::*;
 use crate::PropertyId as Id;
 use std::cell::OnceCell;
 
-type Key = PropertyKey<'static>;
+type Key<'a> = PropertyKey<'a>;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct NodeCache {
     pub(super) scene_features: OnceCell<u32>,
-    pub(super) stacking_order: OnceCell<f64>,
-    pub(super) visibility: OnceCell<bool>,
-    pub(super) opacity: OnceCell<f32>,
     pub(super) clipped_layout_group: OnceCell<bool>,
     pub(super) height_independent_metrics: OnceCell<bool>,
     pub(super) spatial_leaf: scene3d::SpatialLeafCache,
@@ -52,17 +49,7 @@ impl NodeCache {
     pub(super) fn invalidate_property(&mut self, kind: ItemKind, key: Key, percent_changed: bool) {
         let id = key.id();
         match id {
-            Some(Id::Z) => {
-                self.stacking_order.take();
-            }
-            Some(Id::VISIBLE | Id::OPEN) => {
-                self.visibility.take();
-            }
-            Some(Id::OPACITY) => {
-                self.opacity.take();
-                self.clipped_layout_group.take();
-            }
-            Some(Id::CACHE_RENDERING_HINT) => {
+            Some(Id::OPACITY | Id::CACHE_RENDERING_HINT) => {
                 self.clipped_layout_group.take();
             }
             Some(Id::PRELOAD_MODEL | Id::PRELOAD_MESHES | Id::PRELOAD_TEXTURES) => {
@@ -94,8 +81,8 @@ impl Node {
             .cache
             .height_independent_metrics
             .get_or_init(|| {
-                if self.properties.iter().any(|(&name, value)| {
-                    matches!(value, Value::Percent(_))
+                if self.properties.iter().any(|(name, value)| {
+                    matches!(value, crate::PropertyRef::Percent(_))
                         && !matches!(
                             name,
                             "width" | "min-width" | "preferred-width" | "max-width" | "x"
@@ -133,15 +120,15 @@ impl Node {
     #[doc(hidden)]
     pub fn preload_requests(&self) -> ScenePreloadRequests<'_> {
         let model = match self.properties.get(PropertyId::PRELOAD_MODEL) {
-            Some(Value::SceneObjects(model)) => Some(model),
+            Some(crate::PropertyRef::SceneObjects(model)) => Some(model),
             _ => None,
         };
         let textures = match self.properties.get(PropertyId::PRELOAD_TEXTURES) {
-            Some(Value::ScenePreloadTextures(textures)) => Some(textures),
+            Some(crate::PropertyRef::ScenePreloadTextures(textures)) => Some(textures),
             _ => None,
         };
         let meshes = match self.properties.get(PropertyId::PRELOAD_MESHES) {
-            Some(Value::ScenePreloadMeshes(meshes)) => Some(meshes),
+            Some(crate::PropertyRef::ScenePreloadMeshes(meshes)) => Some(meshes),
             _ => None,
         };
         ScenePreloadRequests {
@@ -189,8 +176,7 @@ impl Node {
             .services
             .window_registrations
             .as_ref()
-            .and_then(|source| source.0.upgrade())
-            .is_some_and(|registrations| registrations.canvas.is_some())
+            .is_some_and(|source| source.canvas)
         {
             features |= CanvasFrame as u32;
         }
@@ -206,12 +192,14 @@ impl Node {
     }
 
     /// Visual opacity has no effect on layout, focus or hit testing.
+    #[inline]
     pub fn opacity(&self) -> f32 {
-        *self.0.snapshot.cache.opacity.get_or_init(|| {
-            self.number(PropertyId::OPACITY)
-                .unwrap_or(1.0)
-                .clamp(0.0, 1.0) as f32
-        })
+        let value = self.common_properties().opacity;
+        if value.is_finite() {
+            value.clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        }
     }
 
     /// A layout group without a retained layer that needs tracking offscreen.
@@ -226,18 +214,15 @@ impl Node {
     }
 
     /// Finite stacking order within an ordinary sibling list.
+    #[inline]
     pub fn z(&self) -> f64 {
-        *self.0.snapshot.cache.stacking_order.get_or_init(|| {
-            self.number(PropertyId::Z)
-                .filter(|&z| z != 0.0)
-                .unwrap_or_default()
-        })
+        let z = self.common_properties().z;
+        if z.is_finite() && z != 0.0 { z } else { 0.0 }
     }
 
+    #[inline]
     pub fn is_visible(&self) -> bool {
-        *self.0.snapshot.cache.visibility.get_or_init(|| {
-            self.boolean(PropertyId::VISIBLE, true)
-                && (!is_window_overlay(self.kind) || self.boolean(PropertyId::OPEN, false))
-        })
+        self.common_properties().visible
+            && (!is_window_overlay(self.kind) || self.boolean(PropertyId::OPEN, false))
     }
 }

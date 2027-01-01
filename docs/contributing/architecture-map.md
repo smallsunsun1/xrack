@@ -4,9 +4,9 @@
 | --- | --- | --- |
 | Compose existing controls | [XR examples](../../examples/) | Use [CustomItem](../controls.md#customitem) for an app-specific Rust drawing or event handler. |
 | Declare the public API | [Item schema](../../crates/xrack-syntax/src/item_schema/controls.rs) | Put receiver-dependent rules in [IR](../../crates/xrack-ir/src/builtin_schema/context.rs). Ordinary members flow to completion and native verification. |
-| Decide what an input means | [Item](../../crates/xrack-layout/src/item/mod.rs) and [router](../../crates/xrack-layout/src/input/router.rs) | Keep system key mapping, IME and platform gestures in the host. |
+| Decide what an input means | [TypedItem](../../crates/xrack-layout/src/item/typed.rs) and [router](../../crates/xrack-layout/src/input/router.rs) | Keep system key mapping, IME and platform gestures in the host. |
 | Apply a state change | [Shared behaviors](../../crates/xrack-runtime/src/controls/behavior/mod.rs) | Use typed storage adapters in [AOT](../../crates/xrack-codegen/src/control_actions/mod.rs) and [interpreter](../../crates/xrack-interpreter/src/evaluate/control_actions.rs). |
-| Paint prepared geometry | [WGPU control drawing](../../crates/xrack-renderer-wgpu/src/items/controls.rs) | Reuse measurements and hit geometry. Check pixels with a GPU test. |
+| Paint prepared geometry | [Local drawing commands](../custom-items.md#reuse-parts-of-a-control) and [renderer](../../crates/xrack-renderer-wgpu/src/items/custom_item/mod.rs) | Use local coordinates. Check pixels and ordering with a GPU test. |
 | Implement simulation | [Game](../../crates/xrack-game/src/lib.rs) | Keep renderer and editor dependencies outside the simulation. [Studio extensions](../game-workflows.md#install-a-process-extension) can implement tools in a separate process. |
 | Optimize expressions | [MLIR pipeline](../../mlir/lib/Pass/XrackPipeline.cc) | Use a new operation only if the existing IR cannot express the result. |
 
@@ -31,6 +31,8 @@ Use the same element ID in both backends. The AOT path emits Rust statements at 
 | When is a timer or canvas callback registered? | [Registration code generation](../../crates/xrack-codegen/src/render/registrations.rs) | [Window registrations](../../crates/xrack-interpreter/src/evaluate/render/registrations.rs) |
 | Who creates the children? | [Virtual views](../../crates/xrack-codegen/src/render/views.rs) and [child emission](../../crates/xrack-codegen/src/render/children.rs) | [Special content and child placement](../../crates/xrack-interpreter/src/evaluate/render/content.rs) |
 
+To follow an input from all three hosts, see [scene inputs for a built-in item](item-properties.md). The [native binding slot](../../crates/xrack/src/ui/binding.rs) keeps dependency tracking with the Rust closure. The [scene writer](../../crates/xrack-runtime/src/node/edit.rs) handles snapshots and invalidation, and the [typed adapter](../../crates/xrack-layout/src/item/typed.rs) pairs the resulting inputs with the control.
+
 ## Trace a 3D draw
 
 Start at [`SceneRenderer::draw_target`](../../crates/xrack-renderer-wgpu/src/scene3d/draw/mod.rs). The [destination](../../crates/xrack-renderer-wgpu/src/scene3d/target.rs) can be a viewport, a named capture or a reflection. An empty view can clear its target and return early. For a missing object, check [source geometry](../../crates/xrack-renderer-wgpu/src/scene3d/draw/setup.rs) before debugging the GPU.
@@ -53,13 +55,13 @@ For streamed worlds, start at [`Resources::prepare`](../../crates/xrack-renderer
 | A capture differs from the viewport | [Geometry passes](../../crates/xrack-renderer-wgpu/src/scene3d/draw/capture.rs) | A named target finishes after geometry and optional panels. An effect surface feeds the remaining color and display stages. |
 | The right objects appear in unexpected batches | [Opaque recording](../../crates/xrack-renderer-wgpu/src/scene3d/draw/opaque.rs) and [mesh replay](../../crates/xrack-renderer-wgpu/src/scene3d/mesh_pass.rs) | Check the visible row ranges, then compare cached and direct submission. |
 
-For example, follow `weighted_transparency_is_order_independent_and_reuses_opaque_depth` in the [3D tests](../../tests/scene3d/scene3d_test.rs). Run the renderer unit tests and the 3D suite together with `bazel test --config=fast-ui //crates/xrack-renderer-wgpu:texture_budget_test //tests:scene3d_test`.
+For example, follow `weighted_transparency_is_order_independent_and_reuses_opaque_depth` in the [transparency tests](../../tests/scene3d/cases/transparency.rs). Run the renderer unit tests and the 3D suite together with `bazel test --config=fast-ui //crates/xrack-renderer-wgpu:texture_budget_test //tests:scene3d_test`.
 
 ## Follow an event
 
 Start at the [exhaustive event match](../../crates/xrack-platform-winit/src/application/user_events/mod.rs). Platform handlers own their redraw requests. Ready tasks and completed dialogs can trigger the shared model refresh. Keep input cancellation and stale Android token checks with [input handling](../../crates/xrack-platform-winit/src/application/user_events/input.rs).
 
-For an accessibility issue, compare the same row key and scene path at [child placement](../../crates/xrack-layout/src/lib.rs) and [accessibility projection](../../crates/xrack-platform-winit/src/accessibility.rs). `describe_role` fills in semantics and row headers before `register_actions` decides which controls can receive focus and input.
+For an accessibility issue, compare the same row key and scene path at [child placement](../../crates/xrack-layout/src/lib.rs) and [accessibility projection](../../crates/xrack-platform-winit/src/accessibility/mod.rs). `describe_role` fills in semantics and row headers before `register_actions` decides which controls can receive focus and input.
 
 For Studio, [`mount_session`](../../crates/xrack-game-editor/src/desktop/bindings.rs) registers signals in one scene scope. Follow `Issue::dispatch` through playback, workspace and terrain before the document command. Each handler that consumes the command stops dispatch. [`project_scene`](../../crates/xrack-game-editor/src/desktop/presentation.rs) builds markers, effects and lamps for one view.
 

@@ -92,16 +92,7 @@ pub fn start_simulation(
     hp: BTreeMap<u32, i64>,
 ) -> io::Result<Option<Simulation>> {
     let projection = xrack_game_editor::ipc::author::checkout(map, &[balance::NAME])?;
-    if !debug
-        && !projection.objects.iter().any(|p| {
-            maps::is_actor(&p.kind)
-                || assets.meshes.contains_key(&p.kind)
-                || projection
-                    .scene
-                    .components(p.id)
-                    .is_some_and(|c| !c.is_empty())
-        })
-    {
+    if !debug && !maps::needs_host(&projection, |name| assets.meshes.contains_key(name)) {
         return Ok(None);
     }
     Simulation::with_health(projection, assets, debug, hp).map(Some)
@@ -146,6 +137,17 @@ impl Runner {
     }
 }
 
+impl crate::duel::TurnHook for Runner {
+    fn before_step(&mut self, battle: &mut Battle) -> io::Result<()> {
+        self.advance(battle)
+    }
+}
+
+/// Borrow the optional script host for exactly one network turn.
+pub(crate) fn turn_hook(runner: &mut Option<Runner>) -> Option<&mut dyn crate::duel::TurnHook> {
+    runner.as_mut().map(|r| r as &mut dyn crate::duel::TurnHook)
+}
+
 /// Commands that replace the battle must also rebuild placement bindings.
 pub(crate) fn event(
     game: &mut Battle,
@@ -185,7 +187,7 @@ pub(crate) fn project_assets(
 }
 
 pub(crate) fn restore(path: &std::path::Path) -> io::Result<(Battle, Option<Runner>)> {
-    let (mut game, mut tape) = crate::link::Tape::open(path)?;
+    let (mut game, mut tape) = crate::project_tape::Tape::open(path)?;
     let mut runner = Runner::new(&mut game, tape.assets.clone())?;
     while let Some(next) = tape.next_event()? {
         event(&mut game, &mut runner, next)?;

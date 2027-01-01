@@ -15,11 +15,33 @@ export struct SearchRow {
     score: float,
 }
 
+export struct Appointment {
+    title: string,
+    dates: [Date],
+    hours: [int],
+}
+
+export global Schedule {
+    in-out property <[Appointment]> events: [];
+    in-out property <Date> day;
+    in-out property <Time> alarm;
+    in-out property <[Date]> holidays: [];
+    in-out property <ColorScheme> scheme: ColorScheme.system;
+    in-out property <[string]> notes: [];
+    in-out property <[SearchRow]> saved: [];
+    out property <int> count <- Model.count(root.holidays);
+    signal changed(day: Date);
+    public function confirm() { root.changed.emit(root.day); }
+    pure callback next-day(Date) -> Date;
+    next-day(day) => { day }
+}
+
 export component HostProbe inherits Window {
     title: "XRack C++20";
     width: 420px;
     height: 144px;
     in-out property <[SearchRow]> rows: [];
+    out property <[SearchRow]> row-view <- root.rows;
     in-out property <State> state: State::Idle;
     out property <int> count <- Model.count(root.rows);
     in-out property <bool> auto-search: false;

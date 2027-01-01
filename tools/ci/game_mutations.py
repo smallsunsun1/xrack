@@ -34,7 +34,22 @@ NETWORK = "play::sync::display_interpolation_never_leaks_or_mutates_state"
 MIX = (
     "audio::routing::tests::named_graph_round_trips_and_renders_identical_split_blocks"
 )
+FAILED_STEP = (
+    "worlds::failure_tests::failed_step_cannot_advance_or_publish_partial_work"
+)
 CASES = {
+    "tick-clock": Mutation(
+        "app.rs", "self.world.insert_resource(committed);", "", FAILED_STEP
+    ),
+    "tick-snapshot": Mutation(
+        "app.rs", "self.world.insert_resource(FailedTick);", "", FAILED_STEP
+    ),
+    "tick-mailbox": Mutation(
+        "worlds/mod.rs",
+        "self.session.app_mut().validate_tick()?;",
+        "",
+        "worlds::failure_tests::rejected_preflight_keeps_mailbox_and_fraction_until_retry",
+    ),
     "clock-boundary": Mutation("play/time.rs", "n >= 100", "n > 100", PULSES),
     "closed-link": Mutation(
         "navigation/traversal.rs",

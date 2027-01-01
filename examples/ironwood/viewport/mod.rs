@@ -19,7 +19,7 @@ use std::{cell::RefCell, collections::BTreeMap, io, rc::Rc, time::Instant};
 use studio::{GameViewport, Studio, ViewportEdit};
 use xrack_ecs::{Entity, Inspection};
 use xrack_game::map::WorldMap;
-use xrack_runtime::{Component, DynamicChildren, SceneScope};
+use xrack_runtime::{ComponentExt, DynamicChildren, SceneScope};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Mode {

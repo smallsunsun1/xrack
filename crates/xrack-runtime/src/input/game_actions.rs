@@ -3,9 +3,18 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use crate::{
-    ChangeSignal, KeyEvent, RecordList, RecordValue, Value, VecModel, native::input::normalize_key,
-};
+use crate::{ChangeSignal, KeyEvent, RecordList, RecordValue, Value, VecModel};
+
+/// Logical key identity shared by FocusScope and fixed-step input maps.
+pub fn normalize_key(key: &str) -> String {
+    if key == " " {
+        "Space".into()
+    } else if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() {
+        key.to_ascii_lowercase()
+    } else {
+        key.to_owned()
+    }
+}
 
 #[derive(Default)]
 pub(super) struct GameActions {

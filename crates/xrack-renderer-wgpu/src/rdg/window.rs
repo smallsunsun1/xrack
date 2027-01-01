@@ -81,7 +81,9 @@ impl FrozenScene {
             .unwrap_or(target);
         let count = graph.tasks.len();
         let task = graph.tasks.last_mut().ok_or("missing forward stage")?;
-        if task.pipe != Pipe::Graphics || task.name != "Forward" {
+        if task.pipe != Pipe::Graphics
+            || task.kind != PassKind::View(xrack_runtime::scene3d::forward_view::Pass::Forward)
+        {
             return Err("unexpected forward stage".into());
         }
         task.uses.push(attachment.all(if load {
@@ -137,7 +139,7 @@ impl FrozenScene {
             let stage = packet.phase;
             if let Some([start, n]) = stage.resident {
                 if let Some(group) = tasks.get(start..start + n)
-                    && group.iter().all(|t| t.name.starts_with("world "))
+                    && group.iter().all(|t| t.kind == PassKind::Resident)
                 {
                     for local in start..start + n {
                         late.insert(local, None);
@@ -146,8 +148,11 @@ impl FrozenScene {
                 }
                 continue;
             }
-            for name in std::iter::once(stage.name).chain(stage.rest.iter().copied()) {
-                let mut matches = tasks.iter().enumerate().filter(|(_, t)| t.name == name);
+            for kind in std::iter::once(stage.kind).chain(stage.rest.iter().copied()) {
+                if kind == PassKind::Custom {
+                    continue;
+                }
+                let mut matches = tasks.iter().enumerate().filter(|(_, t)| t.kind == kind);
                 if let Some((i, _)) = matches.next()
                     && matches.next().is_none()
                 {
@@ -172,7 +177,8 @@ impl FrozenScene {
                     p.phase.movable
                         && (j == 0 || p.follows())
                         && p.phase.region == Some([j, n])
-                        && p.phase.name == tasks[first + j].name
+                        && p.phase.kind == tasks[first + j].kind
+                        && p.phase.kind != PassKind::Custom
                 })
             {
                 for j in 0..n {
@@ -198,21 +204,16 @@ impl FrozenScene {
             let filters = packets
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| {
-                    matches!(
-                        p.phase.name,
-                        "Bloom extract" | "Bloom expand" | "Bloom reduce"
-                    )
-                })
+                .filter(|(_, p)| p.phase.kind.is_filter())
                 .flat_map(|(i, p)| {
-                    std::iter::once(p.phase.name)
+                    std::iter::once(p.phase.kind)
                         .chain(p.phase.rest.iter().copied())
-                        .map(move |name| (offset + i, name))
+                        .map(move |kind| (offset + i, kind))
                 });
             let expected = self.graph.tasks[self.lighting_end..end]
                 .iter()
-                .map(|t| t.name.as_str());
-            if filters.clone().map(|(_, name)| name).eq(expected) {
+                .map(|t| t.kind);
+            if filters.clone().map(|(_, kind)| kind).eq(expected) {
                 for (local, (packet, _)) in (self.lighting_end..end).zip(filters) {
                     late.insert(local, None);
                     links.insert((packet, local));
@@ -256,9 +257,9 @@ impl FrozenScene {
                 || !std::iter::once(key)
                     .chain(rest.iter().copied())
                     .enumerate()
-                    .all(|(j, name)| {
+                    .all(|(j, kind)| {
                         let id = first + j;
-                        owners[id] == 1 && tasks[id].name == name && links.contains(&(index, id))
+                        owners[id] == 1 && tasks[id].kind == kind && links.contains(&(index, id))
                     })
                 || stage == Producer::Forward
                 || (stage == Producer::Shadow
@@ -279,7 +280,10 @@ impl FrozenScene {
                             gap.iter().all(|t| {
                                 // A cached shadow contributes only a completion
                                 // token. It owns no command or atlas write.
-                                t.name == "Shadow"
+                                t.kind
+                                    == PassKind::View(
+                                        xrack_runtime::scene3d::forward_view::Pass::Shadow,
+                                    )
                                     && t.uses.len() == 1
                                     && t.uses[0].access == Access::Write
                             })

@@ -2,6 +2,7 @@
 """Run the standalone Cargo example using a staged host compiler package."""
 
 import argparse
+from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -108,9 +109,16 @@ fn main() {
 
 
 @contextmanager
-def media_server(directory):
+def media_server(directory: Path) -> Iterator[str]:
     class Handler(SimpleHTTPRequestHandler):
-        def log_message(self, *_args):
+        # Host MIME databases can map .ts to TypeScript instead of MPEG-TS.
+        extensions_map = {
+            **SimpleHTTPRequestHandler.extensions_map,
+            ".m3u8": "application/vnd.apple.mpegurl",
+            ".ts": "video/mp2t",
+        }
+
+        def log_message(self, *_args: object) -> None:
             pass
 
     handler = partial(Handler, directory=directory)
@@ -238,7 +246,8 @@ xrack-build = "={version}"
 export component Left inherits Window { out property <int> value: 17; }
 export component Right inherits Window { out property <int> value: 23; }
 """, encoding="utf-8")
-    (app / "src/main.rs").write_text("""use xrack::{Component, ui::{app, px, LineEdit, State, Text, Window}};
+    (app / "src/main.rs").write_text(
+        """use xrack::{Component, ComponentExt, ui::{app, px, LineEdit, State, Text, Window}};
 mod controls { xrack::include_widgets!(); }
 mod left { xrack::include_modules!("left"); }
 mod right { xrack::include_modules!("right"); }
@@ -282,7 +291,9 @@ fn main() {
     assert_eq!(before.children[1].text("text"), Some("new"));
     println!("native and generated controls agree");
 }
-""", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
 
 
 def add_bundled_ui_probe(app: Path) -> None:
@@ -340,8 +351,13 @@ def main():
             "CARGO_TARGET_DIR": os.environ.get("CARGO_TARGET_DIR", str(stage / "build")),
         }
         for key in (
-            "XRACKC", "XRACK_IMPORT_PATH", "XRACK_ANTLR_DIR", "XRACK_MLIR_BINDINGS",
-            "XRACK_MEDIA_LIBRARY", "OUT_DIR",
+            "XRACKC",
+            "XRACK_IMPORT_PATH",
+            "XRACK_ANTLR_DIR",
+            "XRACK_MLIR_BINDINGS",
+            "XRACK_MEDIA_BINDINGS",
+            "XRACK_MEDIA_LIBRARY",
+            "OUT_DIR",
         ):
             env.pop(key, None)
         if not args.published:

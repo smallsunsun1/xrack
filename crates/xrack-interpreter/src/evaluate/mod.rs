@@ -854,7 +854,7 @@ impl Element {
             || self
                 .bindings
                 .iter()
-                .any(|binding| binding.id == Prop::CURRENT_VALUE)
+                .any(|binding| binding.input.id() == Prop::CURRENT_VALUE)
         {
             "current-value"
         } else {
@@ -868,7 +868,7 @@ impl Element {
             || self
                 .bindings
                 .iter()
-                .any(|binding| matches!(binding.id, Prop::CHECK_STATE | Prop::TRISTATE))
+                .any(|binding| matches!(binding.input.id(), Prop::CHECK_STATE | Prop::TRISTATE))
     }
 
     fn control(&self, name: &str) -> Option<&Control> {
@@ -1067,8 +1067,7 @@ impl Element {
         };
         if self.id.as_ref() == id
             && (!id.is_empty()
-                || xrack_runtime::supports_untyped_dispatch(kind, event)
-                    && self.handlers.contains_key(event))
+                || kind.supports_untyped_dispatch(event) && self.handlers.contains_key(event))
         {
             return Some(self);
         }
@@ -1080,6 +1079,8 @@ impl Element {
 }
 
 impl Component for Instance {
+    xrack_runtime::component_capabilities!(WindowController, VirtualContent, TableOperations);
+
     fn input_scalar(&self, name: &str) -> Option<Value> {
         let p = self.require_public(&Member::root(name), true).ok()?;
         match p.ty {
@@ -1129,14 +1130,6 @@ impl Component for Instance {
         }
     }
 
-    fn set_locale_context(&self, context: xrack_runtime::LocaleContext) {
-        self.0.locale.set_context(context);
-    }
-
-    fn set_system_appearance_context(&self, context: xrack_runtime::SystemAppearanceContext) {
-        self.0.system_appearance.set_context(context);
-    }
-
     fn render(&self) -> Node {
         self.render_shared().as_ref().clone()
     }
@@ -1150,87 +1143,8 @@ impl Component for Instance {
         self.0.scene.is_dirty()
     }
 
-    fn close_requested(&mut self) -> bool {
-        let Some(handler) = self.definition().root.handlers.get("close-requested") else {
-            return true;
-        };
-        let result = self.execute(handler, &[]).and_then(|value| match value {
-            Some(Value::Bool(allow)) => Ok(allow),
-            _ => Err(evaluation("close-requested must return a boolean")),
-        });
-        self.handle_result(result)
-    }
-
-    fn take_window_close_request(&mut self) -> bool {
-        self.0.window.take_close_request()
-    }
-
-    fn take_window_commands(&mut self) -> Vec<xrack_runtime::WindowCommand> {
-        self.0.window.take_commands()
-    }
-
-    fn has_window_commands(&self) -> bool {
-        self.0.window.has_commands()
-    }
-
-    fn secondary_windows(&self) -> Option<Rc<[xrack_runtime::SecondaryWindowRegistration]>> {
-        self.capture_result(self.secondary_window_registrations())
-            .flatten()
-    }
-
-    fn publish_window_status(&self, status: xrack_runtime::WindowStatus) {
-        self.0.window.publish(status);
-    }
-
-    fn publish_application_state(&mut self, state: xrack_runtime::ApplicationState, notify: bool) {
-        if self.0.window.publish_application_state(state)
-            && notify
-            && let Some(handler) = self
-                .definition()
-                .root
-                .handlers
-                .get("application-state-changed")
-        {
-            self.capture_result(self.execute(handler, &[state.into()]));
-        }
-    }
-
-    fn publish_window_geometry(&self, geometry: xrack_runtime::WindowGeometry) {
-        self.0.window.publish_geometry(geometry);
-    }
-
-    fn accepts_gamepad(&self) -> bool {
-        self.definition()
-            .root
-            .handlers
-            .contains_key(GAMEPAD_CHANGED)
-    }
-
-    fn gamepad_changed(&mut self, event: xrack_runtime::GamepadEvent) {
-        if let Some(handler) = self.definition().root.handlers.get(GAMEPAD_CHANGED) {
-            let arguments = [
-                Value::Int(event.device),
-                Value::Bool(event.connected),
-                Value::Vector3D(event.left_stick),
-                Value::Vector3D(event.right_stick),
-                Value::Int(event.buttons),
-                Value::Float(event.left_trigger),
-                Value::Float(event.right_trigger),
-            ];
-            self.capture_result(self.execute(handler, &arguments));
-        }
-    }
-
-    fn list_rows(&self, path: &[usize], range: std::ops::Range<usize>) -> Vec<Node> {
-        self.render_shared().list_rows_at(path, range)
-    }
-
     fn dispatch(&mut self, id: &str, event: &str) -> bool {
         self.handle_result(self.dispatch_named(id, event))
-    }
-
-    fn dispatch_at(&mut self, scene: &Node, path: &[usize], event: &str) -> bool {
-        xrack_runtime::RoutedEvent::Dispatch(event).deliver_input(self, scene, path)
     }
 
     fn route_input(&mut self, scene: &Node, path: &[usize], input: InputRoute<'_>) -> bool {
@@ -1302,74 +1216,82 @@ impl Component for Instance {
             RoutedEvent::QueryTable(_) => false,
         }
     }
-
-    fn focus_event_at(&mut self, scene: &Node, path: &[usize], event: FocusEvent) -> bool {
-        RoutedEvent::Focus(event).deliver_input(self, scene, path)
+}
+impl xrack_runtime::capabilities::WindowController for Instance {
+    fn set_locale_context(&self, context: xrack_runtime::LocaleContext) {
+        self.0.locale.set_context(context);
     }
-
-    fn key_event_at(
-        &mut self,
-        scene: &Node,
-        path: &[usize],
-        phase: xrack_runtime::KeyPhase,
-        event: &xrack_runtime::KeyEvent,
-    ) -> EventResult {
-        RoutedEvent::Key(phase, event)
-            .deliver_input(self, scene, path)
-            .into()
+    fn set_system_appearance_context(&self, context: xrack_runtime::SystemAppearanceContext) {
+        self.0.system_appearance.set_context(context);
     }
-
-    fn pointer_event_at(
-        &mut self,
-        scene: &Node,
-        path: &[usize],
-        event: &xrack_runtime::PointerEvent,
-    ) -> bool {
-        RoutedEvent::Pointer(event).deliver_input(self, scene, path)
+    fn close_requested(&mut self) -> bool {
+        let Some(handler) = self.definition().root.handlers.get("close-requested") else {
+            return true;
+        };
+        let result = self.execute(handler, &[]).and_then(|value| match value {
+            Some(Value::Bool(allow)) => Ok(allow),
+            _ => Err(evaluation("close-requested must return a boolean")),
+        });
+        self.handle_result(result)
     }
-
-    fn drag_event_at(&mut self, scene: &Node, path: &[usize], event: &DragEvent) -> bool {
-        RoutedEvent::Drag(event).deliver_input(self, scene, path)
+    fn take_window_close_request(&mut self) -> bool {
+        self.0.window.take_close_request()
     }
-
-    fn wheel_event_at(
-        &mut self,
-        scene: &Node,
-        path: &[usize],
-        event: &xrack_runtime::WheelEvent,
-    ) -> EventResult {
-        RoutedEvent::Wheel(event)
-            .deliver_input(self, scene, path)
-            .into()
+    fn take_window_commands(&mut self) -> Vec<xrack_runtime::WindowCommand> {
+        self.0.window.take_commands()
     }
-
-    fn resize_split_at(&mut self, scene: &Node, path: &[usize], weights: &[(usize, f32)]) -> bool {
-        xrack_runtime::RoutedEvent::ResizeSplit(weights).deliver_input(self, scene, path)
+    fn has_window_commands(&self) -> bool {
+        self.0.window.has_commands()
     }
-
-    fn resize_split_sizes_at(
-        &mut self,
-        scene: &Node,
-        path: &[usize],
-        sizes: &[(usize, f32)],
-    ) -> bool {
-        xrack_runtime::RoutedEvent::ResizeSplitSizes(sizes).deliver_input(self, scene, path)
+    fn secondary_windows(&self) -> Option<Rc<[xrack_runtime::SecondaryWindowRegistration]>> {
+        self.capture_result(self.secondary_window_registrations())
+            .flatten()
     }
-
-    fn control_at(&mut self, scene: &Node, path: &[usize], action: ControlAction) -> bool {
-        xrack_runtime::RoutedEvent::Control(action).deliver_input(self, scene, path)
+    fn publish_window_status(&self, status: xrack_runtime::WindowStatus) {
+        self.0.window.publish(status);
     }
-
-    fn adjust_range_at(&mut self, scene: &Node, path: &[usize], action: RangeAction) -> bool {
-        xrack_runtime::RoutedEvent::Range(action).deliver_input(self, scene, path)
+    fn publish_application_state(&mut self, state: xrack_runtime::ApplicationState, notify: bool) {
+        if self.0.window.publish_application_state(state)
+            && notify
+            && let Some(handler) = self
+                .definition()
+                .root
+                .handlers
+                .get("application-state-changed")
+        {
+            self.capture_result(self.execute(handler, &[state.into()]));
+        }
     }
-
-    fn copy_table_at(&self, scene: &Node, path: &[usize], columns: &[usize]) -> Option<String> {
-        xrack_runtime::TableQuery::Copy(columns)
-            .run(self, scene, path)?
-            .text()
+    fn publish_window_geometry(&self, geometry: xrack_runtime::WindowGeometry) {
+        self.0.window.publish_geometry(geometry);
     }
-
+    fn accepts_gamepad(&self) -> bool {
+        self.definition()
+            .root
+            .handlers
+            .contains_key(GAMEPAD_CHANGED)
+    }
+    fn gamepad_changed(&mut self, event: xrack_runtime::GamepadEvent) {
+        if let Some(handler) = self.definition().root.handlers.get(GAMEPAD_CHANGED) {
+            let arguments = [
+                Value::Int(event.device),
+                Value::Bool(event.connected),
+                Value::Vector3D(event.left_stick),
+                Value::Vector3D(event.right_stick),
+                Value::Int(event.buttons),
+                Value::Float(event.left_trigger),
+                Value::Float(event.right_trigger),
+            ];
+            self.capture_result(self.execute(handler, &arguments));
+        }
+    }
+}
+impl xrack_runtime::capabilities::VirtualContent for Instance {
+    fn list_rows(&self, path: &[usize], range: std::ops::Range<usize>) -> Vec<Node> {
+        self.render_shared().list_rows_at(path, range)
+    }
+}
+impl xrack_runtime::capabilities::TableOperations for Instance {
     fn route_table_query(
         &self,
         scene: &Node,
@@ -1396,7 +1318,6 @@ impl Component for Instance {
                 .map(TableQueryResult::Position),
         }
     }
-
     fn prepare_table_paste(
         &self,
         scene: &Node,
@@ -1406,53 +1327,16 @@ impl Component for Instance {
     ) -> Option<xrack_runtime::TablePaste> {
         xrack_runtime::prepare_table_paste(self, || self.as_weak(), scene, path, row, columns)
     }
-
     fn table_paste_stamp(&self, scene: &Node, path: &[usize]) -> Option<(u64, u64)> {
         self.capture_result(self.capture_table_paste_stamp(scene, path))
             .flatten()
     }
-
-    fn replay_table_paste_at(&self, scene: &Node, path: &[usize], redo: bool) -> bool {
+    fn replay_table_edit_at(&self, scene: &Node, path: &[usize], redo: bool) -> bool {
         xrack_runtime::RoutedEvent::ReplayTable { redo }.deliver_input(
             &mut self.clone(),
             scene,
             path,
         )
-    }
-
-    fn next_table_edit_cell(
-        &self,
-        scene: &Node,
-        path: &[usize],
-        origin: xrack_runtime::TableEditPosition,
-        columns: &[usize],
-        backward: bool,
-    ) -> Option<xrack_runtime::TableEditPosition> {
-        xrack_runtime::TableQuery::NextEdit(xrack_runtime::TableEditNavigation {
-            origin,
-            columns,
-            backward,
-        })
-        .run(self, scene, path)?
-        .position()
-    }
-
-    fn commit_table_cell(
-        &mut self,
-        scene: &Node,
-        path: &[usize],
-        original: &str,
-        text: String,
-    ) -> bool {
-        xrack_runtime::RoutedEvent::CommitCell {
-            original,
-            text: &text,
-        }
-        .deliver_input(self, scene, path)
-    }
-
-    fn edit_at(&mut self, scene: &Node, path: &[usize], text: String) -> bool {
-        xrack_runtime::RoutedEvent::Edit(&text).deliver_input(self, scene, path)
     }
 }
 
@@ -1651,26 +1535,5 @@ fn callback_parameter(value: &Value) -> Value {
         )),
         Value::TouchPoints(points) => Value::TouchPoints(points.snapshot_untracked().into()),
         value => model_value(value.clone()),
-    }
-}
-
-pub(crate) fn host_value(value: Value) -> Value {
-    match value {
-        Value::StringModel(model) => Value::StringList(model.into_snapshot()),
-        Value::IntModel(model) => Value::IntList(model.into_snapshot()),
-        Value::DateModel(model) => Value::DateList(model.into_snapshot()),
-        Value::Hit3DList(model) => Value::Hit3DList(model.into_snapshot().into()),
-        Value::PhysicsContact3DList(model) => {
-            Value::PhysicsContact3DList(model.into_snapshot().into())
-        }
-        Value::PhysicsHit3DList(model) => Value::PhysicsHit3DList(model.into_snapshot().into()),
-        value => value,
-    }
-}
-
-pub(super) fn scene_value(value: Value) -> Value {
-    match value {
-        Value::Brush(brush) => Value::from(brush),
-        value => host_value(value),
     }
 }

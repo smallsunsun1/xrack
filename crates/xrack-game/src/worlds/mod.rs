@@ -8,6 +8,8 @@ mod session;
 mod suspension;
 pub use suspension::SuspendedWorld;
 #[cfg(test)]
+mod failure_tests;
+#[cfg(test)]
 mod tests;
 use crate::{GameError, SceneStatus, play::SceneWorld, session::FramePlan};
 pub(crate) use mailbox::Event;
@@ -67,7 +69,7 @@ struct Slot<S: WorldSession> {
     scope: xrack_runtime::SceneScope,
     session: S,
     sender: WorldSender,
-    receiver: mpsc::Receiver<Message>,
+    receiver: Option<mpsc::Receiver<Message>>,
     rate: u16,
     fraction: u8,
     remainder: Duration,
@@ -76,6 +78,7 @@ struct Slot<S: WorldSession> {
 
 impl<S: WorldSession> Slot<S> {
     fn new(mut session: S, capacity: usize) -> Result<Self, GameError> {
+        session.app().ensure_committed()?;
         session.app_mut().schedule.validate()?;
         if session.clock().delta.is_zero() {
             return Err(GameError::InvalidStep);
@@ -90,7 +93,7 @@ impl<S: WorldSession> Slot<S> {
             scope: xrack_runtime::SceneScope::new(),
             session,
             sender,
-            receiver,
+            receiver: Some(receiver),
             rate: 100,
             fraction: 0,
             remainder: Duration::ZERO,
@@ -130,13 +133,19 @@ impl<S: WorldSession> Slot<S> {
             elapsed,
             self.session.app().max_steps(),
         )?;
+        if plan.steps > 0 {
+            // Do this before taking a mailbox snapshot or advancing the
+            // fractional clock. A rejected frame can be retried after repair.
+            self.session.app_mut().validate_tick()?;
+        }
         self.fraction = (scaled % 100) as u8;
         self.remainder = plan.remainder;
         Ok(plan)
     }
     fn snapshot(&self) -> Vec<Message> {
         self.receiver
-            .try_iter()
+            .iter()
+            .flat_map(mpsc::Receiver::try_iter)
             .take(self.sender.capacity())
             .collect()
     }
@@ -149,18 +158,19 @@ impl<S: WorldSession> Slot<S> {
         if steps == 0 {
             return Ok(());
         }
-        self.deliver(post, report)?;
+        self.deliver(post, report);
         for _ in 0..steps {
-            self.session.step_checked()?;
-            report.steps += 1;
+            crate::session::after_simulation(self.session.step_checked().map(drop), || {
+                report.steps += 1;
+                Ok(())
+            })?;
             if self.session.is_paused() {
                 break;
             }
         }
         Ok(())
     }
-    fn deliver(&mut self, post: Vec<Message>, report: &mut WorldReport) -> Result<(), GameError> {
-        self.session.app_mut().schedule.validate()?;
+    fn deliver(&mut self, post: Vec<Message>, report: &mut WorldReport) {
         for message in post {
             match message {
                 Message::Event(event) => {
@@ -173,10 +183,14 @@ impl<S: WorldSession> Slot<S> {
                 },
             }
         }
-        Ok(())
     }
     fn fail(&mut self, report: &mut WorldReport, error: GameError) {
-        self.session.app_mut().incoming.clear();
+        if self.session.app().failed() {
+            // Retire all sender clones and queued mail without unloading
+            // the world. A debugger may still inspect the failed instance.
+            self.receiver = None;
+            self.scope.clear();
+        }
         self.session.set_paused(true);
         report.error = Some(error);
     }
@@ -238,29 +252,36 @@ impl<S: WorldSession> WorldSet<S> {
     }
     /// Owner-thread setup between frames. Use a sender instead for asynchronous work.
     pub fn world_mut(&mut self, id: WorldId) -> Option<&mut World> {
-        Some(&mut self.slots.get_mut(&id)?.session.app_mut().world)
+        let app = self.slots.get_mut(&id)?.session.app_mut();
+        app.ensure_committed().ok()?;
+        Some(&mut app.world)
     }
     pub fn status(&self, id: WorldId) -> Option<SceneStatus> {
         Some(self.get(id)?.app().scene_status())
     }
-    /// Worker cancellation identity. Unload, replacement and hibernation
-    /// revoke it without invalidating other mounts of the same asset.
+    /// A failed tick, unload, replacement or hibernation cancels workers
+    /// for this mount without invalidating other mounts of the same asset.
     pub fn token(&self, id: WorldId) -> Result<xrack_runtime::SceneToken, GameError> {
-        Ok(self.slots.get(&id).ok_or_else(missing)?.scope.token())
+        let slot = self.slots.get(&id).ok_or_else(missing)?;
+        slot.session.app().ensure_committed()?;
+        Ok(slot.scope.token())
     }
     pub fn retain<T: 'static>(&mut self, id: WorldId, lease: T) -> Result<(), GameError> {
-        self.slots
-            .get_mut(&id)
-            .ok_or_else(missing)?
-            .scope
-            .retain(lease);
+        let slot = self.slots.get_mut(&id).ok_or_else(missing)?;
+        slot.session.app().ensure_committed()?;
+        slot.scope.retain(lease);
         Ok(())
     }
     pub fn sender(&self, id: WorldId) -> Result<WorldSender, GameError> {
-        Ok(self.slots.get(&id).ok_or_else(missing)?.sender.clone())
+        let slot = self.slots.get(&id).ok_or_else(missing)?;
+        slot.session.app().ensure_committed()?;
+        Ok(slot.sender.clone())
     }
     pub fn pause(&mut self, id: WorldId, paused: bool) -> Result<(), GameError> {
         let s = &mut self.slots.get_mut(&id).ok_or_else(missing)?.session;
+        if !paused {
+            s.app().ensure_committed()?;
+        }
         if s.is_paused() != paused {
             s.set_paused(paused);
         }
@@ -270,6 +291,7 @@ impl<S: WorldSession> WorldSet<S> {
     /// flight continue to use the world's regular simulation clock.
     pub fn set_ai_enabled(&mut self, id: WorldId, enabled: bool) -> Result<(), GameError> {
         let s = &mut self.slots.get_mut(&id).ok_or_else(missing)?.session;
+        s.app().ensure_committed()?;
         s.app_mut()
             .world
             .resource_mut::<Context>()
@@ -283,14 +305,22 @@ impl<S: WorldSession> WorldSet<S> {
                 "World rate must be 1 to 400 percent. Use pause to suspend.".into(),
             ));
         }
-        self.slots.get_mut(&id).ok_or_else(missing)?.rate = percent;
+        let slot = self.slots.get_mut(&id).ok_or_else(missing)?;
+        slot.session.app().ensure_committed()?;
+        slot.rate = percent;
         Ok(())
     }
     /// Explicit debugger step. An already paused world stays paused.
     pub fn step(&mut self, id: WorldId) -> Result<WorldReport, GameError> {
         let slot = self.slots.get_mut(&id).ok_or_else(missing)?;
+        slot.session.app().ensure_committed()?;
         let mut report = WorldReport::default();
-        if let Err(error) = slot.run(1, slot.snapshot(), &mut report) {
+        let result = slot
+            .session
+            .app_mut()
+            .validate_tick()
+            .and_then(|_| slot.run(1, slot.snapshot(), &mut report));
+        if let Err(error) = result {
             slot.fail(&mut report, error);
         }
         Ok(report)

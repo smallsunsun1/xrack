@@ -1,7 +1,9 @@
 use app_ui::App;
 use std::{cell::RefCell, rc::Rc};
 use xrack_interpreter::{HostValue, load_mlir};
-use xrack_runtime::{Color, ColorScheme, Component, SystemAppearance, SystemAppearanceContext};
+use xrack_runtime::{
+    Color, ColorScheme, Component, ComponentExt, SystemAppearance, SystemAppearanceContext,
+};
 use xrack_testing::{Size, UiDriver};
 
 #[test]

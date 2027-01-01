@@ -434,7 +434,7 @@ fn native_scene_extensions_share_depth_order_and_retention_in_both_backends()
     let view = app.render_shared();
     generated_renderer.snapshot(&view, 96, 80, 1.0, &input)?;
     let mut renamed = (*view).clone();
-    renamed.children[0].set_static_id(Some("renamed"));
+    renamed.children_mut()[0].set_static_id(Some("renamed"));
     generated_renderer.snapshot(&renamed, 96, 80, 1.0, &input)?;
     assert_eq!(identities.borrow().as_slice(), ["view", "renamed"]);
     Ok(())
@@ -963,9 +963,7 @@ fn invalidating_one_extension_wakes_its_consumer_and_keeps_other_views_cached()
     assert_eq!((left_calls.get(), right_calls.get()), (2, 2));
 
     let mut other_scene = (*scene).clone();
-    other_scene
-        .children
-        .retain(|node| node.element_id() == Some("right"));
+    other_scene.retain_children(|node| node.element_id() == Some("right"));
     left_color.set(Color(0x00ff00ff));
     left.invalidate();
     left.invalidate();
@@ -3655,7 +3653,7 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
     let second = rows.row_key(1).ok_or("second row")?;
     for row in [first, second] {
         let mut scene = component.render();
-        scene.row_key = Some(row);
+        scene.set_row_key(Some(row));
         retained.snapshot(&scene, 160, 64, 1.0, &input)?;
     }
     // Briefly leave the viewport and then return with the same source key.
@@ -3663,7 +3661,7 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
         retained.snapshot(&xrack_runtime::Node::hidden(), 160, 64, 1.0, &input)?;
     }
     let mut scene = component.render();
-    scene.row_key = Some(first);
+    scene.set_row_key(Some(first));
     retained.snapshot(&scene, 160, 64, 1.0, &input)?;
     // Each row has a distinct admission. A second visit promotes only
     // that row, and subsequent visits keep both buffers resident.
@@ -3672,7 +3670,7 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
         warm.reused_draws + 1
     );
     for row in [second, first, second] {
-        scene.row_key = Some(row);
+        scene.set_row_key(Some(row));
         let expected = direct.snapshot(&scene, 160, 64, 1., &input)?;
         let actual = retained.snapshot(&scene, 160, 64, 1., &input)?;
         assert!(actual.rgba == expected.rgba);

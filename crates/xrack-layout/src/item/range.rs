@@ -313,7 +313,11 @@ impl RangePointerMotion {
             )?;
             let current = SliderRange::from_node(node).fraction();
             let next = current + delta;
-            let next = if node.boolean("wrap", false) && !(0.0..=1.0).contains(&next) {
+            let next = if node
+                .field(xrack_runtime::fields::dial::WRAP)
+                .unwrap_or(false)
+                && !(0.0..=1.0).contains(&next)
+            {
                 next.rem_euclid(1.0)
             } else {
                 next.clamp(0.0, 1.0)
@@ -361,14 +365,21 @@ pub struct DialGeometry {
 
 impl DialGeometry {
     pub fn new(bounds: Rect, node: &Node) -> Self {
-        let default_sweep = if node.boolean("wrap", false) {
+        let default_sweep = if node
+            .field(xrack_runtime::fields::dial::WRAP)
+            .unwrap_or(false)
+        {
             360.0
         } else {
             280.0
         };
-        let start = node.number("start-angle").unwrap_or(-default_sweep * 0.5);
+        let start = node
+            .field(xrack_runtime::fields::dial::START_ANGLE)
+            .filter(|v| v.is_finite())
+            .unwrap_or(-default_sweep * 0.5);
         let sweep = node
-            .number("end-angle")
+            .field(xrack_runtime::fields::dial::END_ANGLE)
+            .filter(|v| v.is_finite())
             .map_or(default_sweep, |end| end - start);
         let sweep = if sweep > 0.0 {
             sweep.clamp(1.0, 360.0)

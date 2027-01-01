@@ -74,8 +74,7 @@ fn validate_record_fields(record_fields: &[ast::RecordField]) -> Result<()> {
         }
         if matches!(
             field.ty,
-            Type::DateList
-                | Type::Hit3DList
+            Type::Hit3DList
                 | Type::PhysicsContact3DList
                 | Type::PhysicsHit3DList
                 | Type::TouchPoints

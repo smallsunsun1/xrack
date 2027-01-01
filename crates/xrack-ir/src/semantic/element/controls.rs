@@ -413,12 +413,14 @@ impl<'a> MemberContext<'a, '_> {
                 .filter(|property| {
                     property.visibility == "in-out" && property.mode != ast::PropertyMode::Formula
                 })
-                .ok_or_else(|| Diagnostic {
-                    span: b.span,
-                    message: format!(
-                        "two-way binding requires an in-out component property `{kind}.{}`",
-                        b.name
-                    ),
+                .ok_or_else(|| {
+                    Diagnostic::new(
+                        b.span,
+                        format!(
+                            "two-way binding requires an in-out component property `{kind}.{}`",
+                            b.name
+                        ),
+                    )
                 })?;
             scope.reference(b.span, &b.name, 0, declaration.span, &b.name);
             let ExprKind::Reference(reference) = &b.value.kind else {
@@ -533,9 +535,11 @@ impl<'a> MemberContext<'a, '_> {
             &b.name,
             combo.as_ref().map(|record| &record.value_type),
         )
-        .ok_or_else(|| Diagnostic {
-            span: b.span,
-            message: "two-way binding requires an editable control property".into(),
+        .ok_or_else(|| {
+            Diagnostic::new(
+                b.span,
+                "two-way binding requires an editable control property".into(),
+            )
         })?;
         let ExprKind::Reference(reference) = &b.value.kind else {
             return fail(b.span, "two-way binding requires a property reference");

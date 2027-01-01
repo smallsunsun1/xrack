@@ -43,7 +43,8 @@ pub mod transport;
 pub mod view;
 pub mod worlds;
 pub use app::{
-    Advance, AnimationPlugin, FixedTime, GameApp, GameError, GameHost, GameModule, Playback, Plugin,
+    Advance, AnimationPlugin, FixedTime, GameApp, GameError, GameHost, GameModule, Playback,
+    Plugin, SimulationState,
 };
 pub use worlds::{WorldId, WorldSender, WorldSession, WorldSet};
 pub mod authoring;

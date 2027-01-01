@@ -98,18 +98,20 @@ impl ComputeLane {
                         return Err("unused native descriptor".into());
                     }
                 }
-                let mut capabilities = n::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+                let capabilities = n::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
                 #[cfg(all(
                     target_arch = "x86_64",
                     any(target_os = "windows", target_os = "linux")
                 ))]
-                if self.adapter.as_ref().is_some_and(|a| {
+                let capabilities = if self.adapter.as_ref().is_some_and(|a| {
                     a.get_downlevel_capabilities()
                         .flags
                         .contains(wgpu::DownlevelFlags::CUBE_ARRAY_TEXTURES)
                 }) {
-                    capabilities |= n::valid::Capabilities::CUBE_ARRAY_TEXTURES;
-                }
+                    capabilities | n::valid::Capabilities::CUBE_ARRAY_TEXTURES
+                } else {
+                    capabilities
+                };
                 let info = n::valid::Validator::new(n::valid::ValidationFlags::all(), capabilities)
                     .validate(&module)
                     .map_err(|e| e.emit_to_string(source))?;
@@ -159,23 +161,24 @@ pub(crate) type DeviceQueues = (wgpu::Device, wgpu::Queue, ComputeLane);
 pub(crate) async fn request(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
-    allow: bool,
+    _allow_independent: bool,
     _extensions: &[&'static std::ffi::CStr],
 ) -> Result<DeviceQueues, wgpu::RequestDeviceError> {
     #[cfg(all(
         target_arch = "x86_64",
         any(target_os = "windows", target_os = "linux")
     ))]
-    if allow || !_extensions.is_empty() {
-        let opened = super::vulkan::open(adapter, desc, allow, _extensions).or_else(|| {
-            // Preserve optional extension support on a driver that rejects
-            // a second queue. Never weaken the requested feature chain.
-            if allow && !_extensions.is_empty() {
-                super::vulkan::open(adapter, desc, false, _extensions)
-            } else {
-                None
-            }
-        });
+    if _allow_independent || !_extensions.is_empty() {
+        let opened =
+            super::vulkan::open(adapter, desc, _allow_independent, _extensions).or_else(|| {
+                // Preserve optional extension support on a driver that rejects
+                // a second queue. Never weaken the requested feature chain.
+                if _allow_independent && !_extensions.is_empty() {
+                    super::vulkan::open(adapter, desc, false, _extensions)
+                } else {
+                    None
+                }
+            });
         if let Some((device, queue, native)) = opened {
             let compute = ComputeLane {
                 native,
@@ -190,7 +193,9 @@ pub(crate) async fn request(
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     let compute = ComputeLane {
         adapter: Some(adapter.clone()),
-        direct: allow.then(|| super::directx::Lane::open(&device)).flatten(),
+        direct: _allow_independent
+            .then(|| super::directx::Lane::open(&device))
+            .flatten(),
         ..compute
     };
     Ok((device, queue, compute))

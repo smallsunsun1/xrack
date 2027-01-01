@@ -1,6 +1,6 @@
 //! Paragraph properties are sparse and independent of character styles.
 //! Offsets exclude the line terminator, including for empty paragraphs.
-use super::{DocumentBlockKind, DocumentError, RichDocument, StyledRun, StyledText};
+use super::{DocumentError, StyledText};
 use crate::{InlineFontSize, TextHorizontalAlignment};
 use std::ops::Range;
 
@@ -223,7 +223,7 @@ pub enum ParagraphFormat {
 }
 
 impl ParagraphFormat {
-    fn following(self) -> Self {
+    pub(super) fn following(self) -> Self {
         if let Self::List(Some(item)) = self {
             Self::List(Some(item.continuation()))
         } else {
@@ -406,62 +406,6 @@ impl StyledText {
             .map_or_else(ParagraphStyle::default, |p| p.style)
     }
 
-    /// Style all touched paragraphs. An end exactly at the start of the
-    /// following paragraph leaves that paragraph alone.
-    pub fn with_paragraph_format(
-        &self,
-        range: Range<usize>,
-        format: ParagraphFormat,
-    ) -> Result<Self, DocumentError> {
-        self.check_editor_range(&range)?;
-        let mut action = format;
-        let entries = paragraph_ranges(self.text())
-            .filter_map(|line| {
-                let mut style = self.paragraph_style_at(line.start);
-                if range.start <= line.end
-                    && (line.start < range.end || range.is_empty() && line.start == range.start)
-                {
-                    style = style.changed(action);
-                    action = action.following();
-                }
-                (style != ParagraphStyle::default()).then_some(StyledParagraph {
-                    start: line.start,
-                    end: line.end,
-                    style,
-                })
-            })
-            .collect();
-        Ok(self.with_paragraphs(entries)?)
-    }
-
-    /// Resolve heading defaults only at layout time. Clearing a heading
-    /// recovers the exact explicit sizes and marks from the authored runs.
-    #[doc(hidden)]
-    pub fn resolve_headings(&self, body_pixels: f32) -> Self {
-        let mut edits = Vec::new();
-        for p in self.paragraphs() {
-            if p.style.heading.is_none() && !p.style.cell.is_some_and(|cell| cell.header) {
-                continue;
-            }
-            let size = p.style.heading.and_then(|heading| {
-                InlineFontSize::from_pixels((body_pixels * heading.scale()).clamp(1., 512.).into())
-            });
-            for (range, mut style, _) in self.spans(p.start..p.end) {
-                style.bold = true;
-                if style.font_size.is_none() && style.font_scale.is_none() {
-                    style.font_size = size;
-                }
-                edits.push(StyledRun {
-                    start: range.start,
-                    end: range.end,
-                    style,
-                });
-            }
-        }
-        self.with_style_edits(edits)
-            .unwrap_or_else(|_| self.clone())
-    }
-
     pub(super) fn slice_paragraphs(&self, range: Range<usize>, value: Self) -> Self {
         if self.paragraphs().is_empty() {
             return value;
@@ -598,62 +542,5 @@ impl StyledText {
             })
             .collect();
         Ok(value.with_paragraphs(entries)?)
-    }
-}
-
-impl RichDocument {
-    /// Apply one paragraph command across a directed selection. Pictures
-    /// between the endpoint paragraphs keep their identity and contents.
-    pub fn format_paragraphs(&mut self, format: ParagraphFormat) -> Result<(), DocumentError> {
-        let selection = self.selection();
-        let ((first, start), (last, end)) = self.ordered(selection)?;
-        let limit = if end == 0 && last != first {
-            last
-        } else {
-            last + 1
-        };
-        let mut blocks = self.blocks().to_vec();
-        let mut changed = false;
-        let mut action = format;
-        for (offset, block) in blocks[first..limit].iter_mut().enumerate() {
-            if let DocumentBlockKind::Paragraph(text) = &mut block.kind {
-                let begin = if offset == 0 { start } else { 0 };
-                let finish = if first + offset == last {
-                    end
-                } else {
-                    text.text().len()
-                };
-                let mut edited = false;
-                let parts = paragraph_ranges(text.text())
-                    .map(|line| {
-                        let mut style = text.paragraph_style_at(line.start);
-                        if begin <= line.end
-                            && (line.start < finish
-                                || line.start == begin
-                                || first + offset < last && line.start == finish)
-                        {
-                            let next = style.changed(action);
-                            edited |= style != next;
-                            style = next;
-                            action = action.following();
-                        }
-                        StyledParagraph {
-                            start: line.start,
-                            end: line.end,
-                            style,
-                        }
-                    })
-                    .filter(|p| p.style != ParagraphStyle::default())
-                    .collect();
-                if edited {
-                    *text = text.with_block_paragraphs(parts)?;
-                    changed = true;
-                }
-            }
-        }
-        if changed {
-            self.commit(blocks, selection)?;
-        }
-        Ok(())
     }
 }

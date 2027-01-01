@@ -283,11 +283,10 @@ impl TextMenu {
         let writable = !node.text_read_only();
         let password = node.is_password();
         let mut menu = Node::new(ItemKind::Menu, None);
-        menu.properties
-            .insert("title", "Text editing".to_owned().into());
+        menu.write_input("title", "Text editing".to_owned());
         for entry in TEXT_ENTRIES {
             let Some((command, label, shortcut)) = entry else {
-                menu.children.push(Node::new(ItemKind::MenuSeparator, None));
+                menu.push_child(Node::new(ItemKind::MenuSeparator, None));
                 continue;
             };
             let enabled = match command {
@@ -300,11 +299,10 @@ impl TextMenu {
                 _ => unreachable!(),
             };
             let mut item = Node::new(ItemKind::MenuItem, None);
-            item.properties.insert("text", label.to_owned().into());
-            item.properties
-                .insert("shortcut", shortcut.to_owned().into());
-            item.properties.insert("enabled", enabled.into());
-            menu.children.push(item);
+            item.write_input("text", label.to_owned());
+            item.write_input("shortcut", shortcut.to_owned());
+            item.write_input("enabled", enabled);
+            menu.push_child(item);
         }
         Self {
             menu,

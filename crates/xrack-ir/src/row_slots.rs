@@ -40,10 +40,10 @@ pub(crate) fn specialize(
     callback: impl FnMut(&str, Span) -> Result<Callback>,
     caller_id: &dyn Fn(&str) -> bool,
 ) -> Result<(Component, Vec<Member>)> {
-    let repeat = instance.repeat.as_ref().ok_or_else(|| Diagnostic {
-        span: instance.span,
-        message: "missing composed row template".into(),
-    })?;
+    let repeat = instance
+        .repeat
+        .as_ref()
+        .ok_or_else(|| Diagnostic::new(instance.span, "missing composed row template".into()))?;
     let row = repeat.item.clone();
     let index = repeat.index.clone();
     let mut bridge = Bridge {

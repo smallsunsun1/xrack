@@ -159,7 +159,7 @@ impl<'a> Generator<'a> {
         if self.with_fonts {
             render.extend(quote! {
                 let mut #node = #node;
-                #node.set_embedded_fonts(&__XR_FONTS);
+                #node.set_embedded_fonts(::core::option::Option::Some(&__XR_FONTS));
             });
         }
 

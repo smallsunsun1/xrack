@@ -1,19 +1,22 @@
 use super::{
-    ArrangeContext, ControlPartPlacement, Item, ItemAction, ItemEvent, ItemPaint, ItemRef,
-    MeasureContext,
+    ArrangeContext, ControlPartPlacement, ItemAction, ItemEvent, ItemPaint, ItemRef,
+    MeasureContext, TypedItem,
 };
 use crate::{ComboGeometry, Rect, grid::Placement};
+use xrack_runtime::ControlAction;
 use xrack_runtime::ItemKind;
-use xrack_runtime::{ControlAction, combo_editable};
 
 pub(super) use xrack_runtime::items::ComboBox;
 
-impl Item for ComboBox {
-    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
-        use super::visual::Editor;
-        cx.editor(Editor::Combo {
-            editable: xrack_runtime::combo_editable(cx.node),
-            open: cx.input.choice_is_open_for(cx.path),
+impl TypedItem for ComboBox {
+    type Properties = xrack_runtime::ComboBoxProperties;
+    fn paint(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.with_properties(self, |cx, props| {
+            use super::visual::Editor;
+            cx.editor(Editor::Combo {
+                editable: props.editable,
+                open: cx.input.choice_is_open_for(cx.path),
+            })
         })
     }
 
@@ -22,7 +25,7 @@ impl Item for ComboBox {
     }
 
     fn reserves_pointer_drag(&self, node: &xrack_runtime::Node) -> bool {
-        combo_editable(node)
+        xrack_runtime::combo_editable(node)
     }
 
     fn focusable(&self, _node: &xrack_runtime::Node) -> bool {
@@ -30,8 +33,10 @@ impl Item for ComboBox {
     }
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
-        let size = ComboGeometry::preferred_size(cx.node, cx.available, cx.layout);
-        cx.intrinsic(size)
+        cx.with_properties(self, |cx, props| {
+            let size = ComboGeometry::preferred_size(cx.node, props, cx.available, cx.layout);
+            cx.intrinsic(size)
+        })
     }
 
     fn arrange(&self, cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
@@ -60,9 +65,10 @@ impl Item for ComboBox {
     }
 
     fn event(&self, item: ItemRef<'_, '_>, event: ItemEvent) -> Option<ItemAction> {
+        let props = self.properties(item.node)?;
         match event {
             ItemEvent::ChoiceTrigger { press, release } => {
-                if combo_editable(item.node) {
+                if props.editable {
                     let geometry = ComboGeometry::for_control(
                         item.node,
                         item.local_rect(),

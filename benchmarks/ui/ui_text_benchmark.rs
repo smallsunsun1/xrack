@@ -98,21 +98,16 @@ fn benchmark_document(
 
     let text_bytes = text.len();
     let mut label = Node::new("Label", None);
-    label.properties.insert("height", Length(20_000.0).into());
-    label.properties.insert("font-size", Length(12.0).into());
-    label
-        .properties
-        .insert("font-family", "Menlo".to_owned().into());
-    label.properties.insert("wrap", TextWrap::WordWrap.into());
-    label
-        .properties
-        .insert("vertical-alignment", TextVerticalAlignment::Top.into());
-    label.properties.insert("color", Color(0x101010ff).into());
-    label.properties.insert("text", text.into());
+    label.write_input("height", Length(20_000.0));
+    label.write_input("font-size", Length(12.0));
+    label.write_input("font-family", "Menlo".to_owned());
+    label.write_input("wrap", TextWrap::WordWrap);
+    label.write_input("vertical-alignment", TextVerticalAlignment::Top);
+    label.write_input("color", Color(0x101010ff));
+    label.write_input("text", text);
     let mut root = Node::new("Window", None);
-    root.properties
-        .insert("background", Color(0xffffffff).into());
-    root.children.push(label);
+    root.write_input("background", Color(0xffffffff));
+    root.push_child(label);
 
     let viewport = Size::new(640.0, 480.0);
     let mut renderer = pollster::block_on(Renderer::new(
@@ -133,14 +128,19 @@ fn benchmark_document(
 
     for (phase, (width, y)) in placements.enumerate() {
         let started = Instant::now();
-        let properties = &mut Rc::make_mut(&mut scene).children[0].properties;
-        if previous_width != Some(width) {
-            properties.insert("width", Length(width.into()).into());
-            previous_width = Some(width);
-        }
-        if let Some(y) = y {
-            properties.insert("y", Length(y.into()).into());
-        }
+        Rc::make_mut(&mut scene)
+            .edit(|root| {
+                root.child(0, |label| {
+                    if previous_width != Some(width) {
+                        label.write_input("width", Length(width.into()));
+                    }
+                    if let Some(y) = y {
+                        label.write_input("y", Length(y.into()));
+                    }
+                })
+            })
+            .ok_or("missing document label")?;
+        previous_width = Some(width);
         let (render_scene, layout) = cache
             .prepare_reusing(scene.clone(), viewport, &input, |source, previous| {
                 renderer.prepare_scene_recycling(&Document, source, viewport, &input, previous)
@@ -158,6 +158,16 @@ fn benchmark_document(
         let submit_ms = milliseconds(submitted - prepared);
         let wait_ms = milliseconds(completed - submitted);
         let total_ms = milliseconds(completed - started);
+        // Check the prepared geometry outside the timed region. A stale
+        // layout would make a width or scroll update look artificially fast.
+        let bounds = layout.children[0].bounds;
+        assert_eq!(
+            bounds.width, width as f32,
+            "document width at frame {phase}"
+        );
+        if let Some(y) = y {
+            assert_eq!(bounds.y, y as f32, "scroll offset at frame {phase}");
+        }
         frames.push(serde_json::json!({
             "width": width,
             "y": y,
@@ -302,17 +312,17 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
         ("padding", 0.),
         ("border-width", 0.),
     ] {
-        body.set_property(name, Length(size).into());
+        body.write_input(name, Length(size));
     }
-    body.set_property("font-family", "Segoe UI".to_owned().into());
-    body.set_property("wrap", TextWrap::WordWrap.into());
-    body.set_property("background", Color(0xffffffff).into());
-    body.set_property("color", Color(0x101010ff).into());
+    body.write_input("font-family", "Segoe UI".to_owned());
+    body.write_input("wrap", TextWrap::WordWrap);
+    body.write_input("background", Color(0xffffffff));
+    body.write_input("color", Color(0x101010ff));
     let mut doc = StyledText::from_html("<p>Warm up <b>text</b> with <i>italics</i> and 中文</p>")?;
     body.set_editable_styled_text(doc.clone());
     let mut window = Node::new("Window", None);
-    window.set_property("background", Color(0xffffffff).into());
-    window.children.push(body);
+    window.write_input("background", Color(0xffffffff));
+    window.push_child(body);
     let mut scene = Rc::new(window.into_shared());
     let mut cache = FrameCache::default();
     let mut scroll_target = None;
@@ -371,7 +381,8 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         None => StyledText::from_html(&markup)?,
                     };
-                    Rc::make_mut(&mut scene).children[0].set_editable_styled_text(doc.clone());
+                    Rc::make_mut(&mut scene).children_mut()[0]
+                        .set_editable_styled_text(doc.clone());
                 }
                 "edit" => {
                     // Include the focused control, UTF-8 selection, change
@@ -393,7 +404,8 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
                         return Err("focused editor did not handle a keystroke".into());
                     }
                     doc = component.0;
-                    Rc::make_mut(&mut scene).children[0].set_editable_styled_text(doc.clone());
+                    Rc::make_mut(&mut scene).children_mut()[0]
+                        .set_editable_styled_text(doc.clone());
                 }
                 "scroll" => {
                     let y = rich_scroll(tick, limit);
@@ -404,8 +416,7 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "width" => {
                     let width = 480. + (tick * 37 % 300) as f64;
-                    Rc::make_mut(&mut scene).children[0]
-                        .set_property("width", Length(width).into());
+                    Rc::make_mut(&mut scene).children_mut()[0].write_input("width", Length(width));
                     input.set_text_scroll(
                         scroll_target.as_ref().ok_or("editor must be mounted")?,
                         Point::default(),

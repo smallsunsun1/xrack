@@ -129,13 +129,15 @@ impl PreparedFrame {
     /// Use a named authored lens for drawing and picking in this preview frame.
     #[doc(hidden)]
     pub fn apply_preview_camera(&mut self, target: &Target, name: &str, reference: &str) -> bool {
-        use xrack_runtime::{Bounds3D, Value};
+        use xrack_runtime::Bounds3D;
 
         let Some(item) = self.resolve_target(target) else {
             return false;
         };
         let rect = item.layout.bounds;
-        let Some(Value::SceneObjects(model)) = item.node.properties.get(Prop::MODEL) else {
+        let Some(xrack_runtime::PropertyRef::SceneObjects(model)) =
+            item.node.properties.get(Prop::MODEL)
+        else {
             return false;
         };
         if item.node.kind != xrack_runtime::ItemKind::SceneView3D
@@ -151,8 +153,8 @@ impl PreparedFrame {
         let Some(view) = self.preview_view_mut(&path) else {
             return false;
         };
-        view.set_instance_layout_property("camera", Value::String(name.into()));
-        view.set_instance_layout_property("camera-fit", Bounds3D::default().into());
+        view.write_input("camera", name.to_owned());
+        view.write_input("camera-fit", Bounds3D::default());
         // Audition the selected lens instead of presenting an application's relay texture.
         for name in [
             "input-capture",
@@ -160,7 +162,7 @@ impl PreparedFrame {
             "scene-depth-capture",
             "render-overrides",
         ] {
-            view.set_instance_layout_property(name, Value::String(Default::default()));
+            view.write_input(name, String::new());
         }
         true
     }
@@ -183,19 +185,13 @@ impl PreparedFrame {
         let Some(view) = self.preview_view_mut(&path) else {
             return false;
         };
-        view.set_instance_layout_property(
-            xrack_runtime::scene3d::PREVIEW_CAMERA_FIT,
-            bounds.into(),
-        );
+        view.write_input(xrack_runtime::scene3d::PREVIEW_CAMERA_FIT, bounds);
         if navigation != xrack_runtime::scene3d::PreviewCameraNavigation::default() {
-            view.set_instance_layout_property(
+            view.write_input(
                 xrack_runtime::scene3d::PREVIEW_CAMERA_ORBIT,
-                navigation.orbit.into(),
+                navigation.orbit,
             );
-            view.set_instance_layout_property(
-                xrack_runtime::scene3d::PREVIEW_CAMERA_PAN,
-                navigation.pan.into(),
-            );
+            view.write_input(xrack_runtime::scene3d::PREVIEW_CAMERA_PAN, navigation.pan);
         }
         true
     }
@@ -728,10 +724,10 @@ mod tests {
         let mut window = Node::new("Window", None);
         for _ in 0..2 {
             let mut tile = Node::new("Rectangle", None);
-            tile.properties.insert("width", Length(16.0).into());
-            tile.properties.insert("height", Length(16.0).into());
+            tile.write_input("width", Length(16.0));
+            tile.write_input("height", Length(16.0));
             tile.mark_paint_only_background();
-            window.children.push(tile);
+            window.push_child(tile);
         }
         let mut scene = Rc::new(window);
         let prepare = |scene: Rc<Node>, _: Option<LayoutNode>| {
@@ -744,9 +740,7 @@ mod tests {
             .into_parts();
         let first_children = first.children.as_ptr();
 
-        Rc::make_mut(&mut scene).children[0]
-            .properties
-            .insert("x", Length(24.0).into());
+        Rc::make_mut(&mut scene).children_mut()[0].write_input("x", Length(24.0));
         let (second_scene, second) = cache
             .prepare_reusing(scene.clone(), viewport, &input, no_measure)
             .into_parts();
@@ -757,20 +751,16 @@ mod tests {
         assert_eq!(first.children[0].bounds.x, 0.0);
         drop(first);
 
-        Rc::make_mut(&mut scene).children[0]
-            .properties
-            .insert("background", xrack_runtime::Color(0x123456ff).into());
+        Rc::make_mut(&mut scene).children_mut()[0]
+            .write_input("background", xrack_runtime::Color(0x123456ff));
         let (recolored_scene, unchanged) = cache
             .prepare_reusing(scene.clone(), viewport, &input, no_measure)
             .into_parts();
         assert!(Rc::ptr_eq(&second, &unchanged));
 
-        Rc::make_mut(&mut scene).children[1]
-            .properties
-            .insert("y", Length(13.0).into());
-        Rc::make_mut(&mut scene).children[0]
-            .properties
-            .insert("background", xrack_runtime::Color(0x654321ff).into());
+        Rc::make_mut(&mut scene).children_mut()[1].write_input("y", Length(13.0));
+        Rc::make_mut(&mut scene).children_mut()[0]
+            .write_input("background", xrack_runtime::Color(0x654321ff));
         let (third_scene, third) = cache
             .prepare_reusing(scene.clone(), viewport, &input, no_measure)
             .into_parts();
@@ -798,9 +788,7 @@ mod tests {
                 .is_none()
         );
 
-        Rc::make_mut(&mut scene).children[0]
-            .properties
-            .insert("x", Length(26.0).into());
+        Rc::make_mut(&mut scene).children_mut()[0].write_input("x", Length(26.0));
         let (fourth_scene, fourth) = cache
             .prepare_reusing(scene.clone(), viewport, &input, no_measure)
             .into_parts();
@@ -821,7 +809,7 @@ mod tests {
         };
         let mut table = Node::new("TableView", Some("inventory"));
         let mut column = Node::new("TableColumn", None);
-        column.set_property("width", Length(80.).into());
+        column.write_input("width", Length(80.));
         table.table_view_mut().header = Some(TableHeader {
             columns: vec![column; 3].into(),
             sort: None,
@@ -890,6 +878,55 @@ mod tests {
     }
 
     #[test]
+    fn timer_rebinding_reuses_layout_and_replaces_the_scheduled_callback() {
+        use xrack_runtime::{
+            ItemMounts, PaintComparison, TimerConfig, TimerSlot, WindowRegistrations,
+        };
+        let mounts = ItemMounts::default();
+        let timer = TimerSlot::default();
+        let mut root = Node::new("Window", None);
+        root.set_item_mount(&mounts, "clock");
+        let register = |ms| timer.register(TimerConfig::new(ms, true, false).unwrap(), |_| true);
+        let original = register(16);
+        root.set_window_registrations(WindowRegistrations {
+            timers: vec![original.clone()],
+            ..Default::default()
+        });
+        let size = Size::new(120., 90.);
+        let input = Interaction::default();
+        let mut cache = FrameCache::default();
+        let first = cache.prepare(Rc::new(root.clone()), size, &input, |scene| {
+            let layout = layout_with_input(&scene, size, &mut Metrics, &input);
+            (scene, layout)
+        });
+        let retained = first.window_effects();
+        assert_eq!(retained.timers().next(), Some(&original));
+        let replacement = register(30);
+        root.set_window_registrations(WindowRegistrations {
+            timers: vec![replacement.clone()],
+            ..Default::default()
+        });
+        assert_eq!(retained.timers().count(), 0);
+        let next = cache.prepare(Rc::new(root.clone()), size, &input, |_| {
+            panic!("timer rebind")
+        });
+        assert_eq!(next.preparation(), FramePreparation::Reused);
+        assert!(Rc::ptr_eq(first.layout(), next.layout()));
+        assert!(next.generation() > first.generation());
+        assert!(
+            first
+                .scene()
+                .same_paint_inputs(next.scene(), PaintComparison::CompositedLayer)
+        );
+        assert!(first.scene().changes_to(next.scene()).input);
+        assert_eq!(next.window_effects().timers().next(), Some(&replacement));
+        root.set_window_registrations(WindowRegistrations::default());
+        let removed = cache.prepare(Rc::new(root), size, &input, |_| panic!("timer removal"));
+        assert!(Rc::ptr_eq(first.layout(), removed.layout()));
+        assert_eq!(removed.window_effects().timers().count(), 0);
+    }
+
+    #[test]
     fn input_rebinding_reuses_geometry_but_publishes_the_new_target() {
         use xrack_runtime::FocusHandle;
         let first_handle = FocusHandle::default();
@@ -924,9 +961,9 @@ mod tests {
         let mut window = Node::new("Window", None);
         let mut child = Node::new("Rectangle", None);
         child.mark_paint_only_background();
-        child.properties.insert("width", Length(40.0).into());
-        child.properties.insert("height", Length(32.0).into());
-        window.children.push(child);
+        child.write_input("width", Length(40.0));
+        child.write_input("height", Length(32.0));
+        window.push_child(child);
         let mut base = Rc::new(window);
         let mut cache = FrameCache::default();
         let size = Size::new(120.0, 90.0);
@@ -941,9 +978,7 @@ mod tests {
         let idle = cache.prepare(base.clone(), size, &input, |_| panic!("unchanged"));
         assert_eq!(idle.reason(), FrameReason::Unchanged);
 
-        Rc::make_mut(&mut base).children[0]
-            .properties
-            .insert("background", Color(0x123456ff).into());
+        Rc::make_mut(&mut base).children_mut()[0].write_input("background", Color(0x123456ff));
         let mut paint_generation = first.generation();
         let profile = update_profile::measure(|| {
             let next = cache.prepare(base.clone(), size, &input, |_| panic!("paint only"));
@@ -963,9 +998,7 @@ mod tests {
             (1, 0, 0)
         );
 
-        Rc::make_mut(&mut base).children[0]
-            .properties
-            .insert("transform-rotation", 20.0.into());
+        Rc::make_mut(&mut base).children_mut()[0].write_input("transform-rotation", 20.0);
         let profile = update_profile::measure(|| {
             let next = cache.prepare(base.clone(), size, &input, |_| panic!("transform only"));
             assert_eq!(next.preparation(), FramePreparation::Reprojected);
@@ -984,9 +1017,7 @@ mod tests {
         );
         assert_eq!(profile.layout_reuses, 1);
 
-        Rc::make_mut(&mut base).children[0]
-            .properties
-            .insert("width", Length(64.0).into());
+        Rc::make_mut(&mut base).children_mut()[0].write_input("width", Length(64.0));
         let profile = update_profile::measure(|| {
             let next = cache.prepare(base.clone(), size, &input, resolve);
             assert_eq!(next.preparation(), FramePreparation::LaidOut);
@@ -1034,10 +1065,10 @@ mod tests {
     #[test]
     fn recycling_keeps_shared_snapshots_and_returns_an_exclusive_older_layout() {
         let mut child = Node::new("Rectangle", None);
-        child.properties.insert("width", Length(16.0).into());
-        child.properties.insert("height", Length(16.0).into());
+        child.write_input("width", Length(16.0));
+        child.write_input("height", Length(16.0));
         let mut window = Node::new("Window", None);
-        window.children.push(child);
+        window.push_child(child);
         let mut scene = Rc::new(window);
         let mut cache = FrameCache::default();
         let viewport = Size::new(128.0, 96.0);
@@ -1054,9 +1085,8 @@ mod tests {
 
         for step in 1..=4 {
             let width = 16 + step;
-            Rc::make_mut(&mut scene).children[0]
-                .properties
-                .insert("width", Length(f64::from(width)).into());
+            Rc::make_mut(&mut scene).children_mut()[0]
+                .write_input("width", Length(f64::from(width)));
             let (_, current) = cache
                 .prepare_reusing(scene.clone(), viewport, &input, |scene, previous| {
                     assert_eq!(

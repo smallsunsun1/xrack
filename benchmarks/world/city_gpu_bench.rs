@@ -306,7 +306,9 @@ fn main() -> Result {
         let scene = app.render_shared();
         if i == 0 {
             let view = scene.child_at(0).ok_or("no viewport")?;
-            if let Some(xrack_runtime::Value::SceneObjects(data)) = view.properties.get("model") {
+            if let Some(xrack_runtime::PropertyRef::SceneObjects(data)) =
+                view.properties.get("model")
+            {
                 eprintln!(
                     "receivers={} draws={:?}",
                     data.objects().len(),

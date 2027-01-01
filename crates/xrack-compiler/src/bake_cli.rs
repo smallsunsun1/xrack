@@ -13,7 +13,7 @@ use xrack_resources::lightmap_bake::{
     BakeLightInputs, BakeOptions, BakedAtlas, bake_lightmaps_recording, replay_lightmap_samples,
 };
 use xrack_runtime::{
-    Node, Value,
+    Node,
     scene3d::{LightmapMode, MAIN_LAYER, ViewportEnvironment, viewport_lighting},
 };
 
@@ -106,7 +106,8 @@ pub fn run(program: &Program, arguments: &Arguments, output: &Path) -> Result<()
             "select a viewport with --bake-viewport"
         }));
     };
-    let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+    let Some(xrack_runtime::PropertyRef::SceneObjects(model)) = viewport.properties.get("model")
+    else {
         return Err(fail("SceneView3D has no model to bake"));
     };
     let mut layers = MAIN_LAYER;

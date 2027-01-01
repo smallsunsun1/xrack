@@ -21,7 +21,6 @@ pub(crate) struct Pos(
 struct TargetIndex {
     grid: xrack_game::spatial::SpatialGrid<usize>,
     max_radius: f64,
-    candidates: Vec<usize>,
 }
 impl TargetIndex {
     fn new(bodies: &[Body]) -> Self {
@@ -31,11 +30,7 @@ impl TargetIndex {
             grid.set(i, [b.pos.0, b.pos.1]);
             max_radius = max_radius.max(b.radius);
         }
-        Self {
-            grid,
-            max_radius,
-            candidates: Vec::new(),
-        }
+        Self { grid, max_radius }
     }
 }
 impl Pos {
@@ -627,7 +622,7 @@ impl Unit {
         bodies: &[Body],
         vision: &Vision,
         expanded: bool,
-        index: &mut TargetIndex,
+        index: &TargetIndex,
     ) -> Option<Body> {
         let known = |b: &Body| {
             !b.kind.resource()
@@ -647,32 +642,36 @@ impl Unit {
                 };
                 let margin = reach + index.max_radius + 1e-7;
                 let center = [body.pos.0, body.pos.1];
-                index.grid.query(
+                let prefer_armies = expanded && !self.kind.mobile();
+                let raised =
+                    self.kind.air() || matches!(self.kind, Tower | Spire | Altar | EastAltar);
+                // Buckets can change order as units move. Break even a
+                // quantized-distance tie by the original body order, just as
+                // the ordered query did, without sorting every neighborhood.
+                let mut best = None;
+                index.grid.visit(
                     center.map(|v| v - margin),
                     center.map(|v| v + margin),
-                    &mut index.candidates,
+                    |i| {
+                        let b = &bodies[i];
+                        if !known(b) {
+                            return;
+                        }
+                        let distance = body.pos.dist(b.pos);
+                        let key = (
+                            prefer_armies && b.kind.neutral(),
+                            (distance * 100.) as i32,
+                            i,
+                        );
+                        if distance <= b.radius + reach
+                            && best.is_none_or(|current| key < current)
+                            && vision.line(body.pos, b.pos, raised)
+                        {
+                            best = Some(key);
+                        }
+                    },
                 );
-                index
-                    .candidates
-                    .iter()
-                    .map(|&i| &bodies[i])
-                    .filter(|b| {
-                        body.pos.dist(b.pos) <= b.radius + reach
-                            && known(b)
-                            && vision.line(
-                                body.pos,
-                                b.pos,
-                                self.kind.air()
-                                    || matches!(self.kind, Tower | Spire | Altar | EastAltar),
-                            )
-                    })
-                    .min_by_key(|b| {
-                        (
-                            expanded && !self.kind.mobile() && b.kind.neutral(),
-                            (body.pos.dist(b.pos) * 100.) as i32,
-                        )
-                    })
-                    .copied()
+                best.map(|(_, _, i)| bodies[i])
             }
             _ => None,
         }
@@ -2218,7 +2217,7 @@ impl Battle {
                     (Motion::Rest, (body.pos.dist(home) > 0.18).then_some(home))
                 }
             } else if let Some(target) =
-                u.target(body, &bodies, &army.vision, self.expanded, &mut targets)
+                u.target(body, &bodies, &army.vision, self.expanded, &targets)
             {
                 u.pursuit = Some(target.pos);
                 let bonus = if u.kind.mobile() {
@@ -2470,6 +2469,42 @@ mod tests {
         let at = b.screen(p);
         b.input(code, at, at);
     }
+    #[test]
+    fn targeting_breaks_distance_ties_by_body_order_across_cells() {
+        let mut world = World::new();
+        let mut body = |kind: Kind, x| Body {
+            id: world.spawn(()),
+            kind,
+            pos: Pos(x, 0.0),
+            radius: kind.radius(),
+            complete: true,
+            stationary: false,
+        };
+        // The second enemy is fractionally nearer and in an earlier cell.
+        // The two distances have the same score in the simulation.
+        let mut bodies = [
+            body(Guard, 0.0),
+            body(Raider, 1.008),
+            body(Raider, -1.001),
+            body(Guard, 0.2),
+        ];
+        let guard = Unit::new(Guard);
+        let mut vision = Vision::default();
+        vision.update(&bodies, &[], [0; 3], 0.);
+        let mut index = TargetIndex::new(&bodies);
+        let target = |rows: &[Body], grid: &TargetIndex| {
+            guard
+                .target(rows[0], rows, &vision, true, grid)
+                .map(|b| b.id)
+        };
+        assert_eq!(target(&bodies, &index), Some(bodies[1].id));
+        for (x, expected) in [(-1.02, 2), (-1.008, 1), (1.008, 1)] {
+            bodies[1].pos.0 = x;
+            index.grid.set(1, [x, 0.]);
+            assert_eq!(target(&bodies, &index), Some(bodies[expected].id));
+        }
+    }
+
     #[test]
     fn training_events_keep_creation_order_after_dense_swap_and_pause() {
         let mut b = Battle::skirmish(85, Arena::Ford, Bot::Passive);

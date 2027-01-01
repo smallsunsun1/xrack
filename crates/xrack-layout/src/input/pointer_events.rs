@@ -82,8 +82,8 @@ mod button_click_tests {
         let rows = VecModel::from(vec![10_i64, 20]);
         let mut scene = Node::new("Window", None);
         let mut row = Node::new("ListRow", None);
-        row.children.push(Node::new("Button", Some("button")));
-        scene.children.push(row);
+        row.push_child(Node::new("Button", Some("button")));
+        scene.push_child(row);
         let path = &[0, 0];
         let start = Instant::now();
         let point = Point { x: 10.0, y: 10.0 };
@@ -92,14 +92,14 @@ mod button_click_tests {
             let target = Target::from_node(path.to_vec(), button, true, scene.row_key_at(path));
             ButtonClick::new(scene, &target, device, (point, time)).unwrap()
         };
-        scene.children[0].set_row_key(rows.row_key(0));
+        scene.children_mut()[0].set_row_key(rows.row_key(0));
         let first = click(&scene, false, point, start);
         let edge = start + Duration::from_millis(450);
         assert!(click(&scene, false, Point { x: 16.0, ..point }, edge).follows(&first));
         assert!(!click(&scene, false, Point { x: 16.1, ..point }, edge).follows(&first));
         assert!(!click(&scene, false, point, edge + Duration::from_millis(1)).follows(&first));
         assert!(!click(&scene, true, point, edge).follows(&first));
-        scene.children[0].set_row_key(rows.row_key(1));
+        scene.children_mut()[0].set_row_key(rows.row_key(1));
         assert!(!click(&scene, false, point, edge).follows(&first));
     }
 }

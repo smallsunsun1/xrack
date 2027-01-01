@@ -292,19 +292,20 @@ fn scene(coated: bool, opacity: Option<TextureData2D>) -> Node {
     );
 
     let mut view = Node::new("SceneView3D", None);
-    view.properties.insert("width", Length(64.0).into());
-    view.properties.insert("height", Length(64.0).into());
-    view.properties.insert("model", Value::SceneObjects(model));
-    view.properties
-        .insert("scene-captures", Value::SceneCaptures(captures));
-    view.properties
-        .insert("scene-effects", Value::SceneEffects(passes));
-    view.properties.insert(
-        "render-overrides",
-        Value::String("disable-internal-passes".into()),
+    view.write_input("width", Length(64.0));
+    view.write_input("height", Length(64.0));
+    view.write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
+    view.write_input(
+        "scene-captures",
+        xrack_runtime::PropertyValue::SceneCaptures(captures),
     );
+    view.write_input(
+        "scene-effects",
+        xrack_runtime::PropertyValue::SceneEffects(passes),
+    );
+    view.write_input("render-overrides", "disable-internal-passes");
     let mut window = Node::new("Window", None);
-    window.children.push(view);
+    window.push_child(view);
     window
 }
 
@@ -323,7 +324,7 @@ fn managed_pressure_preserves_live_meshes_and_rebuilds_evicted_assets()
     ))?;
     let mut root = scene(true, Some(TextureData2D::from_rgba8(1, 1, vec![255; 4])));
     for property in ["scene-captures", "scene-effects", "render-overrides"] {
-        root.children[0].properties.remove(property);
+        root.children_mut()[0].remove_input(property);
     }
     let input = Interaction::default();
     let original = renderer.snapshot(&root, 64, 64, 1., &input)?.rgba;
@@ -434,12 +435,12 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
     assert_eq!(renderer.scene_draw_stats().scene_capture_passes, 5);
     let draw = |renderer: &mut Renderer, opacity| {
         let mut scene = scene(true, opacity);
-        let properties = &mut scene.children[0].properties;
-        properties.remove("scene-captures");
-        properties.remove("scene-effects");
-        properties.remove("render-overrides");
-        properties.insert("ambient-intensity", Value::Float(0.6));
-        properties.insert("scene-background", Value::Color(Color(0x000000ff)));
+        let target_node = &mut scene.children_mut()[0];
+        target_node.remove_input("scene-captures");
+        target_node.remove_input("scene-effects");
+        target_node.remove_input("render-overrides");
+        target_node.write_input("ambient-intensity", 0.6);
+        target_node.write_input("scene-background", Color(0x000000ff));
         renderer.snapshot(&scene, 64, 64, 1.0, &input)
     };
     let solid = draw(&mut renderer, None)?;
@@ -477,11 +478,11 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
         vec![mixed("depth32"), mixed("depth16")],
     ));
     let mut mixed = scene(true, None);
-    let properties = &mut mixed.children[0].properties;
-    properties.insert("shadows", Value::Bool(true));
-    properties.insert("shadow-map-size", Value::Int(128));
-    properties.insert("lights", Value::SceneLights(lights));
-    properties.remove("render-overrides");
+    let target_node = &mut mixed.children_mut()[0];
+    target_node.write_input("shadows", true);
+    target_node.write_input("shadow-map-size", 128_i64);
+    target_node.write_input("lights", xrack_runtime::PropertyValue::SceneLights(lights));
+    target_node.remove_input("render-overrides");
     let snapshot = renderer.snapshot(&mixed, 64, 64, 1.0, &input)?;
     assert!(snapshot.pixel(32, 32).is_some());
     let stats = renderer.scene_draw_stats();
@@ -500,10 +501,9 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
     renderer.set_viewport_statistics_enabled(true);
     let mut window = Node::new("Window", None);
     let mut view = Node::new("SceneView3D", None);
-    view.properties.insert("width", Length(64.0).into());
-    view.properties.insert("height", Length(64.0).into());
-    view.properties
-        .insert("environment-skybox", Value::Bool(true));
+    view.write_input("width", Length(64.0));
+    view.write_input("height", Length(64.0));
+    view.write_input("environment-skybox", true);
     let sky = prepare_sky_record(
         row([
             ("shader", "test-sky".to_owned().into()),
@@ -517,8 +517,8 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
         },
         |_| Vec::new(),
     );
-    view.properties.insert("skybox-sky", sky);
-    window.children.push(view);
+    view.write_input("skybox-sky", sky);
+    window.push_child(view);
     renderer.snapshot(&window, 64, 64, 1.0, &input)?;
     let report = renderer
         .viewport_statistics()

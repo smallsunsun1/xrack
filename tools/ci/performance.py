@@ -54,6 +54,51 @@ def run_tool(tool: Path, source: Path, output: Path, *options: str) -> float:
     return (time.perf_counter() - start) * 1000
 
 
+def check_profiles(binary: Path, directory: Path) -> dict[str, int]:
+    """Compare independent outputs for declarations that cross the tool boundary."""
+    sizes: dict[str, int] = {}
+    for source in (
+        "tests/mlir/cases/physics_world.xr",
+        "tests/mlir/cases/authored_joints.xr",
+        "tests/scene3d/spatial_repeat.xr",
+        "tests/ui/controls/control_states.xr",
+        "examples/puzzle3d/file_instances.xr",
+        "tests/scene3d/native_art.xr",
+        "bindings/host_probe.xr",
+        "examples/table/records.xr",
+        "tests/language/signals.xr",
+    ):
+        # A tool skipping an existing output cannot accidentally pass this check.
+        full = directory / f"full-{Path(source).stem}.rs"
+        lean = directory / f"driver-{Path(source).stem}.rs"
+        run_tool(binary / "xrackc", ROOT / source, full)
+        run_tool(binary / "xrack_codegen_driver", ROOT / source, lean)
+        code = full.read_bytes()
+        if not code or code != lean.read_bytes():
+            raise ValueError(f"{source}: full and compiler-only Rust outputs differ")
+        sizes[source] = len(code)
+    # The pack name is embedded into generated Rust. Keep it identical while
+    # writing each result to an independent directory to rule out stale output.
+    for source in (
+        "examples/puzzle3d/file_instances.xr",
+        "tests/scene3d/native_art.xr",
+    ):
+        outputs = []
+        for tool in ("xrackc", "xrack_codegen_driver"):
+            path = directory / tool / (Path(source).stem + ".rs")
+            path.parent.mkdir(exist_ok=True)
+            run_tool(binary / tool, ROOT / source, path, "--rust-asset-pack")
+            outputs.append(
+                (path.read_bytes(), path.with_suffix(".rs.bin").read_bytes())
+            )
+        if outputs[0] != outputs[1] or not all(outputs[0]):
+            raise ValueError(
+                f"{source}: full and compiler-only Rust or asset packs differ"
+            )
+        sizes[f"{source}.bin"] = len(outputs[0][1])
+    return sizes
+
+
 def generation(binary: Path, directory: Path) -> dict[str, Any]:
     driver = binary / "xrack_codegen_driver"
     full = binary / "xrackc"
@@ -119,6 +164,20 @@ def profile_times(source: Path) -> dict[str, Any]:
     }
 
 
+def capture(logs: Path, binary: Path, directory: Path) -> dict[str, Any]:
+    data = extract_logs(
+        *[
+            (logs / "benchmarks" / target / "test.log").read_text(encoding="utf-8")
+            for target in ("ui_frame_benchmark", "item_property_benchmark")
+        ]
+    )
+    data["platform"] = platform.platform()
+    data["generation"] = generation(
+        binary.resolve() / "crates/xrack-compiler", directory
+    )
+    return data
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -126,19 +185,13 @@ def main() -> None:
     parser.add_argument("--bin", type=Path, default=ROOT / "bazel-bin")
     parser.add_argument("--logs", type=Path, default=ROOT / "bazel-testlogs")
     args = parser.parse_args()
-    data = extract_logs(
-        *[
-            (args.logs / "benchmarks" / target / "test.log").read_text(encoding="utf-8")
-            for target in ("ui_frame_benchmark", "item_property_benchmark")
-        ]
-    )
-    data["platform"] = platform.platform()
-    if args.profile:
-        data["build"] = profile_times(args.profile)
     with tempfile.TemporaryDirectory() as directory:
-        data["generation"] = generation(
+        data = capture(args.logs, args.bin, Path(directory))
+        data["profile_parity_bytes"] = check_profiles(
             args.bin.resolve() / "crates/xrack-compiler", Path(directory)
         )
+    if args.profile:
+        data["build"] = profile_times(args.profile)
     args.output.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(data["generation"]))
 

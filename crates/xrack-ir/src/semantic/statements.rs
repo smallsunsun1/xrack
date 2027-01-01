@@ -205,9 +205,11 @@ pub(super) fn statement_block(
                     span,
                 } => {
                     let model = expression(&iteration.model, scope, owner)?;
-                    let item_type = model.ty.repeat_item().ok_or_else(|| Diagnostic {
-                        span: model.span,
-                        message: "for requires a model or an integer count".into(),
+                    let item_type = model.ty.repeat_item().ok_or_else(|| {
+                        Diagnostic::new(
+                            model.span,
+                            "for requires a model or an integer count".into(),
+                        )
                     })?;
                     if iteration.index.as_ref() == Some(&iteration.item) {
                         return fail(

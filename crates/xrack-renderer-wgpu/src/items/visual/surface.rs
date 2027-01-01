@@ -119,12 +119,7 @@ impl Renderer {
                 result?;
             }
         } else if let Some(background) = background {
-            if radii == [0.0; 4] {
-                rectangle::fill_surface(&mut self.canvas, bounds, radii, background);
-            } else {
-                let path = self.surface_paths.get(bounds, radii, 0.0);
-                self.canvas.fill_path(path, &background);
-            }
+            self.paint_surface_layer(bounds, radii, 0., background);
         }
         let image_scale = scale * layout.world_transform().max_scale();
         shadow::draw_inner(&mut self.canvas, node, bounds, radii, image_scale);
@@ -226,10 +221,9 @@ impl Renderer {
             .max(0.0)
             .min(bounds.width.min(bounds.height));
         if border > 0.0 {
-            let path = self.surface_paths.get(bounds, radii, border);
             let paint = brush_paint(node, "border-color", bounds, 0.0)
                 .unwrap_or_else(|| Paint::color(color(theme.role(Role::Border))));
-            self.canvas.fill_path(path, &paint);
+            self.paint_surface_layer(bounds, radii, border, paint);
         }
 
         if surface.focus {

@@ -586,7 +586,7 @@
   "moduleExtensions": {
     "//bindings/python:ruff_repositories.bzl%python_tools": {
       "general": {
-        "bzlTransitiveDigest": "BUgIT16sc8cHnGVcetiL3/t6D2aHlxbPrE4qFgbM9+0=",
+        "bzlTransitiveDigest": "vvD/nlsExwWwYO6JUJbf4ZYR878Z/gnxfOu8vus7KVc=",
         "usagesDigest": "sIAJMnOJWkeu1VyIsSH0vt2zCulD658bvwTXT5/qqkA=",
         "recordedInputs": [
           "REPO_MAPPING:,rules_multitool rules_multitool+",
@@ -1291,7 +1291,7 @@
     },
     "@@rules_multitool+//multitool:extension.bzl%multitool": {
       "general": {
-        "bzlTransitiveDigest": "n+bzribLh5kTAj97XOrdGFvSL4L+Lrm8/WSPSDDoLH0=",
+        "bzlTransitiveDigest": "9qT9LM7syj3RZbyiR7PdAMil6CcoSjAnXrx+YMt6Il0=",
         "usagesDigest": "SrPW/7S5cPCFU/aBTjncJPBVfspfbKrn+DTtv5DBo1Q=",
         "recordedInputs": [
           "REPO_MAPPING:bazel_features+,bazel_features_globals bazel_features++version_extension+bazel_features_globals",

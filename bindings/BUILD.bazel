@@ -41,6 +41,7 @@ rust_test(
     srcs = ["parity_test.rs"],
     compile_data = [
         "host_probe.xr",
+        "host/capabilities.json",
         "host/types.json",
     ],
     edition = "2024",
