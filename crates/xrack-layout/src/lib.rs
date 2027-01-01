@@ -3792,7 +3792,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             None
         };
         let canvas_replay_child = node
-            .int("__canvas-replay-child")
+            .int(xrack_runtime::scene_key!("__canvas-replay-child"))
             .and_then(|slot| usize::try_from(slot).ok());
         let canvas_replay_overflows = canvas_replay_child.is_some()
             && canvas_viewport_bounds(node, bounds).is_some_and(|viewport| {

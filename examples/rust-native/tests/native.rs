@@ -1,5 +1,5 @@
 use std::{rc::Rc, time::Duration};
-use xrack::{Component, ComponentExt, Value, layout::Size, ui::*};
+use xrack::{Component, ComponentExt, layout::Size, ui::*};
 use xrack_rust_native::game;
 use xrack_testing::UiDriver;
 

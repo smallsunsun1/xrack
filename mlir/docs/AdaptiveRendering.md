@@ -66,6 +66,8 @@ When XRG finds an unobserved interior level, the Bloom graph can compare its cur
 
 For the mixed comparison use `XRACK_TEST_PREVIOUS=1` with `benchmark_compiled_families` to keep both arms on shared scheduling and bypass the stable cache and longer graph search on arm 0. Add `XRACK_TEST_SPARSE=1` for a four-level mask of 9, or `XRACK_TEST_SINGLE_LIGHT=1` to isolate scheduling without receiver specialization. These switches only affect tests.
 
+The comparison always emits exactly 256 pairs of `mix` rows, including cold frames. The summary reports how many pairs encountered a pending compilation. If a required family has yet to finish, the test can use one additional validation pair per blocked pair, up to 256. These pairs never appear in the timing series. The test still requires every family to complete and checks both model poses against the reference pixels.
+
 ### Common highlights for Bloom and lens flare
 
 The [shared prefix](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/shared.rs) applies when the two effects use the same HDR source, thresholds, gain, bleed, channel mode and filter quality with different dense pyramid depths. Equal settings reuse the complete result as before. Sparse masks or differing parameters run independently.

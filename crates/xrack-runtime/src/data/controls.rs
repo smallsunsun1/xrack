@@ -1,14 +1,16 @@
 use crate::{ControlBehavior, ItemKind};
 
+fn modal(behavior: ControlBehavior) -> bool {
+    matches!(behavior, ControlBehavior::Dialog | ControlBehavior::Drawer)
+}
+
 pub fn is_modal_overlay(kind: ItemKind) -> bool {
-    matches!(
-        kind.behavior(),
-        crate::ControlBehavior::Dialog | crate::ControlBehavior::Drawer
-    )
+    modal(kind.behavior())
 }
 
 pub fn is_window_overlay(kind: ItemKind) -> bool {
-    is_modal_overlay(kind) || kind.behavior() == crate::ControlBehavior::Popup
+    let behavior = kind.behavior();
+    modal(behavior) || behavior == ControlBehavior::Popup
 }
 
 #[doc(hidden)]

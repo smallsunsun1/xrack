@@ -120,8 +120,8 @@ impl Renderer {
                 );
             }
         }
-        let cell_selected = node.boolean("table-selected", false);
-        let cell_current = node.boolean("table-current", false)
+        let cell_selected = node.boolean(xrack_runtime::scene_key!("table-selected"), false);
+        let cell_current = node.boolean(xrack_runtime::scene_key!("table-current"), false)
             && path.len() >= 3
             && input.is_focused(&path[..path.len() - 3]);
         if cell_selected || cell_current {

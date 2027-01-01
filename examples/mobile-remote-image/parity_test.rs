@@ -139,7 +139,7 @@ mod gpu {
     use super::*;
     use std::{
         io::{BufRead, BufReader, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         sync::mpsc,
         time::Instant,
     };
@@ -161,19 +161,58 @@ mod gpu {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let snapshot = renderer.snapshot(ui.scene(), 390, 480, 1.0, &input)?;
-            if ui.node("status-label").text("text") == Some("Image ready") {
+            let status = ui.node("status-label").text("text");
+            if status == Some("Image ready") {
                 return Ok(snapshot.rgba);
             }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "image did not become ready: {:?}",
-                    ui.node("status-label").text("text")
-                ));
+            if status == Some("Image unavailable") || Instant::now() >= deadline {
+                return Err(format!("image did not become ready for {url}: {status:?}"));
             }
             renderer.finish_canvas_frame(ui.scene(), &snapshot.layout);
             ui.update(|_| {});
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn read_request(stream: &mut TcpStream) -> std::io::Result<String> {
+        // The listener polls for shutdown. On macOS an accepted socket
+        // inherits its nonblocking mode and can report WouldBlock before
+        // the client has written the final header.
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let path = line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        Ok(path)
+    }
+
+    #[test]
+    fn an_accepted_socket_waits_for_the_remaining_request_headers() -> std::io::Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        let (mut stream, _) = listener.accept()?;
+        // Force the inherited mode even on systems that reset it at accept.
+        stream.set_nonblocking(true)?;
+        client.write_all(b"GET /delayed.svg HTTP/1.1\r\n")?;
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            client.write_all(b"Host: localhost\r\n\r\n")
+        });
+        let request = read_request(&mut stream);
+        sender.join().unwrap()?;
+        assert_eq!(request?, "/delayed.svg");
+        Ok(())
     }
 
     #[test]
@@ -194,21 +233,7 @@ mod gpu {
                     }
                     Err(error) => return Err(error),
                 };
-                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                let mut reader = BufReader::new(&mut stream);
-                let mut line = String::new();
-                reader.read_line(&mut line)?;
-                let path = line
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or_default()
-                    .to_owned();
-                loop {
-                    line.clear();
-                    if reader.read_line(&mut line)? == 0 || line == "\r\n" {
-                        break;
-                    }
-                }
+                let path = read_request(&mut stream)?;
                 let header = match path.as_str() {
                     "/no-store.svg" => "max-age=60, no-store",
                     "/no-cache.svg" => "max-age=60, no-cache",
@@ -226,6 +251,19 @@ mod gpu {
             Ok(())
         });
 
+        // Also join on a failed load, so a server I/O error is visible.
+        let comparison = compare_loads(&base, &received);
+        let _ = stop.send(());
+        server.join().unwrap()?;
+        comparison?;
+        assert!(received.try_recv().is_err());
+        Ok(())
+    }
+
+    fn compare_loads(
+        base: &str,
+        received: &mpsc::Receiver<String>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let device = pollster::block_on(RenderDevice::request(
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
             None,
@@ -273,9 +311,6 @@ mod gpu {
             assert_eq!(received.try_recv()?, path);
             assert_eq!(received.try_recv()?, path);
         }
-        stop.send(())?;
-        server.join().unwrap()?;
-        assert!(received.try_recv().is_err());
         Ok(())
     }
 }

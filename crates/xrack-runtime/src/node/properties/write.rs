@@ -295,9 +295,11 @@ fn all_direct_bindings_have_a_validator() {
 }
 
 impl Node {
+    #[inline]
     pub fn common_properties(&self) -> &CommonProperties {
         self.properties.common()
     }
+    #[inline]
     pub fn geometry(&self) -> &Geometry {
         &self.common_properties().geometry
     }

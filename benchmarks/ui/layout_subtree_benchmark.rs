@@ -5,9 +5,7 @@ use xrack_layout::{
     FrameCache, Interaction, IntrinsicMeasurements, RowLayoutCache, Size, TextMeasurer,
     layout_with_input_cached,
 };
-use xrack_runtime::{
-    Color, ItemKind, Length, Node, NodeEdit, PropertyId, SceneIndex, TextWrap, Value,
-};
+use xrack_runtime::{Color, ItemKind, Length, Node, NodeEdit, PropertyId, SceneIndex, TextWrap};
 
 #[derive(Default)]
 struct Metrics {

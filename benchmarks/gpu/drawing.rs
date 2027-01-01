@@ -979,11 +979,11 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
         card.write_input("y", Length(y));
         card.write_input(
             "opacity",
-            (if fading {
+            if fading {
                 0.55 + ((frame + index) % 5) as f64 * 0.08
             } else {
                 1.0
-            }),
+            },
         );
         if animate_shadow {
             let blur = 7.35 + ((frame + index * 5) % 23) as f64 * 0.0275;
@@ -1031,11 +1031,11 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
                     }
                 }
                 Some("live-progress") => {
-                    node.write_input("progress", (0.2 + (frame % 60) as f64 / 90.0));
+                    node.write_input("progress", 0.2 + (frame % 60) as f64 / 90.0);
                 }
                 Some("live-stripe") => {
                     node.write_input("width", Length(92.0 + (frame % 60) as f64 * 5.0));
-                    node.write_input("opacity", (0.55 + (frame % 5) as f64 * 0.08));
+                    node.write_input("opacity", 0.55 + (frame % 5) as f64 * 0.08);
                 }
                 Some(_) => {}
             }
@@ -1967,7 +1967,7 @@ fn benchmark_wide_table(resize: bool) {
                     let mut column = Node::new("TableColumn", None);
                     column.write_input("width", Length(80.0 + (index % 5) as f64));
                     column.write_input("title", format!("Field {index}"));
-                    column.write_input("visible", (index % 19 != 7));
+                    column.write_input("visible", index % 19 != 7);
                     column.into_shared()
                 })
                 .collect(),

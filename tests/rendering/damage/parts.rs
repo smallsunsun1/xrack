@@ -93,14 +93,16 @@ fn pixels(work: WindowDamage) -> u32 {
 fn moving_and_removing_a_cursor_restores_the_underlying_series() -> TestResult {
     let calls = Rc::new(Cell::new(0));
     let _definition = register_custom_item("retained-chart", Plot(calls.clone()))?;
-    for scale in [1., 2.] {
+    for (scale, focusable) in [(1., true), (2., false)] {
         calls.set(0);
         let mut h = harness(scale)?;
         let input = Interaction::default();
         let handle = GeometryHandle::default();
+        let mut chart = plot(&handle, "retained-chart");
+        chart.write_input("focusable", focusable);
         let mut scene = Node::builder(ItemKind::Window, None)
             .input("background", Color(0xeeeeeeff))
-            .child(plot(&handle, "retained-chart"))
+            .child(chart)
             .build();
         let layout = Rc::new(h.incremental.layout_with_input(
             &scene,
@@ -208,6 +210,94 @@ fn mixed_fills_keep_their_place_between_paths_and_siblings() -> TestResult {
     assert!(
         stats.barrier_reasons.path > 0 && stats.barrier_reasons.coverage > 0,
         "{stats:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn long_local_fills_join_adjacent_squares_without_crossing_other_draws() -> TestResult {
+    struct Columns;
+    impl CustomItem for Columns {
+        fn update_paint_node(&self, cx: PaintNodeContext<'_>, node: &mut PaintNode) {
+            node.clear();
+            let count = match cx.revision {
+                0 => 63,
+                1 => 64,
+                _ => 80,
+            };
+            for i in 0..count {
+                if i == 72 && cx.revision == 4 {
+                    node.push(CustomItemDrawing::Polyline {
+                        points: vec![[0., 8.], [160., 40.]],
+                        width: 3.,
+                        color: Color(0x172638ff),
+                    });
+                }
+                if i == 72 && cx.revision == 5 {
+                    node.push(CustomItemDrawing::Text {
+                        origin: [115., 10.],
+                        text: "total".into(),
+                        size: 17.,
+                        color: Color(0xf7f4ffff),
+                    });
+                }
+                let x = if cx.revision == 3 && i == 72 {
+                    i as f32 * 2. + 0.25
+                } else {
+                    i as f32 * 2.
+                };
+                let ink = if i % 2 == 0 { 0x146473ff } else { 0xde612fff };
+                node.fill(Rect::new(x, 4., 2., 53.), Color(ink));
+            }
+        }
+    }
+
+    let _definition = register_custom_item("local-columns", Columns)?;
+    let handles = [GeometryHandle::default(), GeometryHandle::default()];
+    let mut under = Node::new(ItemKind::Rectangle, None);
+    place(&mut under, 10., 6., 180., 94.);
+    under.write_input("background", Color(0xefd492ff));
+    let mut upper = plot(&handles[1], "local-columns");
+    place(&mut upper, 26., 22., 160., 80.);
+    let mut over = Node::new(ItemKind::Rectangle, None);
+    place(&mut over, 54., 30., 88., 41.);
+    over.write_input("background", Color(0x98466280));
+    let mut scene = Node::builder(ItemKind::Window, None)
+        .child(under)
+        .child(plot(&handles[0], "local-columns"))
+        .child(upper)
+        .child(over)
+        .build();
+    let input = Interaction::default();
+    let mut h = harness(1.)?;
+    for step in 0..=5_i64 {
+        for index in [1, 2] {
+            scene.children_mut()[index].write_input("revision", step);
+        }
+        if step == 4 {
+            scene.children_mut()[3].write_input("border-radius", xrack_runtime::Length(12.));
+        }
+        let batches = h.incremental.rectangle_batch_draws();
+        let fills = h.incremental.paint_node_stats().collected_fills;
+        let got = h.incremental.snapshot(&scene, 200, 112, 1., &input)?;
+        let expected = h.reference.snapshot(&scene, 200, 112, 1., &input)?;
+        assert!(
+            got.rgba == expected.rgba,
+            "local fills changed order at step {step}"
+        );
+        if step <= 2 {
+            let count = [63, 64, 80][step as usize];
+            assert_eq!(
+                h.incremental.paint_node_stats().collected_fills - fills,
+                2 * count
+            );
+            assert_eq!(h.incremental.rectangle_batch_draws() - batches, 1);
+        }
+    }
+    let barriers = h.incremental.paint_node_stats().barrier_reasons;
+    assert!(
+        barriers.coverage > 0 && barriers.path > 0 && barriers.text > 0,
+        "{barriers:?}"
     );
     Ok(())
 }

@@ -184,7 +184,7 @@ pub(crate) fn picker_children(
     direction: LayoutDirection,
     text: &mut impl TextMeasurer,
 ) -> Option<Vec<Rect>> {
-    if node.boolean("__picker-actions", false) {
+    if node.boolean(xrack_runtime::scene_key!("__picker-actions"), false) {
         let (inline, stacked) = picker_actions_size(node, bounds, text);
         let axis = if bounds.height >= stacked.height && bounds.width < inline.width {
             linear::Axis::Vertical
@@ -326,7 +326,7 @@ fn picker_parts(node: &Node) -> Option<(&Node, &Node)> {
         return None;
     };
     footer
-        .boolean("__picker-actions", false)
+        .boolean(xrack_runtime::scene_key!("__picker-actions"), false)
         .then_some((picker, footer))
 }
 

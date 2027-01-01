@@ -78,6 +78,7 @@ impl NodeBuilder {
         self
     }
 
+    #[inline]
     pub fn build(self) -> Node {
         Node(Rc::new(NodeStorage {
             snapshot: SnapshotState::default(),
@@ -88,7 +89,12 @@ impl NodeBuilder {
 
 impl Node {
     pub fn new(kind: impl Into<ItemKind>, id: Option<&'static str>) -> Self {
-        Self::builder(kind, id).build()
+        Self::from_kind(kind.into(), id)
+    }
+
+    // Share initialization and allocation across all Into<ItemKind> callers.
+    fn from_kind(kind: ItemKind, id: Option<&'static str>) -> Self {
+        NodeBuilder::new(kind, id).build()
     }
 
     pub fn builder(kind: impl Into<ItemKind>, id: Option<&'static str>) -> NodeBuilder {

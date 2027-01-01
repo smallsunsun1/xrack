@@ -124,8 +124,10 @@ impl Renderer {
                 .length(Prop::BORDER_WIDTH)
                 .is_some_and(|width| width > 0.0)
                 && node.boolean(Prop::CLIP, false)
-                && (node.properties.contains_key("canvas-content-w")
-                    || node.boolean("__canvas-content", false)
+                && (node
+                    .properties
+                    .contains_key(xrack_runtime::scene_key!("canvas-content-w"))
+                    || node.boolean(xrack_runtime::PropertyId::CANVAS_CONTENT, false)
                     || xrack_runtime::canvas_drawing_start(node).is_some()))
             .then(|| xrack_layout::RoundedClip::content_box(node, layout.bounds))
         });
@@ -143,7 +145,7 @@ impl Renderer {
             })?;
         } else if let Some(clip) = child_clip {
             if let Some(slot) = node
-                .int("__canvas-replay-child")
+                .int(xrack_runtime::scene_key!("__canvas-replay-child"))
                 .and_then(|slot| usize::try_from(slot).ok())
             {
                 self.paint_canvas_replay_children(item, path, frame, child_limit, clip, slot)?;

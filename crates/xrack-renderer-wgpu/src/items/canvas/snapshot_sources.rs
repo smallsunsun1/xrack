@@ -206,24 +206,25 @@ pub(super) fn decode_canvas_image(
 }
 
 pub(crate) fn has_effects(node: &Node) -> bool {
-    node.boolean("__canvas-effect", false)
+    node.boolean(xrack_runtime::scene_key!("__canvas-effect"), false)
 }
 
 pub(crate) fn uses_ancestor_clip(node: &Node) -> bool {
     // Clipping a command to its own layout frame would apply its fractional
     // edge coverage a second time. The Canvas and its authored clips own it.
-    node.boolean("__canvas-local-blend", false)
+    node.boolean(xrack_runtime::scene_key!("__canvas-local-blend"), false)
         || (node.kind == ItemKind::Rectangle
             && (node.boolean("__canvas-command-state", false)
-                || node.boolean("__canvas-device-coverage", false)))
+                || node.boolean(xrack_runtime::scene_key!("__canvas-device-coverage"), false)))
 }
 
 pub(crate) fn immediate_canvas_drawing_start(node: &Node) -> Option<usize> {
     let start = xrack_runtime::canvas_drawing_start(node)?;
     let first = node.children.get(start)?;
     // Tiled, threaded and explicitly isolated drawings own a separate paint pass.
-    (!(first.boolean("__canvas-effect", false) && first.boolean("__canvas-content", false)))
-        .then_some(start)
+    (!(first.boolean(xrack_runtime::scene_key!("__canvas-effect"), false)
+        && first.boolean(xrack_runtime::PropertyId::CANVAS_CONTENT, false)))
+    .then_some(start)
 }
 
 impl Renderer {

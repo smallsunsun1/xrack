@@ -175,30 +175,43 @@ impl Node {
             || self.same_own_layout_inputs(other, LayoutComparison::Measurement, Some(parent.kind))
     }
 
+    /// Compare distinct child snapshots in dense slot order. Matching handles
+    /// prove that the entire subtree is unchanged. Stop on a length mismatch
+    /// or as soon as the caller rejects a changed slot.
+    #[inline]
+    pub(crate) fn changed_children_match<'a, 'b>(
+        &'a self,
+        other: &'b Self,
+        mut check: impl FnMut(usize, &'a Node, &'b Node) -> bool,
+    ) -> bool {
+        if self.children.len() != other.children.len() {
+            return false;
+        }
+        if self.children.is_empty() {
+            return true;
+        }
+        let mut inspect = |offset, a: &'a [Node], b: &'b [Node]| {
+            a.iter()
+                .zip(b)
+                .enumerate()
+                .all(|(index, (a, b))| a.shares_storage_with(b) || check(offset + index, a, b))
+        };
+        // Small controls usually have only a few children to check.
+        if self.children.len() < 4 * CHILD_BLOCK {
+            return inspect(0, &self.children, &other.children);
+        }
+        check_child_blocks(&self.children, &other.children, inspect)
+    }
+
     fn compare_distinct_layout_inputs(
         &self,
         other: &Self,
         scope: LayoutComparison,
         parent: Option<ItemKind>,
     ) -> bool {
-        if !self.same_own_layout_inputs(other, scope, parent)
-            || self.children.len() != other.children.len()
-        {
-            return false;
-        }
-        if self.children.is_empty() {
-            return true;
-        }
-        self.children
-            .iter()
-            .zip(&other.children)
-            .all(|(child, other)| {
-                child.shares_storage_with(other)
-                    || child.compare_distinct_layout_inputs(
-                        other,
-                        LayoutComparison::Frame,
-                        Some(self.kind),
-                    )
+        self.same_own_layout_inputs(other, scope, parent)
+            && self.changed_children_match(other, |_, child, next| {
+                child.compare_distinct_layout_inputs(next, LayoutComparison::Frame, Some(self.kind))
             })
     }
 
@@ -270,18 +283,101 @@ impl Node {
     fn same_child_paint(&self, other: &Self) -> bool {
         // Only the layer root gets the position/opacity exception. Descendant
         // canvas revisions, media frames and transforms remain significant.
-        self.children.len() == other.children.len()
-            && self.children.iter().zip(&other.children).all(|(a, b)| {
-                a.shares_storage_with(b)
-                    || (a.same_own_paint_where(b, |_| true) && a.same_child_paint(b))
-            })
+        self.changed_children_match(other, |_, a, b| {
+            a.same_own_paint_where(b, |_| true) && a.same_child_paint(b)
+        })
     }
+}
+
+const CHILD_BLOCK: usize = 16;
+
+// Both slices have the same length. Keep the wide scan out of the recursive
+// visit of small containers and follow handles only in a mismatched block.
+fn check_child_blocks<'a, 'b>(
+    left: &'a [Node],
+    right: &'b [Node],
+    mut visit: impl FnMut(usize, &'a [Node], &'b [Node]) -> bool,
+) -> bool {
+    let (old, tail_a) = left.as_chunks::<CHILD_BLOCK>();
+    let (new, tail_b) = right.as_chunks::<CHILD_BLOCK>();
+    for (index, (a, b)) in old.iter().zip(new).enumerate() {
+        // A dense replacement usually differs at the first slot. Otherwise
+        // use a fixed-width, non-short-circuit reduction for vectorization.
+        let shared = a[0].shares_storage_with(&b[0])
+            && (0..CHILD_BLOCK).fold(true, |same, i| same & a[i].shares_storage_with(&b[i]));
+        if !shared && !visit(index * CHILD_BLOCK, a, b) {
+            return false;
+        }
+    }
+    visit(old.len() * CHILD_BLOCK, tail_a, tail_b)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Color, ItemKind, Length, Percent, SceneFeature, SceneIndex, UpdatePlan};
+
+    #[test]
+    fn changed_children_use_identity_and_preserve_dense_order() {
+        let leaf = || Node::new(ItemKind::Rectangle, None).into_shared();
+        let before = Node::builder(ItemKind::VerticalLayout, None)
+            .children((0..67).map(|_| leaf()))
+            .build()
+            .into_shared();
+        let mut after = before.clone();
+        // Independent, equal values must not count as shared. Exercise both
+        // sides of a block boundary, an untouched block and a partial tail.
+        let slots = [0, 15, 16, 48, 66];
+        for i in slots {
+            after.children_mut()[i] = leaf();
+        }
+        let mut seen = Vec::new();
+        assert!(before.changed_children_match(&after, |i, old, new| {
+            assert_eq!(old, new);
+            seen.push(i);
+            true
+        }));
+        assert_eq!(seen, slots);
+        seen.clear();
+        assert!(!before.changed_children_match(&after, |i, _, _| {
+            seen.push(i);
+            i != 16
+        }));
+        assert_eq!(seen, [0, 15, 16]);
+        after.push_child(leaf());
+        assert!(!before.changed_children_match(&after, |_, _, _| true));
+    }
+
+    #[test]
+    fn sparse_sibling_updates_preserve_paint_layout_and_scene_identity() {
+        let leaf = || {
+            let mut node = Node::builder(ItemKind::Rectangle, None)
+                .input(Id::BACKGROUND, Color(0x445566ff))
+                .build();
+            node.mark_paint_only_background();
+            node.into_shared()
+        };
+        let mut node = Node::builder(ItemKind::VerticalLayout, None)
+            .children((0..97).map(|_| leaf()))
+            .build()
+            .into_shared();
+        let mut index = SceneIndex::default();
+        index.synchronize(&node, 1);
+        let id = index.node_at(&[96]).unwrap();
+        let old = node.clone();
+        for i in [16, 63, 65, 96] {
+            node.children_mut()[i].write_input(Id::BACKGROUND, Color(0x112233ff));
+        }
+        assert!(old.same_frame_inputs(&node));
+        assert!(!old.same_paint_inputs(&node, PaintComparison::OpacityLayer));
+        let changes = index.synchronize(&node, 1);
+        assert_eq!((changes.paint, changes.measure), (4, 0));
+        assert_eq!(index.node_at(&[96]), Some(id));
+        let previous = node.clone();
+        node.children_mut()[96].write_input(Id::WIDTH, Length(7.));
+        assert!(!previous.same_frame_inputs(&node));
+        assert_eq!(index.synchronize(&node, 1).measure, 1);
+    }
 
     #[test]
     fn warmed_link_features_follow_property_writes_and_removal() {

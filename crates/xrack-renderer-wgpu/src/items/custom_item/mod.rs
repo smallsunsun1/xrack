@@ -249,6 +249,9 @@ impl Renderer {
                             | Prop::HEIGHT
                             | Prop::VISIBLE
                             | Prop::ENABLED
+                            // Native focusability affects routing only. A focus
+                            // handler that paints uses the mount's paint revision.
+                            | Prop::FOCUSABLE
                             | Prop::Z
                             | Prop::CLIP
                     )

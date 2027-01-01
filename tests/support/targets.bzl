@@ -25,6 +25,7 @@ def support_targets():
         deps = [
             "//crates/xrack-compiler:xrack_compiler",
             "//crates/xrack-interpreter:xrack_interpreter",
+            "//crates/xrack-layout:xrack_layout",
             "//crates/xrack-runtime:xrack_runtime",
             "//crates/xrack-testing:xrack_testing",
         ],

@@ -973,7 +973,7 @@ fn fractional_rectangles_share_the_transient_opacity_atlas() {
             "background",
             Color([0x2a68d6ff, 0xec7847b9, 0x62d439ff][index as usize % 3]),
         );
-        rectangle.write_input("opacity", (0.47 + f64::from(index % 3) * 0.18));
+        rectangle.write_input("opacity", 0.47 + f64::from(index % 3) * 0.18);
         scene.push_child(rectangle);
     }
     let mut clipped = Node::builder("Window", None).inputs_from(&scene).build();
@@ -1079,7 +1079,7 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
         let x = (index % 3 * 45) as f64;
         let y = (index / 3 * 39) as f64;
         let mut card = place("Rectangle", [x, y, 49.0, 34.0]);
-        card.write_input("opacity", (0.55 + (index % 3) as f64 * 0.1));
+        card.write_input("opacity", 0.55 + (index % 3) as f64 * 0.1);
         let color = [0x263854ff, 0x6b2434ff, 0x226241ff][index % 3];
         card.write_input("background", Color(color));
         if index == 4 {

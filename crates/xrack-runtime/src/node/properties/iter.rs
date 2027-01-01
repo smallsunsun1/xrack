@@ -109,23 +109,28 @@ impl NodeProperties {
         other: &'a Self,
         mut visit: impl FnMut(PropertyKey<'a>, Option<PropertyRef<'a>>, Option<PropertyRef<'a>>) -> bool,
     ) -> bool {
-        let (mut a, mut b) = (self.entries(), other.entries());
-        let shared = std::ptr::eq(self.common(), other.common());
-        if shared {
-            a.common = 0;
-            b.common = 0;
+        let common_changes = if std::ptr::eq(self.common(), other.common()) {
+            0
         } else {
-            let different = self.common().difference_mask(other.common());
-            a.common &= different;
-            b.common &= different;
+            self.common().difference_mask(other.common())
+        };
+        let same_item = self.item.shared_with(&other.item);
+        let same_sparse = std::ptr::eq(self.sparse_entries(), other.sparse_entries());
+        // Distinct snapshots can still share every input. Avoid building
+        // two merge iterators when the blocks have already proved equality.
+        if common_changes == 0 && same_item && same_sparse {
+            return true;
         }
-        if self.item.shared_with(&other.item) {
+        let (mut a, mut b) = (self.entries(), other.entries());
+        a.common &= common_changes;
+        b.common &= common_changes;
+        if same_item {
             a.item = 0;
-            b.item = 0
+            b.item = 0;
         }
-        if std::ptr::eq(a.sparse, b.sparse) {
+        if same_sparse {
             a.sparse = &[];
-            b.sparse = &[]
+            b.sparse = &[];
         }
         let (mut left, mut right) = (a.next(), b.next());
         loop {

@@ -374,10 +374,10 @@ pub fn corner_radii(node: &Node, bounds: Rect) -> [f32; 4] {
             0.0
         });
     let radii = [
-        "border-top-left-radius",
-        "border-top-right-radius",
-        "border-bottom-right-radius",
-        "border-bottom-left-radius",
+        Prop::BORDER_TOP_LEFT_RADIUS,
+        Prop::BORDER_TOP_RIGHT_RADIUS,
+        Prop::BORDER_BOTTOM_RIGHT_RADIUS,
+        Prop::BORDER_BOTTOM_LEFT_RADIUS,
     ]
     .map(|name| node.length(name).unwrap_or(radius).max(0.0));
     normalize_radii(bounds, radii)

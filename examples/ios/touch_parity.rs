@@ -2402,7 +2402,7 @@ fn keyboard_selection_updates_bindings_without_editing_in_both_backends()
 }
 
 fn exercise_system_direction<C: Component>(mut component: C) {
-    use xrack_runtime::{LayoutDirection, RangeAction, Value};
+    use xrack_runtime::{LayoutDirection, RangeAction};
 
     let first_action = [0, 1, 0];
     let second_action = [0, 1, 1];

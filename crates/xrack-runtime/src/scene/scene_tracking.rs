@@ -314,14 +314,16 @@ fn collect_changes<'a>(
     if &old.table_columns().window != columns {
         return None;
     }
-    for (slot, (prior, child)) in old.children.iter().zip(&node.children).enumerate() {
-        if !prior.shares_storage_with(child) {
-            path.push(columns.logical_index(slot)?);
-            collect_changes(prior, child, Some(node.kind), paths, path, patches)?;
-            path.pop();
-        }
-    }
-    Some(())
+    old.changed_children_match(node, |slot, prior, child| {
+        let Some(index) = columns.logical_index(slot) else {
+            return false;
+        };
+        path.push(index);
+        let valid = collect_changes(prior, child, Some(node.kind), paths, path, patches).is_some();
+        path.pop();
+        valid
+    })
+    .then_some(())
 }
 
 fn same_slot(old: &Node, new: &Node) -> bool {

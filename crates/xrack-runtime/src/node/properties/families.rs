@@ -27,7 +27,17 @@ macro_rules! families {
                     _=>Self::Other,
                 }
             }
+            #[inline]
             pub(super) fn slot(&self,id:Id)->Option<u32>{
+                // Reject constants that cannot belong to any descriptor before
+                // branching on the node kind. Locally declared fields without
+                // a dispatch symbol must still be checked by the owner.
+                if id.symbol().is_some() && !($($fields::has_constant(id))||+) {
+                    return None;
+                }
+                self.descriptor_slot(id)
+            }
+            fn descriptor_slot(&self,id:Id)->Option<u32>{
                 match self {
                     $(Self::$descriptor(_)=>$fields::slot(id),)+
                     Self::Other=>None,
@@ -51,6 +61,7 @@ macro_rules! families {
                     Self::Other=>None,
                 }
             }
+            #[inline]
             pub(super) fn mask(&self)->u64{
                 match self{
                     $(Self::$descriptor(fields)=>families!(@get $mode fields $fields).mask(),)+
@@ -59,6 +70,7 @@ macro_rules! families {
             }
             pub(super) fn shared_with(&self,other:&Self)->bool {
                 match (self,other) {
+                    (Self::Other, Self::Other) => true,
                     $((Self::$descriptor(a),Self::$descriptor(b))=>families!(@same $mode a b),)+
                     _=>false,
                 }

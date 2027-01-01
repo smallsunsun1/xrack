@@ -179,7 +179,7 @@ fn stack_layout_paints_only_the_selected_item() {
         .into_iter()
         .enumerate()
     {
-        window.children_mut()[0].write_input("current-index", (index as i64));
+        window.children_mut()[0].write_input("current-index", index as i64);
         let shot = renderer
             .snapshot(&window, 114, 76, 1.0, &Interaction::default())
             .unwrap();

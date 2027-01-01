@@ -178,6 +178,18 @@ fn sizing(node: &Node) -> (f32, f32, f32) {
     )
 }
 
+impl PageMarker {
+    fn tint_index(self, hovered: Option<usize>) -> usize {
+        if self.selected {
+            1
+        } else if Some(self.index) == hovered {
+            2
+        } else {
+            0
+        }
+    }
+}
+
 pub(super) struct PageIndicator;
 
 impl TypedItem for PageIndicator {
@@ -264,13 +276,7 @@ impl TypedItem for PageIndicator {
                 };
                 let mut groups = [Vec::new(), Vec::new(), Vec::new()];
                 for m in geometry.markers() {
-                    let i = if m.selected {
-                        1
-                    } else if Some(m.index) == hovered {
-                        2
-                    } else {
-                        0
-                    };
+                    let i = m.tint_index(hovered);
                     groups[i].push([m.center.x, m.center.y, m.diameter * 0.5]);
                 }
                 paint.replace_drawings(groups.into_iter().zip(tints).filter_map(

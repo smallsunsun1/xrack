@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// Keep the original order when compact local runs meet ordinary siblings.
+/// A rounded rectangle needs a different pipeline and ends a square batch.
+fn extend_rectangles<'a>(
+    rectangles: &mut Vec<Solid>,
+    items: &mut std::iter::Peekable<impl Iterator<Item = Primitive<'a>>>,
+) {
+    let rounded = rectangles.first().is_some_and(Solid::rounded);
+    while let Some(item) = items.peek_mut() {
+        match item {
+            Primitive::Rectangle(r) if r.rounded() == rounded => rectangles.push(*r),
+            Primitive::SquareRun(run) if !rounded => rectangles.append(run),
+            _ => break,
+        }
+        items.next();
+    }
+}
+
 impl<'a> DisplayList<'a> {
     pub(crate) fn cached_layers(
         renderer: &mut Renderer,
@@ -489,7 +506,7 @@ impl<'a> DisplayList<'a> {
             return Ok(());
         };
         debug_assert_eq!(self.transform, canvas_transform(&renderer.canvas));
-        if self.rest.is_empty() {
+        if self.rest.is_empty() && !matches!(first, Primitive::SquareRun(_)) {
             return renderer.draw_primitive(first);
         }
         let can_batch =
@@ -552,21 +569,18 @@ impl<'a> DisplayList<'a> {
                     renderer.draw_opacity_backgrounds(&mut rectangles, self.scale);
                 }
                 Primitive::Rectangle(rectangle) if can_batch => {
-                    let rounded = rectangle.rounded();
                     if rectangles.capacity() == 0
                         && matches!(items.peek(), Some(Primitive::Rectangle(_)))
                     {
                         rectangles.reserve_exact(items.size_hint().0.min(256) + 1);
                     }
                     rectangles.push(rectangle);
-                    while let Some(Primitive::Rectangle(next)) = items.peek() {
-                        if next.rounded() != rounded {
-                            break;
-                        }
-                        rectangles.push(*next);
-                        items.next();
-                    }
+                    extend_rectangles(&mut rectangles, &mut items);
                     renderer.draw_rectangle_batch(&mut rectangles, self.scale, self.clip)?;
+                }
+                Primitive::SquareRun(mut run) if can_batch => {
+                    extend_rectangles(&mut run, &mut items);
+                    renderer.draw_rectangle_batch(&mut run, self.scale, self.clip)?;
                 }
                 item @ (Primitive::Image { quad: Some(_), .. } | Primitive::Icon { .. })
                     if image_quads =>

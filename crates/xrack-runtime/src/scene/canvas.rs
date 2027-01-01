@@ -1171,7 +1171,7 @@ pub fn canvas_viewport_override(node: &Node) -> [Option<f32>; 2] {
 
 #[doc(hidden)]
 pub fn canvas_drawing_start(node: &Node) -> Option<usize> {
-    let index = usize::try_from(node.int("__canvas-drawing-start")?).ok()?;
+    let index = usize::try_from(node.int(crate::scene_key!("__canvas-drawing-start"))?).ok()?;
     Some(index.min(node.children.len()))
 }
 

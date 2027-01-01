@@ -227,34 +227,49 @@ impl Renderer {
         scale: f32,
         display: &mut crate::DisplayList<'_>,
     ) -> Result<(), String> {
-        // A long series streams on its first visit and on dense edits.
-        // Avoid doubling a growing array of large display primitives.
-        if display.is_empty()
-            && paint.len() >= 64
-            && paint.drawings()[..8]
-                .iter()
-                .all(|d| matches!(d, CustomItemDrawing::Fill { .. }))
-        {
-            display.reserve(paint.len().min(4096) + 8);
-        }
-        let mut local_start = None;
-        for (i, command) in paint.drawings().iter().enumerate() {
-            if let CustomItemDrawing::Fill {
+        let square = |command: &CustomItemDrawing| {
+            let CustomItemDrawing::Fill {
                 bounds: area,
                 color: tint,
             } = command
-                && let Some(solid) = rectangle::Solid::from_rect(
-                    Rect::new(
-                        bounds.x + area.x,
-                        bounds.y + area.y,
-                        area.width,
-                        area.height,
-                    ),
-                    clip,
-                    *tint,
-                    scale,
-                )
-            {
+            else {
+                return None;
+            };
+            rectangle::Solid::from_rect(
+                Rect::new(
+                    bounds.x + area.x,
+                    bounds.y + area.y,
+                    area.width,
+                    area.height,
+                ),
+                clip,
+                *tint,
+                scale,
+            )
+        };
+        // Avoid expanding long plot runs into full display primitives just
+        // because a sibling is a label. Stop at the first coverage or order
+        // barrier. The ordinary loop must see that command at its old index.
+        let commands = paint.drawings();
+        let mut consumed = 0;
+        if commands.len() >= 64
+            && self.display_batching
+            && !self.retained_layers.vectors.opacity_passthrough
+            && commands[..8]
+                .iter()
+                .all(|d| matches!(d, CustomItemDrawing::Fill { .. }))
+        {
+            let mut run = Vec::with_capacity(commands.len().min(4096) + 8);
+            run.extend(commands.iter().map_while(square));
+            if run.len() >= 64 {
+                consumed = run.len();
+                self.paint_node_stats.collected_fills += consumed as u64;
+                display.push(Primitive::SquareRun(run));
+            }
+        }
+        let mut local_start = None;
+        for (i, command) in commands.iter().enumerate().skip(consumed) {
+            if let Some(solid) = square(command) {
                 if let Some(first) = local_start.take() {
                     self.replay_segment(paint, first..i, bounds, clip, scale)?;
                 }

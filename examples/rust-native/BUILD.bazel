@@ -28,6 +28,21 @@ rust_test(
     crate = ":trace",
 )
 
+rust_binary(
+    name = "candles",
+    srcs = ["examples/candles.rs"],
+    edition = "2024",
+    proc_macro_deps = ["//crates/xrack-macros:xrack_macros"],
+    deps = ["//crates/xrack"],
+)
+
+rust_test(
+    name = "candles_test",
+    size = "small",
+    crate = ":candles",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+)
+
 rust_test(
     name = "items_test",
     size = "small",

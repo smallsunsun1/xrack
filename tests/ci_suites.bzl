@@ -409,6 +409,7 @@ def xrack_test_suites():
             "//examples/relay-outpost:stride_run_gpu_test",
             "//examples/relay-outpost:switchline_gpu_test",
             "//examples/relay-outpost:vector_stride_gpu_test",
+            "//examples/rust-native:candles_test",
             "//examples/switchyard:navigation_render_test",
             "//examples/tidelight:tidelight_gpu_test",
             "//benchmarks:ui_text_benchmark",

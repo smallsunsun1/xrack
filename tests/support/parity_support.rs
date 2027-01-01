@@ -112,6 +112,51 @@ impl<C: Component> ParityHarness<C> {
     }
 
     #[track_caller]
+    pub fn assert_local_drawing(&self, id: &str, check: impl Fn(&xrack_runtime::PaintNode)) {
+        use xrack_layout::item::{ItemPaintCache, ItemPaintStyle, ItemRef, visual::Content};
+        use xrack_runtime::Color;
+        let style = || ItemPaintStyle {
+            border: Color(0x646e7cff),
+            disabled: Color(0x868686ff),
+            disabled_text: Color(0x808080ff),
+            accent: Color(0x2593abff),
+            text: Color(0x222222ff),
+            hover: Color(0x46678aff),
+            inset: Color(0xedf0f6ff),
+            focus: Color(0x4583c7ff),
+            divider: Color(0x6e8298ff),
+        };
+        for (scene, layout, path, input) in [
+            (
+                self.aot.scene(),
+                self.aot.layout(),
+                self.aot.path(id),
+                self.aot.input(),
+            ),
+            (
+                self.interpreter.scene(),
+                self.interpreter.layout(),
+                self.interpreter.path(id),
+                self.interpreter.input(),
+            ),
+        ] {
+            let item = ItemRef {
+                node: scene.at_path(&path).unwrap(),
+                layout: layout.at_path(&path).unwrap(),
+            };
+            let mut cache = ItemPaintCache::default();
+            for warm in [false, true] {
+                let visual = cache.update_paint_node(item, &path, &style, input, None);
+                let Content::Drawing { commands, reused } = &visual.content else {
+                    panic!("missing local commands for {id}")
+                };
+                assert_eq!(*reused, warm);
+                check(commands);
+            }
+        }
+    }
+
+    #[track_caller]
     pub fn click(&mut self, id: &str) {
         self.aot.click(id);
         self.interpreter.click(id);

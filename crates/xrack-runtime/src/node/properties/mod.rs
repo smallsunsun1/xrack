@@ -117,6 +117,9 @@ impl PropertyKey<'_> {
 struct Presence {
     anchors: u16,
     transforms: u16,
+    // The sparse list may contain several IDs for a bit. Only a miss is
+    // authoritative. Fits in the header's padding on 64-bit hosts.
+    intrinsic: u32,
 }
 
 impl Presence {
@@ -128,13 +131,22 @@ impl Presence {
         }
     }
     fn add(&mut self, id: PropertyId) {
+        self.intrinsic |= id.presence_bit();
         if let Some(n) = self.counter(id) {
             *n += 1;
         }
     }
-    fn remove(&mut self, id: PropertyId) {
+    fn remove(&mut self, id: PropertyId, remaining: &[Entry]) {
         if let Some(n) = self.counter(id) {
             *n -= 1;
+        }
+        // Removing a colliding ID must not hide the surviving field.
+        let bit = id.presence_bit();
+        if !remaining
+            .iter()
+            .any(|e| e.key().id().is_some_and(|id| id.presence_bit() == bit))
+        {
+            self.intrinsic &= !bit;
         }
     }
 }
@@ -169,10 +181,10 @@ use crate::value::StoredInput as Entry;
 /// Short-lived location in one snapshot. It is valid through its COW
 /// detachment and expires on the next write. Never store it in a plan.
 #[derive(Clone, Copy)]
-pub(in crate::node) enum Location {
+pub(in crate::node) enum Location<S = Result<usize, usize>> {
     Common(u32),
     Item(u32),
-    Sparse(Result<usize, usize>),
+    Sparse(S),
 }
 
 /// The first extension uses the same allocation as the COW header. More
@@ -206,6 +218,23 @@ impl Sparse {
             SparseEntries::One(entry) => std::slice::from_ref(entry),
             SparseEntries::Many(entries) => entries,
         }
+    }
+
+    #[inline]
+    fn lookup(&self, key: PropertyKey<'_>) -> Option<&Entry> {
+        let entries = self.entries();
+        if let Some(id) = key.id() {
+            if self.presence.intrinsic & id.presence_bit() == 0 {
+                return None;
+            }
+        } else if !matches!(entries.last(), Some(Entry::Extension(_))) {
+            // Built-in keys sort before user names.
+            return None;
+        }
+        if entries.len() <= 4 {
+            return entries.iter().find(|entry| entry.key() == key);
+        }
+        entries.get(self.find(key).ok()?)
     }
 
     fn find(&self, key: PropertyKey<'_>) -> Result<usize, usize> {
@@ -264,13 +293,13 @@ impl Sparse {
             return Some(value.into_input());
         }
         let owner = Rc::make_mut(slot.as_mut()?);
-        if let Some(id) = key.borrowed().id() {
-            owner.presence.remove(id)
-        }
         let SparseEntries::Many(entries) = &mut owner.entries else {
             return None;
         };
         let old = entries.remove(at).into_input();
+        if let Some(id) = key.borrowed().id() {
+            owner.presence.remove(id, entries);
+        }
         if entries.len() == 1
             && let Some(last) = entries.pop()
         {
@@ -313,6 +342,7 @@ impl NodeProperties {
         *self = target;
     }
 
+    #[inline]
     pub fn common(&self) -> &CommonProperties {
         self.common.as_deref().unwrap_or(CommonProperties::DEFAULT)
     }
@@ -340,8 +370,11 @@ impl NodeProperties {
         self.sparse.as_ref().map_or(&[], |s| s.entries())
     }
 
-    #[inline]
-    pub(in crate::node) fn locate(&self, key: PropertyKey<'_>) -> Location {
+    // Reads need just a matching entry. Only writes need the sorted
+    // insertion point when a sparse field is absent. Keep the selector
+    // inline so constant keys can skip impossible blocks in layout loops.
+    #[inline(always)]
+    fn select<S>(&self, key: PropertyKey<'_>, sparse: impl FnOnce() -> S) -> Location<S> {
         if let Some(id) = key.id() {
             if let Some(slot) = CommonProperties::slot(id) {
                 return Location::Common(slot);
@@ -350,7 +383,19 @@ impl NodeProperties {
                 return Location::Item(slot);
             }
         }
-        Location::Sparse(self.sparse.as_deref().map_or(Err(0), |s| s.find(key)))
+        Location::Sparse(sparse())
+    }
+
+    #[inline]
+    pub(in crate::node) fn locate(&self, key: PropertyKey<'_>) -> Location {
+        self.select(key, || {
+            self.sparse.as_deref().map_or(Err(0), |s| s.find(key))
+        })
+    }
+
+    #[inline(always)]
+    fn lookup(&self, key: PropertyKey<'_>) -> Location<Option<&Entry>> {
+        self.select(key, || self.sparse.as_deref()?.lookup(key))
     }
 
     #[inline]
@@ -400,7 +445,11 @@ impl NodeProperties {
 
     #[inline]
     pub fn get<'a>(&self, key: impl Into<PropertyKey<'a>>) -> Option<PropertyRef<'_>> {
-        self.at(self.locate(key.into()))
+        match self.lookup(key.into()) {
+            Location::Common(slot) => self.common.as_deref()?.get(slot),
+            Location::Item(slot) => self.item.get(slot),
+            Location::Sparse(entry) => Some(entry?.read()),
+        }
     }
 
     /// Check first, before detaching either the node or its field group.
@@ -413,8 +462,13 @@ impl NodeProperties {
         }
     }
 
+    #[inline]
     pub fn contains_key<'a>(&self, key: impl Into<PropertyKey<'a>>) -> bool {
-        self.get(key).is_some()
+        match self.lookup(key.into()) {
+            Location::Common(slot) => self.common().mask() & (1 << slot) != 0,
+            Location::Item(slot) => self.item.mask() & (1 << slot) != 0,
+            Location::Sparse(entry) => entry.is_some(),
+        }
     }
 
     #[inline]
@@ -457,7 +511,7 @@ impl NodeProperties {
     pub(crate) fn has_named(&self, name: &str) -> bool {
         self.sparse
             .as_deref()
-            .is_some_and(|s| s.find(PropertyKey(Key::Custom(name))).is_ok())
+            .is_some_and(|s| s.lookup(PropertyKey(Key::Custom(name))).is_some())
     }
     pub fn has_anchors(&self) -> bool {
         self.sparse

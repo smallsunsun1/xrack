@@ -10,6 +10,7 @@ use crate::{
 use std::rc::Rc;
 
 pub(super) trait Block: Clone + Default {
+    fn has_constant(id: Id) -> bool;
     fn slot(id: Id) -> Option<u32>;
     fn accepts(slot: u32, value: &Input) -> bool;
     fn key(slot: u32) -> Option<Id>;
@@ -89,6 +90,13 @@ macro_rules! property_block {
         }
 
         impl Block for $block {
+            #[inline(always)]
+            fn has_constant(id: Id) -> bool {
+                match id {
+                    $($id => true,)*
+                    _ => false,
+                }
+            }
             #[inline]
             fn slot(id: Id) -> Option<u32> {
                 Some(match id {
@@ -183,6 +191,10 @@ macro_rules! inline_field {
         }
 
         impl Block for $block {
+            #[inline(always)]
+            fn has_constant(id: Id) -> bool {
+                id == $key || $rest::has_constant(id)
+            }
             fn slot(id: Id) -> Option<u32> {
                 if id == $key {
                     Some($at)

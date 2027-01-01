@@ -2343,7 +2343,7 @@ fn mixed_instanced_rounded_fills_preserve_overlapping_siblings()
                     if tile.kind != ItemKind::Rectangle {
                         continue;
                     }
-                    tile.write_input("opacity", (0.50 + (index % 8) as f64 * 0.05));
+                    tile.write_input("opacity", 0.50 + (index % 8) as f64 * 0.05);
                 }
             }
             let [width, height] = [1280, 960];

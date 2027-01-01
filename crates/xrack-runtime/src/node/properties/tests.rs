@@ -60,6 +60,45 @@ fn all_mutation_paths_update_presence_and_custom_keys() {
 }
 
 #[test]
+fn sparse_presence_is_negative_only_even_after_detaching_and_removing_keys() {
+    // Deliberately pick two colliding IDs without relying on the process-local
+    // order or on the spelling of the properties in today's catalog.
+    let mut data = NodeProperties::for_kind(ItemKind::GridLayout);
+    let mut bits = std::collections::BTreeMap::new();
+    let (first, second) = PropertyId::public()
+        .filter(|&id| matches!(data.locate(id.into()), Location::Sparse(_)))
+        .find_map(|id| bits.insert(id.presence_bit(), id).map(|other| (other, id)))
+        .unwrap();
+
+    data.exchange(first.into(), Some(PropertyValue::Int(1)))
+        .unwrap();
+    assert!(!data.contains_key(second));
+    assert!(data.get(second.name()).is_none());
+    data.exchange(second.into(), Some(PropertyValue::Int(2)))
+        .unwrap();
+    for name in ["a-user-field", "b-user-field", "c-user-field"] {
+        data.exchange(name.into(), Some(PropertyValue::Bool(false)))
+            .unwrap();
+    }
+    let frozen = data.clone();
+    for id in [first, second] {
+        assert_eq!(data.get(id), frozen.get(id));
+        assert!(data.contains_key(id.name()));
+        data.exchange(id.into(), None).unwrap();
+        assert!(!data.contains_key(id));
+        assert!(data.get(id.name()).is_none());
+        assert!(frozen.contains_key(id));
+    }
+    assert!(data.has_named("b-user-field"));
+    assert_eq!(data.get("a-user-field"), Some(PropertyRef::Bool(false)));
+    data.exchange(second.into(), Some(PropertyValue::Int(2)))
+        .unwrap();
+    data.exchange(first.into(), Some(PropertyValue::Int(1)))
+        .unwrap();
+    assert_eq!(data, frozen);
+}
+
+#[test]
 fn pair_comparisons_preserve_key_order_and_stop_at_the_first_miss() {
     let a = Node::builder(ItemKind::Rectangle, None)
         .input("x", Length(1.))
@@ -101,6 +140,32 @@ fn pair_comparisons_preserve_key_order_and_stop_at_the_first_miss() {
         }));
         assert_eq!(calls, 1);
     }
+}
+
+#[test]
+fn matching_blocks_do_not_hide_default_presence_or_a_sparse_edit() {
+    let square = || {
+        Node::builder(ItemKind::Rectangle, None)
+            .input(PropertyId::WIDTH, Length(30.))
+            .input(PropertyId::BACKGROUND, crate::Color(0x234567ff))
+            .build()
+    };
+    let a = square();
+    let mut b = square();
+    assert!(!a.shares_storage_with(&b));
+    assert!(a.properties.compare_pairs(&b.properties, |_, _, _| false));
+
+    // An authored default and an absent input have different presence bits.
+    b.write_input(PropertyId::CLIP, false);
+    assert!(!a.properties.compare_pairs(&b.properties, |_, _, _| false));
+    b.remove_input(PropertyId::CLIP);
+    b.write_input("custom-flag", true);
+    let saved = b.clone();
+    b.write_input("custom-flag", false);
+    assert!(!saved.properties.compare_pairs(&b.properties, |key, _, _| {
+        assert_eq!(key.name(), "custom-flag");
+        false
+    }));
 }
 
 #[test]
@@ -439,6 +504,14 @@ fn intrinsic_scalar_inputs_roundtrip_in_schema_order_for_every_item() {
     let mut counts = [0usize; 8];
     for kind in ItemKind::language_items() {
         let mut current = Node::new(kind, None);
+        // The fast test for named dispatch constants must not hide a
+        // descriptor field, including fields without a dispatch constant.
+        let block = &current.properties.item;
+        for slot in 0..32 {
+            if let Some(id) = block.key(slot) {
+                assert_eq!(block.slot(id), Some(slot), "{kind}.{}", id.name());
+            }
+        }
         let mut reference = BTreeMap::new();
         let mut direct = Node::builder(kind, None);
         for p in kind.declaration().properties() {
@@ -494,6 +567,7 @@ fn intrinsic_scalar_inputs_roundtrip_in_schema_order_for_every_item() {
                 "{kind}.{}",
                 p.name
             );
+            assert!(current.properties.contains_key(p.name), "{kind}.{}", p.name);
             assert!(reference.insert(id, value.clone()).is_none());
             direct = direct.try_property(id, value).unwrap();
         }
@@ -516,6 +590,12 @@ fn intrinsic_scalar_inputs_roundtrip_in_schema_order_for_every_item() {
                 assert_eq!(current.properties.get(*id), Some(next.property_ref()));
             }
             assert!(current.remove_input(*id).is_some(), "{kind}.{}", id.name());
+            assert!(
+                !current.properties.contains_key(*id),
+                "{kind}.{}",
+                id.name()
+            );
+            assert!(frozen.properties.contains_key(*id), "{kind}.{}", id.name());
         }
         assert!(current.properties.is_empty(), "{kind}");
         assert_eq!(frozen.properties, before.properties);

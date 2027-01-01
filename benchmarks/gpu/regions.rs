@@ -4,7 +4,9 @@ use serde_json::json;
 use std::{rc::Rc, time::Instant};
 use xrack_layout::{FrameCache, FramePreparation, Interaction, Size, StackTransitions};
 use xrack_renderer_wgpu::{RenderDevice, Renderer};
-use xrack_runtime::{Image, ImageFormat, ItemKind, Length, Node, Value};
+#[cfg(test)]
+use xrack_runtime::Value;
+use xrack_runtime::{Image, ImageFormat, ItemKind, Length, Node};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const WARM: u32 = 24;
@@ -458,8 +460,8 @@ fn color_instances_preserve_sprite_edges_order_and_filtering() -> Result {
         let mut root = sprites(frame_regions_ui::Regions::new().render());
         root.truncate_children(size);
         for (i, sprite) in root.children_mut().iter_mut().enumerate() {
-            sprite.write_input("flip-x", (i % 3 == 1));
-            sprite.write_input("flip-y", (i % 5 == 2));
+            sprite.write_input("flip-x", i % 3 == 1);
+            sprite.write_input("flip-y", i % 5 == 2);
             if i % 3 == 1 {
                 sprite.write_input("x", Length(((i % 40) as f64 * 16. - 7.).max(0.)));
             }

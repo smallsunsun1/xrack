@@ -166,7 +166,7 @@ fn rounded_viewport_background_preserves_paint_order() -> Result<(), Box<dyn std
     }
 
     let mut sibling = rectangle([24.0, 16.0, 12.0, 12.0], accent);
-    sibling.write_input("z", (-1.0_f64));
+    sibling.write_input("z", -1.0_f64);
     scene.push_child(sibling);
     let behind = renderer.snapshot(&scene, 160, 96, 2.0, &input)?;
     assert_eq!(behind.pixel(54, 40), Some(background.0.to_be_bytes()));

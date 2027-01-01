@@ -5,6 +5,9 @@ use super::*;
 pub(crate) fn batch_order(item: &Primitive<'_>) -> usize {
     match item {
         Primitive::Rectangle(rect) => usize::from(rect.rounded()),
+        // A run has no single reorder bound. It joins its neighbors in
+        // source order without sorting across any intervening content.
+        Primitive::SquareRun(_) => 0,
         Primitive::OpacityBackground(_) | Primitive::RoundedSurface { .. } => 1,
         Primitive::Image {
             quad: Some(QuadBounds::Antialiased { .. }),

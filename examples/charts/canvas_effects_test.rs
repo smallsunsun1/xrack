@@ -1469,9 +1469,9 @@ fn canvas_offscreen_paint_waits_for_gpu_completion() -> Result<(), Box<dyn std::
             }
             Offscreen::ResizedCanvas { explicit_viewport } => {
                 for axis in ["width", "height"] {
-                    let fill = xrack_runtime::Percent(1.0).into();
+                    let fill = xrack_runtime::Percent(1.0);
                     parent.write_input(axis, fill);
-                    parent.children_mut()[0].write_input(axis, xrack_runtime::Percent(1.0));
+                    parent.children_mut()[0].write_input(axis, fill);
                 }
                 let canvas = &mut parent.children_mut()[0];
                 canvas.write_input("opacity", 0.0);

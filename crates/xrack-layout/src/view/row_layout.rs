@@ -1796,7 +1796,7 @@ fn eligible_child(node: &Node, budget: &mut usize, local: bool) -> bool {
                 | ItemKind::ButtonContent
         ))
         && node.list_view().metrics.is_none()
-        && !node.boolean(Prop::CLIP, false)
+        && !node.common_properties().clip
         && !node.scene_texture_only()
         && !node.properties.has_transform_inputs()
         && node
@@ -1828,7 +1828,7 @@ pub(crate) fn cacheable(node: &Node) -> bool {
                 | ItemKind::ToggleIndicator
         )
         && node.list_view().metrics.is_none()
-        && !node.boolean(Prop::CLIP, false)
+        && !node.common_properties().clip
         && !node.properties.has_transform_inputs()
         && node.children.iter().all(cacheable)
 }

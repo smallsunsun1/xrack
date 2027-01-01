@@ -3,10 +3,12 @@
 ## Local commands and sparse mesh edits
 
 ```sh
-CARGO_BAZEL_ISOLATED=false bazel test -c opt //tests:window_damage_test //examples/rust-native:trace_test
+CARGO_BAZEL_ISOLATED=false bazel test -c opt //tests:window_damage_test //examples/rust-native:trace_test //examples/rust-native:candles_test
 CARGO_BAZEL_ISOLATED=false bazel build -c opt //benchmarks:paint_nodes_benchmark
 WGPU_BACKEND=metal bazel-bin/benchmarks/paint_nodes_benchmark --test-threads=1 --ignored --nocapture retained_drawing_work
 ```
+
+The [long fill regression](../../tests/rendering/damage/parts.rs) compares local runs below and above the packing threshold. It checks the number of parent batches and compares overlapping rectangles, fractional edges, rounded corners, text and strokes against direct painting. The [Candles test](../../examples/rust-native/examples/candles.rs) moves focus from the button to the chart and checks that moving the cursor reuses the prepared price rectangles. A recording hit alone would miss a failure to reuse that batch.
 
 The [local drawing benchmark](retained.rs) discards 16 warm-up frames and records 96 updates per case. Each JSON line includes first-frame time, CPU time through submission and time through synchronous queue completion. Each pair is p50 and p95 in nanoseconds. Readback for the pixel hash happens after the measurement. Neither timing measures display presentation or isolated GPU execution. Use several alternating builds and compare pixel hashes before comparing timings.
 

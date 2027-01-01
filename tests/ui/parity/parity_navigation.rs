@@ -61,6 +61,19 @@ fn page_indicator_selection_uses_live_count_and_interactive_flag() {
 fn page_indicator_navigation_shares_the_host_router() {
     use xrack_layout::NavigationKey;
     let mut ui = navigation_pair();
+    ui.assert_local_drawing("page-indicator", |paint| {
+        let count: usize = paint
+            .drawings()
+            .iter()
+            .map(|drawing| {
+                let xrack_runtime::CustomItemDrawing::Circles { circles, .. } = drawing else {
+                    panic!("expected page markers")
+                };
+                circles.len()
+            })
+            .sum();
+        assert_eq!(count, 3);
+    });
     ui.click("page-indicator");
     ui.assert_property("swipe-page", NavigationDemo::get_swipe_page, 1);
     assert!(ui.navigate(NavigationKey::End));

@@ -323,7 +323,7 @@ fn all_outputs_render_and_obey_the_same_depth_contract() -> Test {
 fn two_views_share_one_clock_and_feedback_stream() -> Test {
     use xrack::{
         effects::{Assets, Backend, Player},
-        runtime::{Length, Node, Value},
+        runtime::{Length, Node},
     };
     let mut renderer = pollster::block_on(xrack::renderer::Renderer::new(
         w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -875,7 +875,7 @@ fn baked_billboard_uses_no_storage_buffers_and_rejects_stale_data() -> Test {
     use xrack::effects::{
         Assets, Backend, BakeSettings, Baker, Flipbook, Player, Preference, Projection, Surface,
     };
-    use xrack::runtime::{Length, Node, Value};
+    use xrack::runtime::{Length, Node};
     let (d, q) = device()?;
     let mut baker = Baker::new(&d, &q, &Assets::default())?;
     let graph = showcase(Space::World);
@@ -1097,7 +1097,7 @@ fn gameplay_to_gpu_to_ecs_round_trip_preserves_declared_values() -> Test {
     use xrack::{
         effects::{Assets, Player},
         game::GameApp,
-        runtime::{Length, Node, Value},
+        runtime::{Length, Node},
     };
     let mut graph = EffectGraph {
         channels: vec!["cast".into(), "hit".into(), "bad".into()],
@@ -1262,7 +1262,7 @@ fn scene_extension_follows_replaced_models_and_emits_contacts_against_a_rotated_
         let mut view = Node::new("SceneView3D", None);
         let model = record_objects(&RecordList::new("Wall", vec![body(x)]), |_| None, |_| None);
         assert_eq!(model.collision_geometry().objects().len(), 1);
-        view.write_input("model", xrack_runtime::PropertyValue::SceneObjects(model));
+        view.write_input("model", xrack::PropertyValue::SceneObjects(model));
         view.write_input("width", Length(128.));
         view.write_input("height", Length(112.));
         view.write_input("render-extensions", vec![key.to_owned()]);
@@ -1296,7 +1296,7 @@ fn srgb_pages_light_in_linear_space_and_round_trip_to_custom_render() -> Test {
             art::{ArtRenderer, Artwork, Plane, Stage},
         },
         game::art2d::{Camera, Draw, Image, Mesh},
-        runtime::{Length, Node, Value},
+        runtime::{Length, Node},
     };
     let (device, queue) = device()?;
     let size = [256., 160.];
@@ -1363,7 +1363,7 @@ fn srgb_pages_light_in_linear_space_and_round_trip_to_custom_render() -> Test {
 fn dormant_views_rejoin_at_absolute_time_without_forwarding_historical_bursts() -> Test {
     use xrack::{
         effects::{Assets, Backend, Player},
-        runtime::{Length, Node, Value},
+        runtime::{Length, Node},
     };
     let instance = w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter =

@@ -332,9 +332,17 @@ impl PropertyId {
             .property_by_id(self)
             .map_or_else(Default::default, |decl| decl.effect(kind))
     }
+    /// A negative membership test for sparse fields. Matching bits must
+    /// still be checked against the full, process-local identity.
+    #[doc(hidden)]
+    #[inline]
+    pub const fn presence_bit(self) -> u32 {
+        1u32.rotate_left(self.0)
+    }
     pub fn parse(name: &str) -> Option<Self> {
         VOCABULARY.ids.get(name).copied()
     }
+    #[inline]
     pub fn symbol(self) -> Option<&'static str> {
         SYMBOLS.get(self.index()).copied()
     }

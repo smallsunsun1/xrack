@@ -166,7 +166,10 @@ def control(plan: Plan, name: str, key: str) -> None:
     plan.insert(
         paint,
         "pub(super) struct PageIndicator;",
-        f"""fn {key}_marker(marker: PageMarker, color: xrack_runtime::Color) -> xrack_runtime::CustomItemDrawing {{
+        f"""fn {key}_marker(
+    marker: PageMarker,
+    color: xrack_runtime::Color,
+) -> xrack_runtime::CustomItemDrawing {{
     let radius = marker.diameter * 0.5;
     xrack_runtime::CustomItemDrawing::Fill {{
         bounds: xrack_runtime::CustomItemRect::new(
@@ -183,15 +186,18 @@ def control(plan: Plan, name: str, key: str) -> None:
     )
     plan.insert(
         paint,
-        "        cx.retain(plan, (geometry, hovered, tints), |paint| {",
-        f"        let is_{key} = cx.node.kind == xrack_runtime::ItemKind::{name};\n",
+        "            cx.retain(plan, (geometry, hovered, tints), |paint| {",
+        f"            let is_{key} = cx.node.kind == xrack_runtime::ItemKind::{name};\n",
     )
     plan.insert(
         paint,
-        "                groups[i].push(",
+        "                let mut groups = [Vec::new(), Vec::new(), Vec::new()];",
         f"""                if is_{key} {{
-                    paint.push({key}_marker(m, tints[i]));
-                    continue;
+                    paint.replace_drawings(geometry.markers().map(|m| {{
+                        let tint = tints[m.tint_index(hovered)];
+                        {key}_marker(m, tint)
+                    }}));
+                    return;
                 }}
 """,
     )
@@ -215,7 +221,16 @@ def control(plan: Plan, name: str, key: str) -> None:
     }}
 }}
 """,
-        f"""    ui.click("picker");
+        f"""    ui.assert_local_drawing("picker", |paint| {{
+        assert_eq!(paint.len(), 3);
+        for command in paint.drawings() {{
+            assert!(matches!(
+                command,
+                xrack_runtime::CustomItemDrawing::Fill {{ .. }}
+            ));
+        }}
+    }});
+    ui.click("picker");
     ui.assert_property("selected", {name}Demo::get_selected, 1);
     ui.assert_property("observed", {name}Demo::get_observed, 1);
     ui.click("picker");

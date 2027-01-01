@@ -71,6 +71,15 @@ The example writes `trace.png`, `tinted.png` and `samples.png`. The first click 
 
 ## Reuse parts of a control
 
+Try the [Candles example](../examples/rust-native/examples/candles.rs). Drag across 500 simulated intervals, release to remove the crosshair and use **Switch series** to change all the prices. The example uses a private Rust property for the cursor. The grid and prices have independent keys.
+
+```sh
+bazel run -c opt //examples/rust-native:candles
+cargo run --manifest-path examples/rust-native/Cargo.toml --example candles
+```
+
+To replay the drag without a window, pass `--snapshot` and a directory to the example. It uses `EmbeddedView::mouse_contact` with one contact ID for the whole drag. The test checks that the vertical line follows the selected interval and that releasing it restores the original pixels.
+
 Consider a chart with a stationary plot and a moving crosshair. Rebuilding both on every pointer event spends most of the time on the plot. Record each run under a local key. Keep all the points of one series together.
 
 ```rust

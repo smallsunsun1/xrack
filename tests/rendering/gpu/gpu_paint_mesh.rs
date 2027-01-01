@@ -238,7 +238,7 @@ fn indexed_mesh_keeps_screen_and_layer_placement_and_opacity() {
 #[test]
 fn patch_indexed_mesh_and_update_wgsl_without_mutating_other_frames() {
     use xrack_renderer_wgpu::register_mesh_material;
-    use xrack_runtime::{GeometryHandle, ItemKind, Length, Node, Value};
+    use xrack_runtime::{GeometryHandle, ItemKind, Length, Node};
     const NAME: &str = "test.mesh-patch";
     let shader = "fn mesh_vertex(p: vec2f, uv: vec2f) -> vec2f {return p;}\nfn mesh_fragment(uv: vec2f, base: vec4f, data: vec4f) -> vec4f {return base * data;}";
     assert!(register_mesh_material(NAME, "fn wrong() {}").is_err());

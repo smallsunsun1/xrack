@@ -280,10 +280,12 @@ mod tests {
                 );
             }
             match kind {
-                ItemKind::SplitHandle
-                | ItemKind::PageIndicator
-                | ItemKind::ToolSeparator
-                | ItemKind::ColorPreview => {
+                k if k.is_indexed_selector()
+                    || matches!(
+                        k,
+                        ItemKind::SplitHandle | ItemKind::ToolSeparator | ItemKind::ColorPreview
+                    ) =>
+                {
                     assert!(matches!(
                         visual.content,
                         Content::Drawing { reused: false, .. }

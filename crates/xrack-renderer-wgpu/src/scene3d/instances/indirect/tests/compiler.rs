@@ -42,7 +42,7 @@ pub(super) fn scene_lights_at(yaw: f64) -> xrack_runtime::PropertyValue {
 }
 
 #[cfg(xrg_live)]
-fn workload(width: u32, height: u32) -> (Node, [Value; 2]) {
+fn workload(width: u32, height: u32) -> (Node, [xrack_runtime::PropertyValue; 2]) {
     let (mut root, models) = moving_ao_scene(width, height);
     root.children_mut()[0].write_inputs([
         ("lights", scene_lights()),
@@ -132,10 +132,32 @@ fn benchmark_compiled_families() -> Result<()> {
         crate::GpuPassCapture::default(),
     ];
 
-    let mut observed = std::collections::BTreeSet::new();
+    // Keep the original cold-start timing window exactly 256 pairs long.
+    // On a cold device the compiler can still be preparing alternatives
+    // while frames are presented. Allow one untimed check per such pair,
+    // with a hard stop even if the compiler never makes progress.
+    const PAIRS: usize = 256;
+    let mut pending = std::collections::BTreeSet::from([
+        "forward graph",
+        "AO workgroup",
+        "Bloom prefix",
+        "AO + Bloom",
+    ]);
+    if sparse {
+        pending.insert("Bloom graph");
+    }
+    let mut blocked = 0;
+    let mut validation_pairs = 0;
     let mut lengths = std::collections::BTreeSet::new();
     let mut issued = 0;
-    for round in 0..256 {
+    for round in 0..2 * PAIRS {
+        let measuring = round < PAIRS;
+        if !measuring {
+            if pending.is_empty() || validation_pairs >= blocked {
+                break;
+            }
+            validation_pairs += 1;
+        }
         // The depth cache retains both model poses. A moving view forces the
         // same real AO workload on both arms instead of timing cache hits.
         camera(&mut root, (round % 64) as f64 * 0.12 - 3.8, true);
@@ -167,11 +189,13 @@ fn benchmark_compiled_families() -> Result<()> {
                 println!("timeline {i} {rows:?}");
             }
             assert!(gpu > 0 && bloom > 0 && ao > 0, "missing intervals {rows:?}");
-            println!(
-                "mix,{round},{i},{},{},{gpu},{bloom},{ao}",
-                (queued - start).as_nanos(),
-                (completed - start).as_nanos()
-            );
+            if measuring {
+                println!(
+                    "mix,{round},{i},{},{},{gpu},{bloom},{ao}",
+                    (queued - start).as_nanos(),
+                    (completed - start).as_nanos()
+                );
+            }
             drop(image);
             if i == 1 {
                 lengths.insert(
@@ -188,9 +212,12 @@ fn benchmark_compiled_families() -> Result<()> {
                 issued += started;
                 assert!(samples <= issued, "accepted more results than launched");
                 for entry in f.iter().filter(|e| e.settled) {
-                    observed.insert(entry.family);
+                    pending.remove(entry.family);
                 }
-                if [31, 127, 255].contains(&round) {
+                if measuring && f.iter().any(|e| e.warming && pending.contains(e.family)) {
+                    blocked += 1;
+                }
+                if [31, 127, PAIRS - 1].contains(&round) {
                     println!("choices {round} {f:?}");
                 }
             }
@@ -202,7 +229,11 @@ fn benchmark_compiled_families() -> Result<()> {
     if previous {
         assert_eq!(engines[0].specializations.reuse_hits(), 0);
     }
-    assert!(observed.contains("forward graph"));
+    println!("measured_pairs={PAIRS} warming_pairs={blocked} validation_pairs={validation_pairs}");
+    assert!(
+        pending.is_empty(),
+        "no completed comparison for {pending:?} after {validation_pairs} validation pairs"
+    );
     if !simple
         && !sparse
         && std::env::var_os("XRACK_XRG_PROFILE_CACHE").is_none()
@@ -225,14 +256,7 @@ fn benchmark_compiled_families() -> Result<()> {
         println!("receiver trial prepared={prepared} hits={hits}");
     }
     if sparse {
-        assert!(observed.contains("Bloom graph"));
         assert!(lengths.contains(&5), "three-level reduction did not run");
-    }
-    for family in ["AO workgroup", "Bloom prefix", "AO + Bloom"] {
-        assert!(
-            observed.contains(family),
-            "no completed comparison for {family}"
-        );
     }
     for m in &models {
         camera(&mut root, 4.5, true);

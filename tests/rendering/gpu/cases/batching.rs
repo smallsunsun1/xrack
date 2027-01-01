@@ -523,7 +523,7 @@ fn window_batches_opaque_rectangles_and_pngs_in_paint_order() {
         ] {
             cell.write_input(property, Length(value));
         }
-        cell.write_input("z", ((index % 3) as i64));
+        cell.write_input("z", (index % 3) as i64);
         let mut solid = Node::new("Rectangle", None);
         let mut image = Node::new("Image", None);
         for node in [&mut solid, &mut image] {
@@ -703,7 +703,7 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
                 let mut image = scene.children[index % 2].clone();
                 image.write_input("x", Length((index % 10 * 7) as f64 - 2.0));
                 image.write_input("y", Length((index / 10 * 11) as f64 + 1.0));
-                image.write_input("z", ((index % 3) as i64));
+                image.write_input("z", (index % 3) as i64);
                 image
             })
             .collect(),
@@ -1016,7 +1016,7 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
                 let mut image = templates[index % 2].clone();
                 image.write_input("x", Length((index % 8 * 8) as f64));
                 image.write_input("y", Length((index / 8 * 10) as f64));
-                image.write_input("z", ((INSTANCES - index) as f64));
+                image.write_input("z", (INSTANCES - index) as f64);
                 image
             })
             .collect(),
@@ -1077,7 +1077,7 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
         ] {
             cell.write_input(name, Length(length));
         }
-        cell.write_input("z", ((96 - index) as f64));
+        cell.write_input("z", (96 - index) as f64);
         let mut image = templates[index % 2].clone();
         image.remove_input("x");
         image.remove_input("y");
@@ -1460,7 +1460,7 @@ fn compositor_batches_pixel_aligned_opacity_groups_without_cache_hints()
     ] {
         let first = &mut scene.children_mut()[0];
         first.write_input("x", Length(x));
-        first.write_input("opacity", (0.57 + f64::from(frame) * 0.07));
+        first.write_input("opacity", 0.57 + f64::from(frame) * 0.07);
         if frame == 2 {
             first.children_mut()[0].write_input("background", Color(0xf39b85be));
         }
@@ -1584,13 +1584,12 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
         ] {
             let status = &mut scene.children_mut()[0].children_mut()[0];
             status.write_input("layout-direction", direction);
-            status.write_input("progress", (44.125_f64 / 104.0));
+            status.write_input("progress", 44.125_f64 / 104.0);
             for _ in 0..3 {
                 optimized.snapshot(&scene, width, height, scale, &input)?;
             }
             for fill in [44.125, 50.125, 56.125] {
-                scene.children_mut()[0].children_mut()[0]
-                    .write_input("progress", (fill / 104.0_f64));
+                scene.children_mut()[0].children_mut()[0].write_input("progress", fill / 104.0_f64);
                 let mut actual = None;
                 let sample = update_profile::measure(|| {
                     actual = Some(optimized.snapshot(&scene, width, height, scale, &input));
@@ -1710,7 +1709,7 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
     let mut scrolling = Interaction::default();
     for fill in [44.125, 44.25, 44.375] {
         scene.children_mut()[0].children_mut()[0].children_mut()[0]
-            .write_input("progress", (fill / 104.0_f64));
+            .write_input("progress", fill / 104.0_f64);
         optimized.snapshot(&scene, 256, 224, 2.0, &scrolling)?;
     }
     let layout = optimized.layout_with_input(&scene, Size::new(128.0, 112.0), &scrolling);
@@ -1722,7 +1721,7 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
     ));
     for (fill, warmed) in [(44.125, false), (44.25, true), (44.375, true)] {
         scene.children_mut()[0].children_mut()[0].children_mut()[0]
-            .write_input("progress", (fill / 104.0_f64));
+            .write_input("progress", fill / 104.0_f64);
         let mut shot = None;
         let sample = update_profile::measure(|| {
             shot = Some(optimized.snapshot(&scene, 256, 224, 2.0, &scrolling));

@@ -112,6 +112,7 @@ def verify_vsix(package, extension, target):
             "extension/optimization-report.js",
             "extension/preview-sdk/Cargo.toml",
             "extension/preview-sdk/crates/xrack-runtime/build.rs",
+            "extension/preview-sdk/crates/xrack-runtime/schema/mod.rs",
             "extension/preview-sdk/crates/xrack-runtime/schema/fields.rs",
             "extension/preview-sdk/crates/xrack-syntax/src/item_schema/fields.rs",
             *(f"extension/preview-sdk/crates/{crate}/src/lib.rs" for crate in RUNTIME_CRATES),

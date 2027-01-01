@@ -161,7 +161,7 @@ impl Renderer {
                     // on the ordinary painter so they remain tracked.
                     || matches!(item_paint(child), ItemPaint::StyledText)
                         && child.opacity() == 1.0
-                        && !child.boolean("cache-rendering-hint", false))
+                        && !child.boolean(Prop::CACHE_RENDERING_HINT, false))
         };
         let selected = frame
             .damage

@@ -444,7 +444,7 @@ impl TextSystem {
     }
 
     pub(crate) fn font_attributes<'a>(&'a self, node: Option<&'a Node>) -> (&'a str, u16, bool) {
-        let font = node.and_then(|node| node.font("font"));
+        let font = node.and_then(|node| node.font(xrack_runtime::scene_key!("font")));
         let family = node
             .and_then(|node| node.text("font-family"))
             .or_else(|| font.map(|font| font.family.as_str()))

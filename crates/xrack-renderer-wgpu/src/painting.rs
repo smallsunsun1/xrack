@@ -28,7 +28,7 @@ impl Renderer {
             let mut paint = |renderer: &mut Self| {
                 renderer.paint_with_transform(node, layout, path, frame, in_layout)
             };
-            if let Some(key) = node.text("__canvas-history-replay") {
+            if let Some(key) = node.text(xrack_runtime::scene_key!("__canvas-history-replay")) {
                 renderer.with_canvas_viewport_replay(key, paint)
             } else {
                 paint(renderer)
@@ -46,7 +46,7 @@ impl Renderer {
         self.geometry_row = node.routing_row_key().or(previous_row);
         self.effect_mount = node.dynamic_mount_key().or(previous_mount);
         let coverage = node
-            .boolean("__canvas-device-coverage", false)
+            .boolean(xrack_runtime::scene_key!("__canvas-device-coverage"), false)
             .then(|| self.canvas.set_device_pixel_coverage(true));
         let result = paint(self);
         if let Some(previous) = coverage {
@@ -81,7 +81,7 @@ impl Renderer {
             && pane.is_none()
             && frame.damage.is_none()
             && !self.using_capture_canvas()
-            && !node.boolean("cache-rendering-hint", false);
+            && !node.boolean(Prop::CACHE_RENDERING_HINT, false);
         if local.is_identity() && pane.is_none() && !candidate {
             return self.paint_in_space(node, layout, path, frame, in_layout);
         }
@@ -145,17 +145,17 @@ impl Renderer {
         if items::canvas::has_effects(node) {
             return self.paint_canvas_effects(node, layout, path, frame, in_layout);
         }
-        if node.boolean("__canvas-device-coverage", false)
+        if node.boolean(xrack_runtime::scene_key!("__canvas-device-coverage"), false)
             && self.canvas_source_touches_fractional_edge(node, layout)
         {
             return self.paint_canvas_effects(node, layout, path, frame, in_layout);
         }
-        if self.canvas_layer_capture && node.boolean("__canvas-content", false) {
+        if self.canvas_layer_capture && node.boolean(Prop::CANVAS_CONTENT, false) {
             // The outer Canvas viewport applies at composition. Any clip
             // owned by this content still applies when painting its children.
             return self.paint_element(node, layout, path, frame, in_layout);
         }
-        if node.boolean("__canvas-path", false) {
+        if node.boolean(xrack_runtime::scene_key!("__canvas-path"), false) {
             // Path items have a layout frame for their coordinate mapping, but
             // the enclosing Canvas establishes their actual clip.
             return self.paint_element(node, layout, path, frame, in_layout);
@@ -247,7 +247,7 @@ impl Renderer {
             && opacity.is_finite()
             && (opacity < 1.0
                 || retain_opaque_group
-                || node.boolean("cache-rendering-hint", false)
+                || node.boolean(Prop::CACHE_RENDERING_HINT, false)
                 || shadow
                     .as_ref()
                     .is_some_and(|(shadow, _)| shadow.is_filtered()))

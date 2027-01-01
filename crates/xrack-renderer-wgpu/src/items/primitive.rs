@@ -219,6 +219,9 @@ fn register(name: String, source: Source) -> Result<PaintRegistration, String> {
 /// Drawable content in paint order within the current canvas transform and clip.
 pub(crate) enum Primitive<'a> {
     Rectangle(rectangle::Solid),
+    // A consecutive run of already clipped, pixel-aligned rectangles.
+    // Keep one display entry and let submission join adjacent squares.
+    SquareRun(Vec<rectangle::Solid>),
     OpacityBackground(rectangle::Solid),
     FillRect(Rect, Color),
     RoundedSurface {
@@ -300,6 +303,11 @@ impl Renderer {
         xrack_runtime::update_profile::draw_primitive();
         match primitive {
             Primitive::Rectangle(rectangle) => rectangle.draw(&mut self.canvas),
+            Primitive::SquareRun(run) => {
+                for rectangle in run {
+                    rectangle.draw(&mut self.canvas);
+                }
+            }
             Primitive::OpacityBackground(background) => {
                 background.draw_capture_background(&mut self.canvas)
             }

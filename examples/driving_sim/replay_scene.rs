@@ -6,7 +6,7 @@ use std::{
 };
 
 use tracing_subscriber::{filter::filter_fn, prelude::*};
-use xrack_runtime::{Component, InputRoute, ItemKind, Node, TimerQueue, Value, WindowStatus};
+use xrack_runtime::{Component, InputRoute, ItemKind, Node, TimerQueue, WindowStatus};
 
 pub fn city_step_millis(scene: &Node) -> Result<u64, &'static str> {
     let registrations = scene.timers();

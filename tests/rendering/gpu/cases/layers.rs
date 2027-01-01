@@ -792,7 +792,7 @@ fn cached_layer_compositor_preserves_order_across_mixed_display_lists()
         let tint = [0x263854ff, 0x3e7c65ff][index % 2];
         let mut card = rect([x, y, 24.0, 21.0], tint);
         card.write_input("cache-rendering-hint", true);
-        card.write_input("opacity", (0.5 + index as f64 * 0.06));
+        card.write_input("opacity", 0.5 + index as f64 * 0.06);
         card.push_child(rect([4.0, 4.0, 14.0, 12.0], 0xebaa58cf));
         scene.push_child(card);
     }
@@ -862,11 +862,11 @@ fn cached_layer_compositor_preserves_order_across_mixed_display_lists()
         scene.children_mut()[3].write_input("x", Length(x));
         for slot in [0, 11, 22] {
             if frame <= 6 {
-                scene.children_mut()[slot].write_input("visible", (frame == 3 || frame >= 6));
+                scene.children_mut()[slot].write_input("visible", frame == 3 || frame >= 6);
             }
         }
         for slot in [1, 2, 12, 13] {
-            scene.children_mut()[slot].write_input("visible", (frame == 3));
+            scene.children_mut()[slot].write_input("visible", frame == 3);
         }
         if frame == 5 {
             let outline = Rect::new(7.0, 7.0, 16.0, 14.0);
@@ -1003,7 +1003,7 @@ fn cached_layers_flatten_nested_panels_in_paint_order() -> Result<(), Box<dyn st
             card.write_input("background", Color(0x263854ff));
             card.write_input("border-radius", Length(4.0));
             card.write_input("cache-rendering-hint", true);
-            card.write_input("opacity", (0.55 + f64::from(row) * 0.08));
+            card.write_input("opacity", 0.55 + f64::from(row) * 0.08);
             let mut mark = node("Rectangle", [5.0, 5.0, 19.0, 7.0]);
             mark.write_input("background", Color(0x81b4e8ff));
             card.push_child(mark);

@@ -29,12 +29,12 @@ impl Node {
     }
 
     pub fn is_item_delegate(&self) -> bool {
-        self.boolean("__item-delegate", false)
+        self.boolean(crate::scene_key!("__item-delegate"), false)
     }
 
     #[doc(hidden)]
     pub fn enables_children(&self) -> bool {
-        !self.input_requires_enabled(false) || self.boolean(PropertyId::ENABLED, true)
+        !self.input_requires_enabled(false) || self.common_properties().enabled
     }
 
     #[doc(hidden)]
@@ -141,6 +141,7 @@ impl Node {
         }
     }
 
+    #[inline]
     fn layout_length(&self, name: PropertyKey<'_>, value: f64) -> Option<f32> {
         if value.abs() > 1_000_000.0
             && (matches!(
@@ -221,6 +222,7 @@ impl Node {
 
     /// Keep this named source in its texture instead of the 2D window.
     #[doc(hidden)]
+    #[inline]
     pub fn scene_texture_only(&self) -> bool {
         self.kind.is_spatial()
             || matches!(self.kind, ItemKind::Rectangle | ItemKind::SceneView3D)
@@ -257,8 +259,10 @@ impl Node {
     }
 
     pub fn font_size(&self) -> Option<f32> {
-        self.length(PropertyId::FONT_SIZE)
-            .or_else(|| self.font("font").and_then(Font::finite_size))
+        self.length(PropertyId::FONT_SIZE).or_else(|| {
+            self.font(crate::scene_key!("font"))
+                .and_then(Font::finite_size)
+        })
     }
 
     #[doc(hidden)]
@@ -406,6 +410,7 @@ impl Node {
             && self.text("render-overrides") == Some("disable-internal-passes")
     }
 
+    #[inline]
     pub fn layout_direction(&self) -> Option<LayoutDirection> {
         match self.properties.get(PropertyId::LAYOUT_DIRECTION) {
             Some(crate::PropertyRef::LayoutDirection(direction)) => Some(*direction),
