@@ -932,7 +932,10 @@ fn subtree_replay_checks_layout_clip_epoch_and_cache_release() -> TestResult {
             cached.trim_render_caches();
         }
         if step == 8 {
-            scene.children_mut()[0].children_mut().as_mut_slice().reverse();
+            scene.children_mut()[0]
+                .children_mut()
+                .as_mut_slice()
+                .reverse();
         }
         if step == 9 {
             scene.children_mut()[0].pop_child();

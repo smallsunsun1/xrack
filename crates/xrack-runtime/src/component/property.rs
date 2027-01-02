@@ -602,7 +602,11 @@ impl DependencyNode {
         (fresh || !self.formula).then_some((conditional || self.formula, fresh))
     }
 
-    fn propagate(&self, mut resolved: bool) {
+    fn propagate(&self, resolved: bool) {
+        // Revalidation confirms an already announced change. Every active
+        // ancestor on this read path will consume the new value, even when
+        // several cached bindings intervene. A new write still invalidates
+        // any active observer that has already read the edited source.
         // A single chain needs no pending queue or link compaction. At the
         // first branch switch to the iterative LIFO walk, keeping wake order.
         let mut source = self;
@@ -640,7 +644,6 @@ impl DependencyNode {
                 return;
             };
             (conditional, wake) = flags;
-            resolved = false;
             current = next;
             source = &current;
         }
@@ -648,17 +651,11 @@ impl DependencyNode {
 
     fn propagate_branch(&self, source: &Self, resolved: bool, conditional: bool, wake: bool) {
         let mut pending = Vec::new();
-        source.push_dependents(
-            |node| {
-                // A binding currently reading a revalidated result consumes
-                // its new value directly. A write inside it still invalidates it.
-                if !resolved || !node.evaluating.get() {
-                    pending.push((node, conditional));
-                }
-            },
-            wake,
-        );
+        source.push_dependents(|node| pending.push((node, conditional)), wake);
         while let Some((binding, conditional)) = pending.pop() {
+            if resolved && binding.evaluating.get() {
+                continue;
+            }
             if let Some((conditional, wake)) = binding.invalidate_from(self, conditional) {
                 binding.push_dependents(|n| pending.push((n, conditional)), wake);
             }
@@ -1936,6 +1933,50 @@ mod tests {
         m.backup.set(27);
         assert_eq!(*read(), (true, 3));
         assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn resolving_a_changed_formula_does_not_reinvalidate_an_active_ancestor() {
+        for fanout in [false, true] {
+            let m = Meter::new();
+            let direct = Property::default();
+            let middle = Property::default();
+            let sibling = Property::default();
+            let outer = Property::default();
+            let read = || outer.get_shared(|| (direct.get(|| 0), middle.get(|| m.bucket())));
+            assert_eq!(*read(), (0, 0));
+            if fanout {
+                assert_eq!(sibling.get(|| m.bucket() + 1), 1);
+            }
+            m.input.set(21);
+            direct.set(1);
+            // The direct edit makes outer evaluate before middle resolves
+            // its pending formula. That resolution is part of this read.
+            let current = read();
+            assert_eq!(*current, (1, 2));
+            assert!(!outer.is_dirty(), "fanout={fanout}");
+            assert!(Rc::ptr_eq(&current, &read()));
+            if fanout {
+                assert_eq!(sibling.get(|| m.bucket() + 1), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_write_during_an_ancestor_read_still_invalidates_the_result() {
+        let m = Meter::new();
+        let middle = Property::default();
+        let outer = Property::default();
+        let read = || middle.get(|| m.bucket());
+        let observed = outer.get(|| {
+            let old = read();
+            m.input.set(31);
+            old
+        });
+        assert_eq!(observed, 0);
+        assert!(outer.is_dirty());
+        assert_eq!(outer.get(read), 3);
+        assert!(!outer.is_dirty());
     }
 
     #[test]

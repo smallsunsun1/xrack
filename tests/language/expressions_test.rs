@@ -557,21 +557,26 @@ fn generated_bindings_are_lazy_across_instances_and_rendering() {
     assert_eq!(label(&ui), "18");
     assert_eq!((observed.get(), formatted.get()), (3, 3));
 
+    // Switch to a different source with the same result. The child
+    // remains at 18 and its downstream formatter stays cached.
     ui.set_manual_result(9);
     ui.set_manual_result_active(true);
     ui.set_right(10);
     assert_eq!(label(&ui), "18");
-    assert_eq!((observed.get(), formatted.get()), (3, 4));
+    assert_eq!((observed.get(), formatted.get()), (3, 3));
+    assert_eq!(ui.get_shown(), 18);
+    // Re-enable the original input. Both the value and formatting must
+    // notice the write that happened while the manual branch was active.
     ui.set_manual_result_active(false);
     assert_eq!(label(&ui), "20");
-    assert_eq!((observed.get(), formatted.get()), (4, 5));
+    assert_eq!((observed.get(), formatted.get()), (4, 4));
 
     ui.on_observe(|value| value + 1);
     assert_eq!(ui.get_shown(), 22);
     assert_eq!(label(&ui), "22");
     ui.on_format_value(|value| format!("updated:{value}"));
     assert_eq!(label(&ui), "updated:22");
-    assert_eq!((observed.get(), formatted.get()), (4, 6));
+    assert_eq!((observed.get(), formatted.get()), (4, 5));
 }
 
 #[test]
