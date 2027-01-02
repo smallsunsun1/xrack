@@ -2,7 +2,7 @@
 //! A DOM event must match the current route revision and the captured XRack target.
 use super::bindings::{array, put, record};
 use crate::{
-    AccessibleLive, CheckState, ItemKind, Node, RangeAction, RowKey, Value, button_text,
+    AccessibleLive, CheckState, ItemKind, Node, PropertyRef, RangeAction, RowKey, button_text,
     combo_text, group_index,
     layout::{
         Interaction, LayoutNode, Target,
@@ -249,8 +249,10 @@ impl Builder<'_> {
                 set("level", (level as u32).into());
             }
             match node.properties.get("accessible-live") {
-                Some(Value::AccessibleLive(AccessibleLive::Polite)) => set("live", "polite".into()),
-                Some(Value::AccessibleLive(AccessibleLive::Assertive)) => {
+                Some(PropertyRef::AccessibleLive(AccessibleLive::Polite)) => {
+                    set("live", "polite".into())
+                }
+                Some(PropertyRef::AccessibleLive(AccessibleLive::Assertive)) => {
                     set("live", "assertive".into())
                 }
                 _ => {}
