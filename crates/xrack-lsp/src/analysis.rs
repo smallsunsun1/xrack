@@ -411,14 +411,8 @@ mod incremental_tests {
             "export component Card inherits Rectangle { width: 4px; }",
         )
         .unwrap();
-        let uri = crate::completion::Workspace::new("file:///app.xr", std::iter::empty())
-            .unwrap()
-            .uri(&entry)
-            .unwrap();
-        let file = Workspace::new(&uri, std::iter::empty())
-            .unwrap()
-            .uri(&library)
-            .unwrap();
+        let uri = crate::tests::workspace_file_uri(&entry);
+        let file = crate::tests::workspace_file_uri(&library);
         let source = r#"import { Card } from "card.xr";
             component Sibling inherits Rectangle { height: 9px; }
             export component App inherits Window { Card {} Sibling {} }"#;
