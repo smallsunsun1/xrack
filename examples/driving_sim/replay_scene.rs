@@ -44,7 +44,7 @@ pub fn viewport_mut<'a>(scene: &'a mut Node, id: &str) -> Option<&'a mut Node> {
         .children
         .iter()
         .position(|child| scene_viewport(child, id).is_some())?;
-    viewport_mut(&mut scene.children_mut()[index], id)
+    viewport_mut(scene.children_mut().get_mut(index)?, id)
 }
 
 pub fn configure_common_lighting(view: &mut Node) {
