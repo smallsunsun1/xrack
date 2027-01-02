@@ -47,9 +47,11 @@ jobs:
           printf 'SDK_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
       - name: Build Android runtime AAR and consumer APK
         if: matrix.platform == 'android'
-        # Refresh Bazel's extension metadata on clean hosted runners, as in CI.
+        # Cold LLVM and Clang builds for host tools can exceed the runner's
+        # six-hour limit. Keep both Android runtime ABIs in optimized mode.
         run: |
           bazel build --config=android --config=mobile-sdk --jobs=4 --repo_env=CARGO_BAZEL_ISOLATED=false \
+            --host_cxxopt=-O0 \
             --lockfile_mode=update //bindings/sdk:android_sdk_universal //tests/mobile:android_sdk_consumer
           aar="$(realpath bazel-bin/bindings/sdk/xrack-mobile-universal.aar)"
           unzip -t "$aar" jni/arm64-v8a/libxrack_mobile_runtime.so jni/x86_64/libxrack_mobile_runtime.so
