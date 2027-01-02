@@ -121,7 +121,56 @@ use xrack_runtime::{Color, ItemKind, Node, PropertyId as Prop};
 
 const MAX_ROOTS: usize = 128;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_NODES: usize = 1024;
+const USUAL_NODES: usize = 1024;
+// An indexed fill has fourteen vertices. Stay below the painter's 32K limit.
+const LARGE_NODES: usize = 2048;
+
+/// Admission is a hint only. Every replay still checks placement, paint,
+/// clipping and order. Stable groups can grow, churn backs off recording.
+#[derive(Default)]
+struct Admission {
+    replays: u8,
+    churn: u8,
+    expanded: bool,
+}
+
+impl Admission {
+    fn replay(&mut self) {
+        self.replays = self.replays.saturating_add(1);
+        if self.replays >= 8 {
+            self.churn = 0;
+        }
+    }
+
+    fn changed(&mut self) -> u64 {
+        if self.replays < 4 {
+            self.churn = self.churn.saturating_add(1).min(4);
+        } else {
+            self.churn = 0;
+        }
+        self.replays = 0;
+        3 << self.churn.saturating_sub(1)
+    }
+
+    fn limit(&self, used: usize) -> usize {
+        if self.expanded && self.churn < 2 && used < MAX_BYTES * 3 / 4 {
+            LARGE_NODES
+        } else {
+            USUAL_NODES
+        }
+    }
+
+    fn probe_larger(&mut self, children: usize, used: usize) -> u64 {
+        if !self.expanded && children <= LARGE_NODES && used < MAX_BYTES * 3 / 4 {
+            self.expanded = true;
+            // A second stable visit justifies the larger stamp array.
+            1
+        } else {
+            self.churn = self.churn.saturating_sub(1);
+            16
+        }
+    }
+}
 
 /// Only the UI thread owns Nodes. The encoder receives immutable geometry
 /// and premultiplied colors, never a live scene or an interaction handle.
@@ -136,6 +185,7 @@ pub(crate) struct PaintTrees {
 struct Tree {
     seen: u64,
     retry: u64,
+    admission: Admission,
     content: Option<Content>,
 }
 
@@ -281,7 +331,11 @@ fn clean(old: &[Stamp], node: &Node, layout: &LayoutNode, scale: f32) -> bool {
 }
 
 fn record(node: &Node, layout: &LayoutNode, scale: f32, left: &mut usize) -> Option<Vec<Stamp>> {
-    *left = left.checked_sub(node.children.len())?;
+    let Some(remaining) = left.checked_sub(node.children.len()) else {
+        *left = 0;
+        return None;
+    };
+    *left = remaining;
     if node.children.len() != layout.children.len()
         || node.children.len() != layout.paint_entry_count()
     {
@@ -345,6 +399,7 @@ impl Renderer {
         let tree = trees.roots.entry(root.key).or_insert(Tree {
             seen: 0,
             retry: 0,
+            admission: Admission::default(),
             content: None,
         });
         tree.seen = trees.epoch;
@@ -354,6 +409,7 @@ impl Renderer {
                 && content.background == node.color(Prop::BACKGROUND)
                 && clean(&content.children, node, layout, scale)
             {
+                tree.admission.replay();
                 self.canvas.replay_fills(marker, &content.fills);
                 return Visit::Replay;
             }
@@ -361,12 +417,19 @@ impl Renderer {
             tree.content = None;
             // During edits the ordinary path can keep the unchanged part of
             // the old mesh. Allow the new content to settle before recording.
-            tree.retry = trees.epoch + 3;
+            tree.retry = trees.epoch.saturating_add(tree.admission.changed());
         }
         if trees.epoch < tree.retry {
             return Visit::Paint;
         }
-        tree.retry = trees.epoch + 16;
+        if node.children.len() > tree.admission.limit(trees.bytes) {
+            tree.retry = trees.epoch.saturating_add(
+                tree.admission
+                    .probe_larger(node.children.len(), trees.bytes),
+            );
+            return Visit::Paint;
+        }
+        tree.retry = trees.epoch.saturating_add(16);
         Visit::Record(scale, marker)
     }
 
@@ -385,11 +448,17 @@ impl Renderer {
         if trees.bytes + fills.bytes() > MAX_BYTES {
             return;
         }
-        let mut left = MAX_NODES;
-        let Some(children) = record(node, layout, scale, &mut left) else {
+        let Some(tree) = trees.roots.get_mut(&key) else {
             return;
         };
-        let Some(tree) = trees.roots.get_mut(&key) else {
+        let mut left = tree.admission.limit(trees.bytes);
+        let Some(children) = record(node, layout, scale, &mut left) else {
+            if left == 0 {
+                tree.retry = trees.epoch.saturating_add(
+                    tree.admission
+                        .probe_larger(node.children.len(), trees.bytes),
+                );
+            }
             return;
         };
         trees.bytes += fills.bytes();
@@ -400,5 +469,31 @@ impl Renderer {
             children,
             fills,
         });
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn large_groups_probe_once_and_churn_has_bounded_backoff() {
+        let mut hint = Admission::default();
+        assert_eq!(hint.limit(0), USUAL_NODES);
+        assert_eq!(hint.probe_larger(1200, 0), 1);
+        assert_eq!(hint.limit(0), LARGE_NODES);
+        assert_eq!(hint.limit(MAX_BYTES), USUAL_NODES);
+        assert_eq!(hint.changed(), 3);
+        assert_eq!(hint.changed(), 6);
+        assert_eq!(hint.limit(0), USUAL_NODES);
+        for _ in 0..30 {
+            assert!(hint.changed() <= 24);
+        }
+        for _ in 0..8 {
+            hint.replay();
+        }
+        assert_eq!(hint.limit(0), LARGE_NODES);
+        assert_eq!(hint.changed(), 3);
+        assert_eq!(Admission::default().probe_larger(LARGE_NODES + 1, 0), 16);
     }
 }

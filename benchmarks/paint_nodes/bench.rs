@@ -70,7 +70,10 @@ fn benchmark_independent_damaged_tiles() -> TestResult {
             Color([0x818ac4ff, 0xc6934fff][step / 16 % 2])
         };
         let base = (step % 16) * 249 + 13;
-        let tiles = Rc::make_mut(&mut scene).children_mut()[0].children_mut();
+        let mut tiles = Rc::make_mut(&mut scene)
+            .stored_at_mut(&[0])
+            .ok_or("missing tile group")?
+            .children_mut();
         for offset in 0..updates {
             let index = (base + offset * stride) % 4096;
             tiles[index].write_input("background", tint);
@@ -79,6 +82,7 @@ fn benchmark_independent_damaged_tiles() -> TestResult {
             let layout = renderer.layout_with_input(&scene, viewport, &input);
             (scene, layout)
         });
+        renderer.use_prepared_frame(&prepared);
         let prepared_at = Instant::now();
         let work = renderer.draw_window_prepared(
             prepared.scene(),

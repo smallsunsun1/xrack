@@ -381,7 +381,7 @@ pub fn layout_tooltip(
         }
         surface.push_child(label);
     } else {
-        surface.set_children(node.children.clone());
+        surface.set_children(node.children.iter().cloned().collect());
     }
 
     let cap = node

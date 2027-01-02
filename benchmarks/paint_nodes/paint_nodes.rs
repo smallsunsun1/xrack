@@ -82,7 +82,7 @@ fn benchmark_nodes() -> TestResult {
                     let mut badge = &mut scene.children_mut()[(step - 1) % 144];
                     if clips {
                         for _ in 0..3 {
-                            badge = &mut badge.children_mut()[0];
+                            badge = badge.stored_at_mut(&[0]).unwrap();
                         }
                     }
                     badge.write_input("revision", if step <= 144 { 1_i64 } else { 2_i64 });

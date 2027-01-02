@@ -79,8 +79,55 @@ pub(crate) struct PreparedRows {
 
 struct PreparedRow {
     source: SharedNodeIdentity,
-    selection: [bool; 2],
+    selection: [bool; 3],
     node: Node,
+}
+
+/// Project only the cell flags visible in this row. Selection changes in
+/// another row do not invalidate this wrapper or its cell layout.
+#[derive(Clone, Copy)]
+pub(crate) struct CellSelection<'a> {
+    pub view: &'a xrack_runtime::TableSelectionSnapshot,
+    pub row: xrack_runtime::RowKey,
+    pub current: bool,
+}
+
+impl CellSelection<'_> {
+    fn flags(self, column: usize) -> [bool; 2] {
+        [
+            self.view.contains_cell(self.row, column),
+            self.current && self.view.current_column() == Some(column),
+        ]
+    }
+
+    fn matches(self, old: &Node) -> bool {
+        old.materialized_children().all(|(index, cell)| {
+            !cell.is_visible()
+                || self.flags(index)
+                    == [
+                        cell.boolean(xrack_runtime::scene_key!("table-selected"), false),
+                        cell.boolean(xrack_runtime::scene_key!("table-current"), false),
+                    ]
+        })
+    }
+
+    pub(crate) fn project(self, delegate: &mut Node) {
+        let columns = delegate.table_columns().window.clone();
+        for column in columns.materialized_indices(delegate.children.len()) {
+            let [selected, current] = self.flags(column);
+            if (selected || current)
+                && let Some(cell) = delegate.child_at_mut(column)
+                && cell.is_visible()
+            {
+                if selected {
+                    cell.write_input(xrack_runtime::scene_key!("table-selected"), true);
+                }
+                if current {
+                    cell.write_input(xrack_runtime::scene_key!("table-current"), true);
+                }
+            }
+        }
+    }
 }
 
 impl PreparedRows {
@@ -117,17 +164,21 @@ impl PreparedRows {
         &self,
         position: usize,
         source: &Node,
-        selection: [bool; 2],
+        selection: [bool; 3],
+        cells: Option<CellSelection<'_>>,
     ) -> Option<Node> {
         let row = self.visible.get(position)?;
-        (row.selection == selection && row.source.matches(source)).then(|| row.node.clone())
+        (row.selection == selection
+            && row.source.matches(source)
+            && cells.is_none_or(|state| row.node.child_at(0).is_some_and(|old| state.matches(old))))
+        .then(|| row.node.clone())
     }
 
     pub(crate) fn store(
         &mut self,
         position: usize,
         source: Option<SharedNodeIdentity>,
-        selection: [bool; 2],
+        selection: [bool; 3],
         node: &Node,
     ) {
         let Some(slot) = self.visible.slot_mut(position) else {

@@ -125,6 +125,22 @@ impl InstancePool3D {
         row.placement()
     }
 
+    /// Validate without publishing or consuming a handle. Batch producers
+    /// preflight every input before changing any of their pools.
+    pub fn accepts(row: InstanceTableRow) -> bool {
+        Self::pose(row).is_some()
+    }
+
+    /// Capacity after distinct live handles are removed, then new rows added.
+    pub fn can_resize(&self, removed: usize, added: usize) -> bool {
+        self.rows
+            .len()
+            .checked_sub(removed)
+            .and_then(|n| n.checked_add(added))
+            .is_some_and(|n| n <= crate::scene3d::MAX_MESH_INSTANCES)
+            && self.next.checked_add(added as u64).is_some()
+    }
+
     /// Accepts positive scales, white tint and zero custom data. Invalid poses
     /// and insertions beyond MAX_MESH_INSTANCES leave the table unchanged.
     pub fn insert(&mut self, row: InstanceTableRow) -> Option<InstanceHandle3D> {

@@ -869,18 +869,24 @@ fn edits_reuse_exclusive_wide_child_buffers_and_preserve_observed_snapshots() {
             }
         });
     };
-    let ptr = root.children[0].children.as_ptr();
+    let ptr = std::ptr::from_ref(&root.children[0].children[0]);
     writes(&mut root, 0..32);
-    assert_eq!(root.children[0].children.as_ptr(), ptr);
+    assert_eq!(std::ptr::from_ref(&root.children[0].children[0]), ptr);
     let old = root.clone();
     let old_id = old.children[0].snapshot_identity();
+    let old_edited = std::ptr::from_ref(&old.children[0].children[32]);
     writes(&mut root, 32..33);
     assert!(!old_id.matches(&root.children[0]));
     assert!(old_id.matches(&old.children[0]));
-    let first = root.children[0].children.as_ptr();
-    assert_ne!(first, ptr);
+    let first = std::ptr::from_ref(&root.children[0].children[0]);
+    // Slots 0 and 32 are now on separate immutable pages. Only the edited
+    // page needs to detach, and subsequent edits can reuse that new page.
+    assert_eq!(first, ptr);
+    let detached = std::ptr::from_ref(&root.children[0].children[32]);
+    assert_ne!(old_edited, detached);
     writes(&mut root, 33..64);
-    assert_eq!(first, root.children[0].children.as_ptr());
+    assert_eq!(detached, std::ptr::from_ref(&root.children[0].children[32]));
+    assert_eq!(first, std::ptr::from_ref(&root.children[0].children[0]));
     assert_eq!(old.children[0].children[44].opacity(), 1.);
     assert_eq!(root.children[0].children[44].opacity(), 0.4);
     assert!(root.children[0].children[65].shares_storage_with(&old.children[0].children[65]));

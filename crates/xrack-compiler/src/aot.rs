@@ -125,16 +125,11 @@ pub struct Native {
     warnings: Vec<String>,
     times: BTreeMap<&'static str, u128>,
     codegen: codegen::units::ComponentCache,
-    lowering: mlir::LoweringCache,
 }
 
 impl Session {
     pub fn timings_us(&self) -> &BTreeMap<&'static str, u128> {
         &self.backend.times
-    }
-
-    pub fn reused_lowering(&self) -> &BTreeSet<String> {
-        self.backend.lowering.reused()
     }
 
     pub fn reuse(&self) -> &codegen::units::Reuse {
@@ -181,10 +176,7 @@ impl Session {
         native: Option<NativeOutput<'_>>,
     ) -> Result<Compilation, CompilerError> {
         self.backend.warnings.clear();
-        if let Some(cache) = &mut self.optimized {
-            cache.reset_hit();
-        }
-        self.backend.lowering.reset_reuse();
+        self.stages.begin(self.optimized.as_mut());
         self.backend.times.clear();
         let mut start = std::time::Instant::now();
         let mut mark = |stage| {
@@ -204,12 +196,7 @@ impl Session {
             .frontend
             .analyze(&doc)
             .map_err(|diagnostics| frontend_error(filename, diagnostics))?;
-        let raw = if self.optimized.is_none() {
-            mlir::lower_checked(&checked, filename)
-        } else {
-            self.backend.lowering.lower(&checked, filename)
-        }
-        .map_err(|diagnostics| frontend_error(filename, diagnostics))?;
+        let raw = self.stages.lower(&checked, filename)?;
         mark("lower");
         let (module, translations) = prepare_resolved(
             raw,
@@ -217,6 +204,7 @@ impl Session {
             assets,
             &BTreeMap::new(),
             self.optimized.as_mut(),
+            &mut self.stages,
         )?;
         mark("optimize");
         let plan = if let Some(count) = options.panel_shards {

@@ -950,7 +950,35 @@ patch with a different base. Request another delta from the actual cursor
 instead of applying patches out of order. Pass `None` to request a full
 projection. The native `RenderWorld` also patches optional style, animation
 and global transform removals. Changes to visible membership, asset identity
-or model membership can still require rebuilding render slots.
+or model membership can still require rebuilding render slots. An ordered
+append or removal from the last resident batch can use a [tail update](../crates/xrack/src/engine/render/tails.rs)
+when the existing capacity and budget suffice. A middle removal, a change
+of asset or a new shard requires ordered reconciliation. The batch checks
+both the current and incoming clip times before changing any rows.
+
+For rigid instances sharing one mesh, [InstanceBatches](../crates/xrack-game/src/instances.rs)
+projects the same delta directly into paged instance tables. A key names a
+draw group. Use a prefab and spatial cell together for large worlds. Keep
+one group within `MAX_MESH_INSTANCES` and supply positive-scale transforms
+without shear. The bridge validates the entire patch before editing any
+group. Animation-only changes update the clip binding without rewriting
+the transform table.
+
+```rust
+let mut batches = xrack_game::InstanceBatches::<u8>::default();
+// Keep batches across ticks. The fleet in this example uses prefab 1.
+let changed = batches.sync_world(&world)?;
+if changed.contains(&1) {
+    ui.set_fleet(batches.table(1).cloned().unwrap_or_default());
+}
+```
+
+Deleting a group publishes its key so a host can clear the previous table.
+After a swap removal, use `slot(entity)` and `entity_at(key, slot)` to
+translate current picking IDs. A saved slot number alone can refer to a
+different entity in the next revision. The [traffic test](../benchmarks/driving_sim/traffic.rs)
+checks the AOT and interpreted image against full geometry and verifies
+the Metal transform bytes transferred for sparse writes.
 
 Removing a projected entity, switching its prefab key or filtering it out retires its node and descendants. Keep authoritative gameplay physics separate from a visibility-filtered projection. Attach only scene-owned handles to `node_mut(id)` using `own_body` or `own_joint`. `read_dynamic_pose` copies a dynamic body's rigid transform into a matching entity after physics advances. Apply visual scale on the prefab child. Advance animation with a clip name on fixed steps, then convert frames to seconds for the presentation layer.
 

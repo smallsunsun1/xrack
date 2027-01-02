@@ -1,7 +1,7 @@
 //! Decode component declarations, including stored and linked properties.
 use super::{
     AliasGraphs, AssetValues, ComponentAnalysis, Loader, Op, OperationKind, VisualBindings,
-    attribute, invalid, kind, operand, reference, unsupported, value_kind,
+    attribute, invalid, kind, operand, reference, unsupported, value_kind, value_type,
 };
 use crate::{
     BTreeSet, Definition, Function, Member, PropertyDef, PropertySource, Rc, RecordSchemas, Result,
@@ -154,7 +154,9 @@ impl<'m> Loader<'m> {
             Some("bound-input") => PropertyMode::BoundInput,
             _ => PropertyMode::Stored,
         };
+        let ty = value_type(op, input)?;
         let property = PropertyDef {
+            compare_result: op.compares_formula_result(&ty),
             item_input: matches!(visibility, "in" | "in-out"),
             item_writable: visibility == "in-out" && op.host_writable(),
             mode,
@@ -162,7 +164,7 @@ impl<'m> Loader<'m> {
             location: crate::live_inspect::Source::from_operation(op),
             #[cfg(all(feature = "live-reload", any(unix, windows)))]
             visibility: visibility.into(),
-            ty: value_kind(op, input)?,
+            ty: kind(op, &ty)?,
             source,
             public: owner == "root" && visibility != "private",
             writable: op.host_writable(),

@@ -42,6 +42,7 @@ fn compile(request: &Value, session: &mut BuildSession, stats: bool) -> Result<S
             "semantic_hits": session.compiler.frontend().reused_components().len(),
             "lowering_hits": session.compiler.reused_lowering().len(),
             "optimization_hit": session.compiler.reused_optimization(),
+            "component_pass_hits": session.compiler.reused_component_passes().len(),
             "codegen_hits": reuse.reused.len(),
             "formatting_hits": session.formatting_hits,
             "interfaces_changed": reuse.interfaces_changed.len(),

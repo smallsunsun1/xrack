@@ -570,7 +570,7 @@ impl RepeatState {
             .get_or_init(|| {
                 let owner = Rc::downgrade(&owner.0);
                 let key = view.key.clone();
-                ListRowRenderer::with_window_in_scene(move |range, columns, scene| {
+                ListRowRenderer::tracked_window(move |range, columns, scene| {
                     let Some(owner) = owner.upgrade().map(Instance::from_state) else {
                         return Vec::new();
                     };

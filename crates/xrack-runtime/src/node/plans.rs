@@ -110,7 +110,7 @@ impl PartialEq for NodePlans {
     }
 }
 
-impl NodeData {
+impl ItemData {
     pub(super) fn invalidate_child_plans(&mut self) {
         self.natural_order = false;
         match &mut self.plans {

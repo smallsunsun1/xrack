@@ -1,6 +1,7 @@
 pub(crate) mod image;
 pub(crate) mod list_anchor;
 pub(crate) mod overscroll;
+pub(crate) mod projection;
 pub(crate) mod row_layout;
 pub(crate) mod scene_texture_input;
 pub(crate) mod scroll_bar;

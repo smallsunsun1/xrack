@@ -76,7 +76,7 @@ impl<C: Component> Application<C> {
                        state: &mut WindowState,
                        base,
                        input: &Interaction| {
-            session.prepare_component(
+            let frame = session.prepare_component(
                 component,
                 base,
                 input,
@@ -86,7 +86,9 @@ impl<C: Component> Application<C> {
                         .renderer
                         .prepare_scene_recycling(component, base, viewport, input, previous)
                 },
-            )
+            );
+            state.renderer.use_prepared_frame(&frame);
+            frame
         };
         let mut frame = prepare(&self.component, &mut self.session, state, base, &self.input);
         let (mut scene, mut layout) = frame.parts();

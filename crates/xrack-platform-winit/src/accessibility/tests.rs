@@ -416,7 +416,7 @@ fn sparse_table_cells_keep_accessible_routes_when_dense_positions_change() {
         matches!(projection.route(last), Some(Route::Element { target, .. })
         if target.path == [0, 0, 11])
     );
-    let cells = &mut Rc::make_mut(&mut scene).children_mut()[0].children_mut()[0];
+    let cells = Rc::make_mut(&mut scene).stored_at_mut(&[0, 0]).unwrap();
     project(cells, &[0, 1, 11]);
     let frame = Rc::new(layout(&scene, viewport, &mut Text));
     let update = projection
@@ -435,7 +435,7 @@ fn sparse_table_cells_keep_accessible_routes_when_dense_positions_change() {
         .unwrap()
         .columns_mut()[0]
         .write_input("visible", false);
-    let cells = &mut table.children_mut()[0].children_mut()[0];
+    let cells = table.stored_at_mut(&[0, 0]).unwrap();
     project(cells, &[1, 11]);
     let frame = Rc::new(layout(&scene, viewport, &mut Text));
     let update = projection
@@ -5472,9 +5472,9 @@ fn menu_popup_exposes_nested_items_and_rejects_replaced_rows() {
     let Some(Route::MenuEntry { entry, .. }) = tree.route(png) else {
         panic!("command route");
     };
-    let replacement = &mut Rc::make_mut(&mut scene).children_mut()[0].children_mut()[0]
-        .children_mut()[1]
-        .children_mut()[0];
+    let replacement = Rc::make_mut(&mut scene)
+        .stored_at_mut(&[0, 0, 1, 0])
+        .unwrap();
     replacement.write_input("text", "JPEG");
     assert!(
         input

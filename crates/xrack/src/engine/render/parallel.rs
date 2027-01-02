@@ -76,7 +76,7 @@ impl RenderWorld {
                 batches: self.batches().count(),
                 ..Default::default()
             }),
-            Projection::Changed(delta) => self.apply_delta(w, time, 1., delta),
+            Projection::Changed(delta) => self.apply_delta(w, time, 1., delta, limits),
             Projection::Full(full) => self.publish(w, full, limits),
         }
     }

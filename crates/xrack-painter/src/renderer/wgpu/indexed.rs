@@ -58,7 +58,7 @@ impl IndexedMesh {
 
     pub fn new(
         vertices: impl ExactSizeIterator<Item = ([f32; 2], [f32; 2], Color)>,
-        indices: &[u32],
+        indices: std::sync::Arc<Vec<u32>>,
     ) -> Option<Self> {
         let mut bounds = Bounds::from_points([]);
         let geometry = FrozenMesh::indexed(
@@ -84,7 +84,7 @@ impl IndexedMesh {
         &self,
         vertex_count: usize,
         vertex_edits: &[std::ops::Range<usize>],
-        indices: &[u32],
+        indices: std::sync::Arc<Vec<u32>>,
         index_edits: &[std::ops::Range<usize>],
         vertex: impl FnMut(usize) -> ([f32; 2], [f32; 2], Color),
     ) -> Option<Self> {
@@ -194,9 +194,9 @@ mod tests {
     #[test]
     fn patched_bounds_match_full_repacking_after_expansion_and_contraction() {
         let mut points = [[4., 3.], [6., 4.], [5., 8.], [8., 7.]];
-        let indices = [0, 1, 2, 2, 1, 3];
+        let indices = std::sync::Arc::new(vec![0, 1, 2, 2, 1, 3]);
         let vertex = |pos| (pos, [0.; 2], Color::rgba(1, 2, 3, 255));
-        let mut mesh = IndexedMesh::new(points.into_iter().map(vertex), &indices).unwrap();
+        let mut mesh = IndexedMesh::new(points.into_iter().map(vertex), indices.clone()).unwrap();
         for (index, next) in [
             (0, [0., 0.]),
             (2, [9., 12.]),
@@ -210,12 +210,12 @@ mod tests {
                 .patched(
                     points.len(),
                     std::slice::from_ref(&(index..index + 1)),
-                    &indices,
+                    indices.clone(),
                     &[],
                     |i| vertex(points[i]),
                 )
                 .unwrap();
-            let fresh = IndexedMesh::new(points.into_iter().map(vertex), &indices).unwrap();
+            let fresh = IndexedMesh::new(points.into_iter().map(vertex), indices.clone()).unwrap();
             assert_eq!(mesh.bounds, fresh.bounds);
         }
     }

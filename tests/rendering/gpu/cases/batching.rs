@@ -1110,7 +1110,7 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
     ] {
         if edited {
             scene.children_mut()[0].children_mut()[67].children_mut()[0] = templates[0].clone();
-            let image = &mut scene.children_mut()[0].children_mut()[67].children_mut()[0];
+            let image = scene.stored_at_mut(&[0, 67, 0]).unwrap();
             image.remove_input("x");
             image.remove_input("y");
         }
@@ -1295,7 +1295,7 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
     }
 
     for (offset, underneath) in [(28.0, false), (29.0, false), (30.0, true), (31.0, true)] {
-        let title = &mut scene.children_mut()[0].children_mut()[3];
+        let title = scene.stored_at_mut(&[0, 3]).unwrap();
         title.write_input("text", format!("Images {offset}"));
         title.write_input("z", if underneath { -0.5_f64 } else { 2.0 });
         assert!(scroll_input.accessibility_scroll_to(
@@ -1543,7 +1543,7 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
         (0.75, 12.0, -1.0),
         (0.65, 1.0, 0.0),
     ] {
-        let status = &mut scene.children_mut()[0].children_mut()[0];
+        let status = scene.stored_at_mut(&[0, 0]).unwrap();
         status.write_inputs([
             ("y", Length(y).into()),
             ("z", z.into()),
@@ -1582,7 +1582,7 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
             xrack_runtime::LayoutDirection::LeftToRight,
             xrack_runtime::LayoutDirection::RightToLeft,
         ] {
-            let status = &mut scene.children_mut()[0].children_mut()[0];
+            let status = scene.stored_at_mut(&[0, 0]).unwrap();
             status.write_input("layout-direction", direction);
             status.write_input("progress", 44.125_f64 / 104.0);
             for _ in 0..3 {
@@ -1631,7 +1631,7 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
             );
         }
     }
-    let status = &mut scene.children_mut()[0].children_mut()[0];
+    let status = scene.stored_at_mut(&[0, 0]).unwrap();
     status.write_input("indeterminate", false);
     status.write_input("progress", 0.02_f64);
     let actual = optimized.snapshot(&scene, 256, 224, 2.0, &input)?;

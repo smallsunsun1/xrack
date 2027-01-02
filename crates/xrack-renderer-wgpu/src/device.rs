@@ -491,6 +491,7 @@ impl Renderer {
             scene_generation: 0,
             inspect_scene: false,
             scene_changes: Default::default(),
+            scene_delta: Default::default(),
             inline_target: None,
             window_damage: Default::default(),
             viewport_blit: Default::default(),

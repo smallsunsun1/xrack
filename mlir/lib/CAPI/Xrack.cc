@@ -130,3 +130,11 @@ extern "C" bool xrackMlirParseFloatLiteral(MlirStringRef spelling,
 extern "C" void xrackMlirAddPipeline(MlirPassManager manager) {
   xrack::dialect::buildPipeline(*unwrap(manager));
 }
+
+extern "C" void xrackMlirAddComponentPipeline(MlirPassManager manager) {
+  xrack::dialect::buildComponentPipeline(*unwrap(manager));
+}
+
+extern "C" void xrackMlirAddPlanningPipeline(MlirPassManager manager) {
+  xrack::dialect::buildPlanningPipeline(*unwrap(manager));
+}

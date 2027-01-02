@@ -46,8 +46,8 @@ void buildLoopPlanning(OpPassManager &passes) {
   passes.addPass(createXrHoistGameInvariants());
 }
 
-// Plan effects and caches before hoisting repeat expressions.
-void buildVisualPlanning(OpPassManager &passes) {
+// Local hints depend on the component's own expressions and static layout.
+void buildLocalVisualPlanning(OpPassManager &passes) {
   passes.addPass(createXrRemoveUnusedProperties());
   passes.addPass(createXrSpecializeHiddenVisuals());
 
@@ -62,6 +62,10 @@ void buildVisualPlanning(OpPassManager &passes) {
   passes.addPass(createXrPlanRepeatRows());
   passes.addPass(createXrCacheStaticSubtrees());
   passes.addPass(createXrSpecializeStaticRepeats());
+}
+
+// Shared subtree group numbers depend on module traversal order.
+void buildSharedVisualPlanning(OpPassManager &passes) {
   passes.addPass(createXrShareStaticSubtrees());
 
   passes.addPass(createXrHoistRepeatInvariants());
@@ -78,12 +82,23 @@ void buildCleanup(OpPassManager &passes) {
 
 } // namespace
 
-void buildPipeline(OpPassManager &passes) {
+// This prefix reads only the component being rewritten and record schemas.
+// Keep module-wide plans and any new cross-component analyses in the suffix.
+void buildComponentPipeline(OpPassManager &passes) {
   buildEarlySimplification(passes);
   buildGameSpecialization(passes);
   buildStateSimplification(passes);
   buildLoopPlanning(passes);
-  buildVisualPlanning(passes);
+  buildLocalVisualPlanning(passes);
+}
+
+void buildPlanningPipeline(OpPassManager &passes) {
+  buildSharedVisualPlanning(passes);
   buildCleanup(passes);
+}
+
+void buildPipeline(OpPassManager &passes) {
+  buildComponentPipeline(passes);
+  buildPlanningPipeline(passes);
 }
 } // namespace xrack::dialect

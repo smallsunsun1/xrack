@@ -300,6 +300,84 @@ fn ecs_to_gpu_sparse_frames_unified_hit_order_and_resource_release() -> TestResu
 }
 
 #[test]
+fn resident_suffix_edits_preserve_order_and_reject_the_entire_invalid_patch() -> TestResult {
+    let mut app = GameApp::new(DT)?;
+    let mut render = xrack::engine::RenderWorld::default();
+    register(&mut render, "engine/resident-suffix", 8)?;
+    let first = app.world.spawn((model(), RenderStyle::default()));
+    let middle = app.world.spawn((model(),));
+    let tail = app.world.spawn((model(),));
+    let limits = MemoryLimits::default();
+    let initial = render.extract(&app.world, app.time(), 1., limits)?;
+    assert_eq!((initial.visible, initial.batches), (3, 1));
+    let stable = render.slot(first);
+    let last = render.slot(tail);
+    let memory = render.reservation();
+    let prior = *render.projected_actor(first).unwrap();
+    app.world.get_mut::<RenderStyle>(first).unwrap().tint = [0.25, 0.5, 0.75];
+    app.world.despawn(tail);
+    let replacement = app.world.spawn((model(), RenderStyle::default()));
+    let small = MemoryLimits {
+        gpu_bytes: 0,
+        ..limits
+    };
+    assert!(render.extract(&app.world, app.time(), 1., small).is_err());
+    assert_eq!(render.slot(tail), last);
+    assert_eq!(render.slot(replacement), None);
+    assert_eq!(render.projected_actor(first), Some(&prior));
+    app.world
+        .get_mut::<RenderStyle>(replacement)
+        .unwrap()
+        .binding
+        .mesh = u32::MAX;
+    assert!(render.extract(&app.world, app.time(), 1., limits).is_err());
+    assert_eq!(render.projected_actor(first), Some(&prior));
+    assert_eq!(render.slot(tail), last);
+    app.world
+        .get_mut::<RenderStyle>(replacement)
+        .unwrap()
+        .binding
+        .mesh = 0;
+    let mixed = render.extract(&app.world, app.time(), 1., limits)?;
+    assert!(!mixed.reconciled);
+    assert_eq!(
+        (
+            mixed.inspected,
+            mixed.updated,
+            mixed.inserted,
+            mixed.removed
+        ),
+        (3, 1, 1, 1)
+    );
+    assert_eq!(render.slot(tail), None);
+    assert_eq!(render.slot(first), stable);
+    assert_eq!(render.slot(replacement), last);
+    assert_eq!(render.reservation(), memory);
+    let extra = app.world.spawn((model(),));
+    let appended = render.extract(&app.world, app.time(), 1., limits)?;
+    assert!(!appended.reconciled);
+    assert_eq!(
+        (appended.inspected, appended.inserted, appended.visible),
+        (1, 1, 4)
+    );
+    assert_eq!(render.batches().next().unwrap().2.actor_count(), 4);
+    app.world.despawn(extra);
+    let shortened = render.extract(&app.world, app.time(), 1., limits)?;
+    assert!(!shortened.reconciled);
+    assert_eq!(
+        (shortened.inspected, shortened.removed, shortened.visible),
+        (1, 1, 3)
+    );
+    assert_eq!(render.batches().next().unwrap().2.actor_count(), 3);
+    app.world.despawn(middle);
+    let reordered = render.extract(&app.world, app.time(), 1., limits)?;
+    assert!(reordered.reconciled);
+    assert_eq!(render.slot(replacement).unwrap().row, 1);
+    assert_eq!(render.slot(first), stable);
+    Ok(())
+}
+
+#[test]
 fn render_projection_handles_one_hundred_thousand_entities_and_sparse_mutation() -> TestResult {
     projection_fixtures::dense_projection()?;
     Ok(())

@@ -164,3 +164,29 @@ export component AccessProbe inherits Window {
     out property <length> viewport-width <- root.content-width;
     out property <length> viewport-height <- root.content-height;
 }
+
+export component FormulaMeter inherits Window {
+    in-out property <int> distance: 1;
+    in-out property <int> other: 1;
+    in-out property <bool> primary: true;
+    out property <bool> ready <- (root.primary ? root.distance : root.other) >= 10;
+    out property <string> status <- root.ready ? "ready" : "waiting";
+    Text { text <- root.status; }
+}
+
+global FormulaSource {
+    in-out property <int> count: 0;
+    callback advance();
+    advance => { root.count += 1; }
+}
+
+global FormulaStatus {
+    out property <bool> available <- FormulaSource.count >= 2;
+}
+
+export component GlobalFormulaMeter inherits Window {
+    out property <bool> ready <- FormulaStatus.available;
+    callback advance();
+    advance => { FormulaSource.advance(); }
+    Text { text <- root.ready ? "ready" : "waiting"; }
+}

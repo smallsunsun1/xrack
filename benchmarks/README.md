@@ -10,6 +10,15 @@ Run `bazel run -c opt //benchmarks:layout_subtree_benchmark -- 101 --batch-edits
 
 Run `bazel run -c opt //benchmarks:layout_subtree_benchmark -- 101 --item-views` to measure edits with a retained previous scene. The table cases compare 16 and 4096 columns with 10,000 model rows. They check the measurement and paint decisions and verify that the column definitions remain shared. The path cases edit a leaf at depths 8, 32 and 64 and include the cost of releasing the previous snapshot. Times are per update and exclude drawing.
 
+Run `bazel run -c opt //benchmarks:layout_subtree_benchmark -- 151 --incremental`
+to time a single retained edit at 128 to 65,536 siblings, anchors, grid
+tracks, a transformed group, independent vertex and index updates, and
+equal versus changing formula results. The CSV reports nanoseconds per
+update after warmup. The geometry cases compare their final layout against
+a fresh solve. For the upload and pixel checks run
+`bazel test -c opt //benchmarks:traffic_gpu_test //tests:window_damage_test`
+with a real adapter.
+
 For per-stage offscreen timings, run
 `bazel run --config=fast-ui //benchmarks:frame_regions_bench`.
 The three cases move 20 of 800 sprites, move a HUD over a stationary world,

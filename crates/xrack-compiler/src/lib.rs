@@ -7,6 +7,7 @@ use std::{
 
 pub mod aot;
 mod error;
+mod incremental;
 mod mobile_bindings;
 mod modules;
 mod package;
@@ -111,10 +112,11 @@ pub fn prepare_preview_with_ui_modules(
 }
 
 /// Frontend snapshots and verified bytecode can move to the watcher thread.
-/// Only the native AOT worker keeps raw MLIR operations between requests.
+/// Raw operations are private to the active session on the compiling thread.
 pub struct CompilerSession<Backend = ()> {
     frontend: ir::FrontendSession,
     optimized: Option<mlir::OptimizationCache>,
+    stages: incremental::Stages,
     backend: Backend,
 }
 
@@ -123,6 +125,7 @@ impl<Backend: Default> Default for CompilerSession<Backend> {
         Self {
             frontend: ir::FrontendSession::default(),
             optimized: Some(mlir::OptimizationCache::default()),
+            stages: incremental::Stages::default(),
             backend: Backend::default(),
         }
     }
@@ -134,6 +137,7 @@ impl<Backend: Default> CompilerSession<Backend> {
         Self {
             frontend: ir::FrontendSession::single_use(),
             optimized: None,
+            stages: incremental::Stages::default(),
             backend: Backend::default(),
         }
     }
@@ -142,6 +146,14 @@ impl<Backend: Default> CompilerSession<Backend> {
 impl<Backend> CompilerSession<Backend> {
     pub fn frontend(&self) -> &ir::FrontendSession {
         &self.frontend
+    }
+
+    pub fn reused_lowering(&self) -> &BTreeSet<String> {
+        &self.stages.lowered
+    }
+
+    pub fn reused_component_passes(&self) -> &BTreeSet<String> {
+        &self.stages.passes
     }
 
     pub fn reused_optimization(&self) -> bool {
@@ -157,12 +169,13 @@ fn prepare_resolved(
     declared_assets: Option<&[PathBuf]>,
     buffers: &BTreeMap<PathBuf, String>,
     optimized: Option<&mut mlir::OptimizationCache>,
+    stages: &mut incremental::Stages,
 ) -> Result<(mlir::Module, PreparedSourceResources), CompilerError> {
     // Translation catalogs and text assets are refreshed before considering
     // a hit. Identical syntax does not imply identical resource contents.
     xrack_resources::prepare_module_with(raw, entry, declared_assets, buffers, |module| {
         match optimized {
-            Some(cache) => cache.optimize(module),
+            Some(cache) => stages.optimize(cache, module),
             None => module.optimize(),
         }
     })
@@ -188,9 +201,7 @@ impl PreviewCompiler {
         buffers: BTreeMap<PathBuf, String>,
         ui_modules: Option<&Path>,
     ) -> Result<PreviewModule, CompilerError> {
-        if let Some(cache) = &mut self.optimized {
-            cache.reset_hit();
-        }
+        self.stages.begin(self.optimized.as_mut());
         let modules::PreviewSources {
             document: doc,
             mut inputs,
@@ -224,14 +235,14 @@ impl PreviewCompiler {
             .frontend
             .analyze(&doc)
             .map_err(|diagnostics| frontend_error(filename, diagnostics))?;
-        let raw = mlir::lower_checked(&checked, filename)
-            .map_err(|diagnostics| frontend_error(filename, diagnostics))?;
+        let raw = self.stages.lower(&checked, filename)?;
         let (module, translations) = prepare_resolved(
             raw,
             Path::new(filename),
             None,
             &buffers,
             self.optimized.as_mut(),
+            &mut self.stages,
         )?;
         inputs.insert(filename.into());
         inputs.extend(translations.inputs.iter().cloned());

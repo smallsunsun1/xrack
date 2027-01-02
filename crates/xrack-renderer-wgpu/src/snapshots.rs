@@ -78,6 +78,27 @@ impl Renderer {
         )
     }
 
+    /// Capture a layout result with its original scene and checked change set.
+    /// The snapshot owns its layout, as do snapshots made from separate parts.
+    pub fn snapshot_prepared_frame(
+        &mut self,
+        prepared: &xrack_layout::PreparedFrame,
+        width: u32,
+        height: u32,
+        scale: f32,
+        input: &Interaction,
+    ) -> Result<Snapshot, String> {
+        self.use_prepared_frame(prepared);
+        self.snapshot_prepared(
+            prepared.scene(),
+            prepared.layout().as_ref().clone(),
+            width,
+            height,
+            scale,
+            input,
+        )
+    }
+
     /// Capture the same prepared scene and layout used for input hit testing.
     pub fn snapshot_prepared(
         &mut self,
@@ -88,7 +109,7 @@ impl Renderer {
         scale: f32,
         input: &Interaction,
     ) -> Result<Snapshot, String> {
-        self.snapshot_prepared_frame(scene, layout, [width, height], scale, input, None)
+        self.snapshot_prepared_parts(scene, layout, [width, height], scale, input, None)
     }
 
     /// Capture a prepared preview frame with its current stack slides.
@@ -101,10 +122,10 @@ impl Renderer {
         input: &Interaction,
         transitions: &StackTransitions,
     ) -> Result<Snapshot, String> {
-        self.snapshot_prepared_frame(scene, layout, size, scale, input, Some(transitions))
+        self.snapshot_prepared_parts(scene, layout, size, scale, input, Some(transitions))
     }
 
-    fn snapshot_prepared_frame(
+    fn snapshot_prepared_parts(
         &mut self,
         scene: &Node,
         layout: LayoutNode,

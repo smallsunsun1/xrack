@@ -55,6 +55,9 @@ impl NodeCache {
             Some(Id::PRELOAD_MODEL | Id::PRELOAD_MESHES | Id::PRELOAD_TEXTURES) => {
                 self.invalidate_features()
             }
+            Some(id) if id.layout_class() == Some(xrack_syntax::property::LayoutClass::Anchor) => {
+                self.invalidate_features()
+            }
             Some(id)
                 if self.scene_features.get().is_some()
                     && crate::items::affects_features(kind, id) =>
@@ -106,7 +109,7 @@ impl Node {
         self.has_shared_storage() && !self.contains_scene_feature(feature)
     }
 
-    fn scene_features(&self) -> u32 {
+    pub(super) fn scene_features(&self) -> u32 {
         // A clone retains the same snapshot even for non-frozen nodes.
         // Edits clear these bits along the affected path.
         *self
@@ -159,6 +162,9 @@ impl Node {
         {
             features |= ScenePreload as u32;
         }
+        if self.properties.has_anchors() {
+            features |= Anchor as u32;
+        }
         if is_window_overlay(self.kind) {
             features |= WindowOverlay as u32;
         }
@@ -186,9 +192,7 @@ impl Node {
         {
             features |= GeometryObservation as u32;
         }
-        self.children.iter().fold(features, |features, child| {
-            features | child.scene_features()
-        })
+        features | self.children.features()
     }
 
     /// Visual opacity has no effect on layout, focus or hit testing.

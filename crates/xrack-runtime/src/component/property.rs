@@ -136,10 +136,10 @@ impl ReadWatch {
             return;
         };
         entry.insert(Rc::downgrade(node));
-        if node.dirty.get() {
+        if node.dirty.get() && !node.pending.get() {
             return;
         }
-        // Clean bindings may reuse their value without reading their inputs again.
+        // Clean or conditionally invalidated bindings may reuse their value without reading their inputs again.
         let mut pending: Vec<_> = node
             .sources
             .borrow()
@@ -150,7 +150,7 @@ impl ReadWatch {
         while let Some(node) = pending.pop() {
             if let Entry::Vacant(source) = sources.entry(Rc::as_ptr(&node)) {
                 source.insert(Rc::downgrade(&node));
-                if !node.dirty.get() {
+                if !node.dirty.get() || node.pending.get() {
                     pending.extend(
                         node.sources
                             .borrow()
@@ -392,9 +392,26 @@ impl DependencySources {
 
 // A tracker is a leaf, so its wake-up function can share the space normally
 // used by the reverse links. Ordinary properties do not allocate a callback.
+type Links = Vec<Weak<DependencyNode>>;
 enum Dependents {
-    Bindings(Vec<Weak<DependencyNode>>),
+    Bindings(Links),
+    Formula(Box<Formula>),
     Wake(Box<dyn Fn()>),
+}
+
+struct Formula {
+    links: Links,
+    refresh: Rc<dyn Fn()>,
+}
+
+impl Dependents {
+    fn links_mut(&mut self) -> Option<&mut Links> {
+        match self {
+            Self::Bindings(links) => Some(links),
+            Self::Formula(formula) => Some(&mut formula.links),
+            Self::Wake(_) => None,
+        }
+    }
 }
 
 impl Default for Dependents {
@@ -407,7 +424,11 @@ impl Default for Dependents {
 struct DependencyNode {
     label: OnceCell<std::borrow::Cow<'static, str>>,
     changes_only: bool,
+    formula: bool,
     dirty: Cell<bool>,
+    // A formula further upstream may still yield its previous result.
+    pending: Cell<bool>,
+    validating: Cell<bool>,
     evaluating: Cell<bool>,
     sources: RefCell<DependencySources>,
     dependents: RefCell<Dependents>,
@@ -417,6 +438,23 @@ impl DependencyNode {
     fn track(self: &Rc<Self>) -> ReadMode {
         EVALUATING.with(|current| {
             let current = current.borrow();
+            if current.paint.is_none()
+                && current.projections.is_empty()
+                && current.watches.is_empty()
+            {
+                let Some(binding) = current.binding.as_ref() else {
+                    return ReadMode::Normal;
+                };
+                let mut sources = binding.sources.borrow_mut();
+                if sources
+                    .nodes
+                    .get(sources.observed)
+                    .is_some_and(|node| node.as_ptr() == Rc::as_ptr(self))
+                {
+                    sources.observed += 1;
+                    return ReadMode::Normal;
+                }
+            }
             let mode = if current.projections.is_empty() {
                 ReadMode::Normal
             } else if current
@@ -467,7 +505,7 @@ impl DependencyNode {
                     )
                 }
             };
-            if install && let Dependents::Bindings(links) = &mut *self.dependents.borrow_mut() {
+            if install && let Some(links) = self.dependents.borrow_mut().links_mut() {
                 links.push(Rc::downgrade(binding));
             }
             mode
@@ -475,6 +513,9 @@ impl DependencyNode {
     }
 
     fn detach(&self) {
+        if self.sources.borrow().nodes.is_empty() {
+            return;
+        }
         self.unlink_sources(self.sources.take().nodes);
     }
 
@@ -482,7 +523,7 @@ impl DependencyNode {
         let address = self as *const Self;
         for source in sources {
             if let Some(source) = source.upgrade()
-                && let Dependents::Bindings(links) = &mut *source.dependents.borrow_mut()
+                && let Some(links) = source.dependents.borrow_mut().links_mut()
             {
                 links.retain(|binding| binding.as_ptr() != address);
             }
@@ -499,6 +540,7 @@ impl DependencyNode {
         let mut downstream = self.dependents.borrow_mut();
         let links = match &mut *downstream {
             Dependents::Bindings(links) => links,
+            Dependents::Formula(formula) => &mut formula.links,
             Dependents::Wake(wake) => {
                 if invalidate {
                     wake();
@@ -537,33 +579,181 @@ impl DependencyNode {
     }
 
     fn invalidate_dependents(&self) {
-        // A changed property usually has one consumer. Keep the top of
-        // the existing LIFO walk inline, allocating only on fan-out.
-        let mut next = None;
-        let mut pending = Vec::new();
-        let enqueue = |next: &mut Option<Rc<Self>>, pending: &mut Vec<Rc<Self>>, node: Rc<Self>| {
-            if let Some(prev) = next.replace(node) {
-                pending.push(prev);
-            }
-        };
-        self.push_dependents(|n| enqueue(&mut next, &mut pending, n), false);
-        while let Some(binding) = next.take() {
-            next = pending.pop();
-            if !binding.dirty.replace(true) {
-                if let Some(name) = binding.label.get() {
-                    crate::update_profile::record(
-                        "invalidate",
-                        name,
-                        self.label.get().map(|n| n.as_ref()),
-                    );
+        self.propagate(false);
+    }
+
+    /// A direct write can supersede an earlier conditional invalidation.
+    /// Already scheduled trackers receive just one wake per evaluation.
+    #[inline]
+    fn invalidate_from(&self, cause: &Self, conditional: bool) -> Option<(bool, bool)> {
+        let conditional = conditional && !self.evaluating.get() && !self.validating.get();
+        let fresh = !self.dirty.replace(true);
+        if !fresh && (conditional || !self.pending.get()) {
+            return None;
+        }
+        self.pending.set(conditional);
+        if fresh && let Some(name) = self.label.get() {
+            crate::update_profile::record(
+                "invalidate",
+                name,
+                cause.label.get().map(|n| n.as_ref()),
+            );
+        }
+        (fresh || !self.formula).then_some((conditional || self.formula, fresh))
+    }
+
+    fn propagate(&self, mut resolved: bool) {
+        // A single chain needs no pending queue or link compaction. At the
+        // first branch switch to the iterative LIFO walk, keeping wake order.
+        let mut source = self;
+        let mut current;
+        let mut conditional = false;
+        let mut wake = false;
+        loop {
+            let next = {
+                let downstream = source.dependents.borrow();
+                let links = match &*downstream {
+                    Dependents::Bindings(links) => links,
+                    Dependents::Formula(formula) => &formula.links,
+                    Dependents::Wake(callback) => {
+                        if wake {
+                            callback();
+                        }
+                        return;
+                    }
+                };
+                match links.as_slice() {
+                    [] => return,
+                    [only] => only.upgrade(),
+                    _ => None,
                 }
-                binding.push_dependents(|n| enqueue(&mut next, &mut pending, n), true);
+            };
+            let Some(next) = next else {
+                return self.propagate_branch(source, resolved, conditional, wake);
+            };
+            if next.evaluating.get()
+                && (resolved || !next.observes_source(std::ptr::from_ref(source)))
+            {
+                return;
+            }
+            let Some(flags) = next.invalidate_from(self, conditional) else {
+                return;
+            };
+            (conditional, wake) = flags;
+            resolved = false;
+            current = next;
+            source = &current;
+        }
+    }
+
+    fn propagate_branch(&self, source: &Self, resolved: bool, conditional: bool, wake: bool) {
+        let mut pending = Vec::new();
+        source.push_dependents(
+            |node| {
+                // A binding currently reading a revalidated result consumes
+                // its new value directly. A write inside it still invalidates it.
+                if !resolved || !node.evaluating.get() {
+                    pending.push((node, conditional));
+                }
+            },
+            wake,
+        );
+        while let Some((binding, conditional)) = pending.pop() {
+            if let Some((conditional, wake)) = binding.invalidate_from(self, conditional) {
+                binding.push_dependents(|n| pending.push((n, conditional)), wake);
             }
         }
     }
 
+    fn validate(&self, depth: usize, refresh: bool) {
+        if !self.pending.get() {
+            return;
+        }
+        // Never evaluate on a write, in a projected stack frame, or through a
+        // partially evaluated branch. A deep chain can always recompute.
+        if depth == 64 || self.validating.replace(true) {
+            if !refresh {
+                return;
+            }
+            self.pending.set(false);
+            self.propagate(true);
+            return;
+        }
+        struct Restore<'a>(&'a Cell<bool>);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _restore = Restore(&self.validating);
+        let count = self.sources.borrow().active_nodes().len();
+        for i in 0..count {
+            let source = self
+                .sources
+                .borrow()
+                .active_nodes()
+                .get(i)
+                .and_then(Weak::upgrade);
+            let Some(source) = source else { continue };
+            if !source.dirty.get() || (!source.pending.get() && !source.formula) {
+                continue;
+            }
+            if source.pending.get() {
+                source.validate(depth + 1, refresh);
+            }
+            // Observer and diagnostic queries are side effect free. They
+            // may retire proven hits, but cannot evaluate a host expression.
+            if !refresh && source.dirty.get() {
+                return;
+            }
+            if source.dirty.get() && source.formula && !source.evaluating.get() {
+                source.refresh_formula();
+            }
+            if !self.pending.get() {
+                return;
+            }
+            if source.dirty.get() {
+                // A stale owner or failed refresh cannot certify a cache hit.
+                self.pending.set(false);
+                self.propagate(true);
+                return;
+            }
+        }
+        if self.pending.replace(false) {
+            self.dirty.set(false);
+        }
+    }
+
+    fn refresh_formula(&self) {
+        let callback = match &*self.dependents.borrow() {
+            Dependents::Formula(formula) => formula.refresh.clone(),
+            _ => return,
+        };
+        // The caller subscribed to the consumer, not to its transitive sources.
+        struct Restore(Option<Rc<DependencyNode>>, Option<PaintReads>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                EVALUATING.with(|ctx| {
+                    let mut ctx = ctx.borrow_mut();
+                    ctx.binding = self.0.take();
+                    ctx.paint = self.1.take();
+                });
+            }
+        }
+        let _restore = EVALUATING.with(|ctx| {
+            let mut ctx = ctx.borrow_mut();
+            if ctx.binding.is_none() && ctx.paint.is_none() {
+                None
+            } else {
+                Some(Restore(ctx.binding.take(), ctx.paint.take()))
+            }
+        });
+        callback();
+    }
+
     fn evaluate<T>(self: &Rc<Self>, binding: impl FnOnce() -> T) -> T {
         self.sources.borrow_mut().begin_evaluation();
+        self.pending.set(false);
         self.evaluating.set(true);
         self.dirty.set(false);
         let mut evaluation = Evaluation {
@@ -599,8 +789,13 @@ impl Drop for Evaluation<'_> {
         EVALUATING.with(|current| {
             current.borrow_mut().binding = self.previous.take();
         });
-        let stale = self.node.sources.borrow_mut().discard_unread();
-        self.node.unlink_sources(stale);
+        let stale = {
+            let mut sources = self.node.sources.borrow_mut();
+            (sources.observed < sources.nodes.len()).then(|| sources.discard_unread())
+        };
+        if let Some(stale) = stale {
+            self.node.unlink_sources(stale);
+        }
         self.node.evaluating.set(false);
         if !self.completed && !self.node.dirty.replace(true) {
             self.node.notify();
@@ -625,6 +820,9 @@ impl PropertyTracker {
     }
 
     pub fn is_dirty(&self) -> bool {
+        if self.0.pending.get() && EVALUATING.with(|ctx| ctx.borrow().projections.is_empty()) {
+            self.0.validate(0, false);
+        }
         self.0.dirty.get()
     }
 
@@ -641,14 +839,9 @@ pub struct ChangeSignal(Rc<DependencyNode>);
 
 impl ChangeSignal {
     pub(crate) fn changes_only() -> Self {
-        Self(Rc::new(DependencyNode {
-            label: OnceCell::new(),
-            changes_only: true,
-            dirty: Cell::new(false),
-            evaluating: Cell::new(false),
-            sources: RefCell::default(),
-            dependents: RefCell::default(),
-        }))
+        let mut node = DependencyNode::default();
+        node.changes_only = true;
+        Self(Rc::new(node))
     }
 
     pub(crate) fn is_tracking() -> bool {
@@ -998,13 +1191,20 @@ enum Stored<T> {
     Cached(PropertyValue<T>),
 }
 
+// Use the unused pointer slot of an absent supplier for the comparator.
+// Adding a separate enum variant would grow every ordinary property.
+enum Binding<T> {
+    Local(Option<fn(&T, &T) -> bool>),
+    Supplied(Box<dyn Fn() -> T>),
+}
+
 /// Stores an explicit value or a lazily computed binding result.
 ///
 /// The default closure supplied to `get` describes the same binding on each read.
 pub struct Property<T> {
     describe: Option<fn(&T) -> Option<String>>,
     value: RefCell<Stored<T>>,
-    binding: Option<Box<dyn Fn() -> T>>,
+    binding: Binding<T>,
     dependency: Rc<DependencyNode>,
 }
 
@@ -1019,8 +1219,45 @@ impl<T> Property<T> {
         Self {
             describe: None,
             value: RefCell::new(Stored::Unset),
-            binding,
+            binding: binding.map_or(Binding::Local(None), Binding::Supplied),
             dependency: Rc::default(),
+        }
+    }
+
+    /// Share the refresh trampoline across generated getters of the same type.
+    #[doc(hidden)]
+    pub fn formula_for<S: 'static>(
+        owner: &Weak<S>,
+        read: fn(Rc<S>) -> T,
+        same: fn(&T, &T) -> bool,
+    ) -> Self
+    where
+        T: 'static,
+    {
+        let owner = owner.clone();
+        Self::formula(same, move || {
+            if let Some(state) = owner.upgrade() {
+                let _ = read(state);
+            }
+        })
+    }
+
+    /// A lazy, pure formula. The refresh callback must use a weak owner and
+    /// read this same property. It only runs when a downstream cache is read.
+    /// Computed results compare equal using the same rules as explicit writes.
+    pub fn formula(same: fn(&T, &T) -> bool, refresh: impl Fn() + 'static) -> Self {
+        let mut node = DependencyNode::default();
+        node.formula = true;
+        node.dependents
+            .replace(Dependents::Formula(Box::new(Formula {
+                links: Vec::new(),
+                refresh: Rc::new(refresh),
+            })));
+        Self {
+            describe: None,
+            value: RefCell::new(Stored::Unset),
+            binding: Binding::Local(Some(same)),
+            dependency: Rc::new(node),
         }
     }
 
@@ -1075,6 +1312,9 @@ impl<T> Property<T> {
 
     /// Inspect whether a cached binding needs reevaluation without tracking a read.
     pub fn is_dirty(&self) -> bool {
+        if self.dependency.pending.get() {
+            self.dependency.validate(0, false);
+        }
         self.dependency.dirty.get()
     }
 
@@ -1118,6 +1358,7 @@ impl<T> Property<T> {
         }
         let previous = self.value.replace(value);
         self.dependency.detach();
+        self.dependency.pending.set(false);
         self.dependency.dirty.set(true);
         if changed {
             self.dependency.notify();
@@ -1207,8 +1448,8 @@ impl<T: Clone> Property<T> {
     #[doc(hidden)]
     pub fn try_get<E>(&self, default: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         self.try_get_with(true, || match &self.binding {
-            Some(binding) => Ok(binding()),
-            None => default(),
+            Binding::Supplied(binding) => Ok(binding()),
+            _ => default(),
         })
     }
 
@@ -1227,6 +1468,9 @@ impl<T: Clone> Property<T> {
             "cyclic property evaluation"
         );
         let mode = self.dependency.track();
+        if mode == ReadMode::Normal && self.dependency.pending.get() {
+            self.dependency.validate(0, true);
+        }
         if (mode != ReadMode::Projected || matches!(*self.value.borrow(), Stored::Explicit(_)))
             && let Some(value) = self.share_current()
         {
@@ -1237,8 +1481,8 @@ impl<T: Clone> Property<T> {
             return Ok(value);
         }
         let read = || match &self.binding {
-            Some(binding) => Ok(binding()),
-            None => default(),
+            Binding::Supplied(binding) => Ok(binding()),
+            _ => default(),
         };
         if mode != ReadMode::Normal {
             return self.read_projected(read).map(Rc::new);
@@ -1279,8 +1523,8 @@ impl<T: Clone> Property<T> {
     pub(crate) fn get_untracked(&self, default: impl FnOnce() -> T) -> T {
         self.try_get_with(false, || {
             Ok::<_, std::convert::Infallible>(match &self.binding {
-                Some(binding) => binding(),
-                None => default(),
+                Binding::Supplied(binding) => binding(),
+                _ => default(),
             })
         })
         .unwrap_or_else(|error| match error {})
@@ -1296,6 +1540,9 @@ impl<T: Clone> Property<T> {
         } else {
             ReadMode::Normal
         };
+        if mode == ReadMode::Normal && self.dependency.pending.get() {
+            self.dependency.validate(0, true);
+        }
         match &*self.value.borrow() {
             Stored::Explicit(value) => {
                 if let Some(name) = self.dependency.label.get() {
@@ -1348,11 +1595,21 @@ impl<T: Clone> Property<T> {
         if let Some(name) = self.dependency.label.get() {
             crate::update_profile::read(name, "evaluate");
         }
-        self.dependency.evaluate(read).inspect_err(|_| {
+        let value = self.dependency.evaluate(read).inspect_err(|_| {
             if !self.dependency.dirty.replace(true) {
                 self.dependency.notify();
             }
-        })
+        })?;
+        if let Binding::Local(Some(same)) = self.binding {
+            let changed = match &*self.value.borrow() {
+                Stored::Cached(old) => !same(old.value(), &value),
+                _ => false,
+            };
+            if changed || self.dependency.dirty.get() {
+                self.dependency.propagate(true);
+            }
+        }
+        Ok(value)
     }
 }
 
@@ -1360,8 +1617,8 @@ impl<T: Clone, E: Clone> Property<Result<T, E>> {
     fn get_result(&self, default: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         self.try_get_with(true, || {
             match &self.binding {
-                Some(binding) => binding(),
-                None => default(),
+                Binding::Supplied(binding) => binding(),
+                _ => default(),
             }
             .map(Ok)
         })?
@@ -1436,7 +1693,7 @@ impl<T> InputProperty<T> {
     pub fn protect_binding(self) -> Self {
         match self {
             Self::State { .. } => Self::ReadOnly(Box::new(self)),
-            Self::Local(property) if property.binding.is_some() => {
+            Self::Local(property) if matches!(property.binding, Binding::Supplied(_)) => {
                 Self::ReadOnly(Box::new(Self::Local(property)))
             }
             _ => self,
@@ -1573,6 +1830,164 @@ impl<T: PartialEq> InputProperty<T> {
 mod tests {
     use super::*;
 
+    struct Meter {
+        input: Property<i64>,
+        select: Property<bool>,
+        backup: Property<i64>,
+        bucket: Property<i64>,
+        positive: Property<bool>,
+        probes: Cell<usize>,
+    }
+    impl Meter {
+        fn new() -> Rc<Self> {
+            Rc::new_cyclic(|owner: &Weak<Self>| {
+                let weak = owner.clone();
+                let other = owner.clone();
+                Self {
+                    input: Property::default(),
+                    select: Property::default(),
+                    backup: Property::default(),
+                    bucket: Property::formula(i64::eq, move || {
+                        if let Some(meter) = weak.upgrade() {
+                            meter.bucket();
+                        }
+                    }),
+                    positive: Property::formula(bool::eq, move || {
+                        if let Some(meter) = other.upgrade() {
+                            meter.positive();
+                        }
+                    }),
+                    probes: Cell::new(0),
+                }
+            })
+        }
+        fn bucket(&self) -> i64 {
+            self.bucket.get(|| {
+                self.probes.set(self.probes.get() + 1);
+                if self.select.get(|| true) {
+                    self.input.get(|| 1) / 10
+                } else {
+                    self.backup.get(|| 1) / 10
+                }
+            })
+        }
+        fn positive(&self) -> bool {
+            self.positive.get(|| self.bucket() > 0)
+        }
+    }
+
+    #[test]
+    fn equal_formulas_keep_consumers_clean_through_diamonds_and_direct_reads() {
+        let m = Meter::new();
+        let calls = Cell::new(0);
+        let result = Property::default();
+        let read = || {
+            result.get(|| {
+                calls.set(calls.get() + 1);
+                (m.positive(), m.bucket())
+            })
+        };
+        assert_eq!(read(), (false, 0));
+        m.input.set(21);
+        m.input.set(2);
+        assert_eq!(m.probes.get(), 1);
+        assert_eq!(read(), (false, 0));
+        assert_eq!((m.probes.get(), calls.get()), (2, 1));
+        m.input.set(15);
+        assert_eq!(m.bucket(), 1);
+        assert_eq!(read(), (true, 1));
+        assert_eq!(calls.get(), 2);
+        m.input.set(17);
+        assert_eq!(m.bucket(), 1);
+        assert_eq!(read(), (true, 1));
+        assert_eq!(calls.get(), 2);
+        m.input.set(22);
+        assert_eq!(read(), (true, 2));
+        assert_eq!(calls.get(), 3);
+        assert!(!result.is_dirty());
+    }
+
+    #[test]
+    fn equal_results_still_reconcile_sources_and_unconditional_writes_win() {
+        let m = Meter::new();
+        let calls = Cell::new(0);
+        let outside = Property::default();
+        let result = Property::default();
+        let read = || {
+            result.get_shared(|| {
+                calls.set(calls.get() + 1);
+                (m.positive(), outside.get(|| 1))
+            })
+        };
+        let old = read();
+        m.select.set(false);
+        assert!(Rc::ptr_eq(&old, &read()));
+        m.input.set(20);
+        assert!(!result.is_dirty());
+        m.backup.set(12);
+        assert_eq!(*read(), (true, 1));
+        m.backup.set(24);
+        assert_eq!(*read(), (true, 1));
+        assert_eq!(calls.get(), 2);
+        m.backup.set(25);
+        outside.set(2);
+        assert_eq!(*read(), (true, 2));
+        outside.set(3);
+        m.backup.set(27);
+        assert_eq!(*read(), (true, 3));
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn inspecting_dirty_inputs_never_runs_formula_code_or_loses_watches() {
+        let m = Meter::new();
+        let result = Property::default();
+        let outside = Property::default();
+        let read = || result.get(|| (m.bucket(), outside.get(|| 4)));
+        let tracker = PropertyTracker::new(|| {});
+        assert_eq!(tracker.evaluate(read), (0, 4));
+        m.input.set(7);
+        assert!(tracker.is_dirty() && result.is_dirty());
+        assert_eq!(m.probes.get(), 1);
+        watch_reads(|watch| {
+            assert_eq!(read(), (0, 4));
+            assert!(!tracker.is_dirty());
+            assert!(!watch.changed());
+            outside.set(5);
+            assert!(watch.changed());
+        });
+        assert!(tracker.is_dirty());
+        assert_eq!(read(), (0, 5));
+    }
+
+    #[test]
+    fn projected_and_failed_formulas_cannot_commit_speculative_values() {
+        let m = Meter::new();
+        let result = Property::default();
+        let read = || result.get(|| m.positive());
+        assert!(!read());
+        m.input.set(3);
+        assert!(m.input.with_projected_value(22, read));
+        assert!(!read());
+        assert!(!result.is_dirty());
+        let trigger = Property::default();
+        let broken = Property::formula(i64::eq, || {});
+        let consumer = Property::default();
+        let get = || {
+            consumer.try_get(|| {
+                broken.try_get(|| match trigger.get(|| 1) {
+                    0 => Err("failure"),
+                    v => Ok(v),
+                })
+            })
+        };
+        assert_eq!(get(), Ok(1));
+        trigger.set(0);
+        assert_eq!(get(), Err("failure"));
+        trigger.set(5);
+        assert_eq!(get(), Ok(5));
+    }
+
     #[test]
     fn component_services_are_lazy_unique_and_dropped_with_the_owner() {
         let service = ComponentService::<Rc<Cell<u32>>>::default();
@@ -1587,6 +2002,10 @@ mod tests {
 
     #[test]
     fn host_tracker_coalesces_and_replaces_dependencies_without_enlarging_links() {
+        assert_eq!(
+            size_of::<Binding<i64>>(),
+            size_of::<Option<Box<dyn Fn() -> i64>>>()
+        );
         assert_eq!(
             size_of::<RefCell<Dependents>>(),
             size_of::<RefCell<Vec<Weak<DependencyNode>>>>()

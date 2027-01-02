@@ -391,3 +391,82 @@ fn headless_content_geometry_follows_the_viewport_in_both_backends() {
         );
     }
 }
+
+#[test]
+fn equivalent_formulas_reuse_whole_scenes_in_both_hosts() {
+    use std::rc::Rc;
+    let mut native = property_ownership_ui::FormulaMeter::new();
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("property_ownership.xr"),
+        "property_ownership.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let dynamic = Program::from_module(&preview.module)
+        .unwrap()
+        .create("FormulaMeter")
+        .unwrap();
+    let scenes = |native: &property_ownership_ui::FormulaMeter| {
+        [native.render_shared(), dynamic.try_render().unwrap()]
+    };
+    let before = scenes(&native);
+    let same = |left: &[Rc<Node>; 2], right: &[Rc<Node>; 2], equal| {
+        for (path, (a, b)) in ["AOT", "interpreter"]
+            .into_iter()
+            .zip(left.iter().zip(right))
+        {
+            assert_eq!(Rc::ptr_eq(a, b), equal, "{path}");
+        }
+    };
+    native.set_distance(7);
+    dynamic.set("distance", 7_i64.into()).unwrap();
+    same(&before, &scenes(&native), true);
+    native.set_primary(false);
+    dynamic.set("primary", false.into()).unwrap();
+    same(&before, &scenes(&native), true);
+    native.set_distance(12);
+    dynamic.set("distance", 12_i64.into()).unwrap();
+    same(&before, &scenes(&native), true);
+    native.set_other(12);
+    dynamic.set("other", 12_i64.into()).unwrap();
+    assert!(native.get_ready());
+    assert_eq!(dynamic.get("ready"), Ok(true.into()));
+    let after = scenes(&native);
+    same(&before, &after, false);
+    assert_eq!(native.get_status(), "ready");
+    assert_eq!(dynamic.get("status"), Ok("ready".to_owned().into()));
+    native.set_other(14);
+    dynamic.set("other", 14_i64.into()).unwrap();
+    same(&after, &scenes(&native), true);
+}
+
+#[test]
+fn formula_revalidation_recovers_the_correct_global_registry() {
+    use property_ownership_ui::GlobalFormulaMeter;
+    use std::rc::Rc;
+    let mut native = GlobalFormulaMeter::new();
+    let unrelated = GlobalFormulaMeter::new();
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("property_ownership.xr"),
+        "property_ownership.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let mut dynamic = Program::from_module(&preview.module)
+        .unwrap()
+        .create("GlobalFormulaMeter")
+        .unwrap();
+    let mut previous = [native.render_shared(), dynamic.try_render().unwrap()];
+    for step in 1..=4 {
+        native.invoke_advance();
+        dynamic.invoke("advance", &[]).unwrap();
+        let next = [native.render_shared(), dynamic.try_render().unwrap()];
+        for (a, b) in previous.iter().zip(&next) {
+            assert_eq!(Rc::ptr_eq(a, b), step != 2, "step {step}");
+        }
+        assert_eq!(native.get_ready(), step >= 2);
+        assert_eq!(dynamic.get("ready"), Ok((step >= 2).into()));
+        assert!(!unrelated.get_ready());
+        previous = next;
+    }
+}

@@ -67,7 +67,7 @@ impl FillRun {
             indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
         }
         Some(Self {
-            mesh: IndexedMesh::new(vertices.into_iter(), &indices)?,
+            mesh: IndexedMesh::new(vertices.into_iter(), std::sync::Arc::new(indices))?,
             count,
         })
     }

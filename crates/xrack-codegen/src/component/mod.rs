@@ -145,7 +145,18 @@ impl<'a> Generator<'a> {
         self.declare_control_reads(&mut parts)?;
         self.declare_geometry(&mut parts)?;
         self.declare_context(&mut parts, component)?;
-        let scalar_inputs = self.declare_properties(&mut parts, component)?;
+        let global_handle = (component.attribute("global") == Some("true")).then(|| {
+            quote! {
+                __global_context: ::core::option::Option<::std::rc::Rc<__XrGlobals>>,
+            }
+        });
+        let init_handle = global_handle
+            .as_ref()
+            .map(|_| quote!(__global_context: None,));
+        let weak_handle = global_handle
+            .as_ref()
+            .map(|_| quote!(__global_context: __state.__globals.upgrade(),));
+        let scalar_inputs = self.declare_properties(&mut parts, component, weak_handle.as_ref())?;
         self.declare_control_bindings(&mut parts)?;
         self.declare_actions(&mut parts)?;
         self.declare_dialogs(&mut parts)?;
@@ -201,17 +212,6 @@ impl<'a> Generator<'a> {
             }
         });
 
-        let global_handle = (component.attribute("global") == Some("true")).then(|| {
-            quote! {
-                __global_context: ::core::option::Option<::std::rc::Rc<__XrGlobals>>,
-            }
-        });
-        let init_handle = global_handle
-            .as_ref()
-            .map(|_| quote!(__global_context: None,));
-        let weak_handle = global_handle
-            .as_ref()
-            .map(|_| quote!(__global_context: __state.__globals.upgrade(),));
         let constructor = (component.attribute("global") != Some("true")).then(|| {
             quote! {
                 pub fn new() -> Self {

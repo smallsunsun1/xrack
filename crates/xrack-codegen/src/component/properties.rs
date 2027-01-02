@@ -71,6 +71,7 @@ impl<'a> Generator<'a> {
         &self,
         parts: &mut ComponentParts,
         component: OperationRef<'a>,
+        weak_handle: Option<&TokenStream>,
     ) -> Result<TokenStream, String> {
         let mut reads = TokenStream::new();
         let mut writes = TokenStream::new();
@@ -168,7 +169,16 @@ impl<'a> Generator<'a> {
                     }
                 } else {
                     fields.extend(quote!(#field: ::xrack_runtime::Property<#rust_type>,));
-                    defaults.extend(quote!(#field: ::xrack_runtime::Property::<#rust_type>::default().traced(#label,#describe),));
+                    let value = if property.compares_formula_result(&value_type) {
+                        let same = crate::property_equality(Some(&value_type))
+                            .unwrap_or_else(|| quote!(::core::cmp::PartialEq::eq));
+                        quote!(::xrack_runtime::Property::<#rust_type>::formula_for(
+                            __parent, |__state| Self { #weak_handle __state }.#getter(), #same
+                        ))
+                    } else {
+                        quote!(::xrack_runtime::Property::<#rust_type>::default())
+                    };
+                    defaults.extend(quote!(#field: #value.traced(#label,#describe),));
                 }
                 let mut read = quote!(self.__state.#field.get(|| #expression));
                 shared_read = quote!(self.__state.#field.get_shared(|| #expression));

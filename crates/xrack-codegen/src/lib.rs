@@ -184,15 +184,24 @@ fn field_access<'a>(path: impl IntoIterator<Item = &'a str>) -> TokenStream {
     quote!(#(.#fields)*)
 }
 
-fn write_cached_property(field: &Ident, value: &TokenStream, ty: Option<&Type>) -> TokenStream {
-    let same = match ty {
-        Some(Type::Float) => quote!(::xrack_runtime::same_float_bits),
+fn property_equality(ty: Option<&Type>) -> Option<TokenStream> {
+    match ty {
+        Some(Type::Float) => Some(quote!(::xrack_runtime::same_float_bits)),
         Some(Type::Length | Type::Percent) => {
-            quote!(|left, right| ::xrack_runtime::same_float_bits(&left.0, &right.0))
+            Some(quote!(|left, right| ::xrack_runtime::same_float_bits(
+                &left.0, &right.0
+            )))
         }
-        _ => return quote!(self.__state.#field.set_if_changed(#value);),
-    };
-    quote!(self.__state.#field.set_if_changed_by(#value, #same);)
+        _ => None,
+    }
+}
+
+fn write_cached_property(field: &Ident, value: &TokenStream, ty: Option<&Type>) -> TokenStream {
+    if let Some(same) = property_equality(ty) {
+        quote!(self.__state.#field.set_if_changed_by(#value, #same);)
+    } else {
+        quote!(self.__state.#field.set_if_changed(#value);)
+    }
 }
 
 fn owner<'m>(op: OperationRef<'m>) -> &'m str {

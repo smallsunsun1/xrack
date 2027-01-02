@@ -181,7 +181,7 @@ fn batch(method: Update, groups: usize, leaves: usize, count: usize) {
             }),
         }
         let frame = frames.prepare(Rc::new(scene.clone()), size, &input, &mut resolve);
-        let changes = index.synchronize(frame.scene(), 1);
+        let changes = index.synchronize_delta(frame.scene(), 1, frame.scene_delta());
         black_box(frame.item_at(&[0, 0]));
         let elapsed = start.elapsed().as_nanos();
         assert_eq!((changes.paint, changes.measure), (CHANGED, 0));
@@ -378,6 +378,9 @@ fn main() {
         .and_then(|arg| arg.parse::<usize>().ok())
         .unwrap_or(31)
         .max(1);
+    if std::env::args().any(|arg| arg == "--incremental") {
+        return incremental(count);
+    }
     if std::env::args().any(|arg| arg == "--item-views") {
         return item_views(count);
     }
@@ -395,5 +398,213 @@ fn main() {
         for (g, r) in [(100, 99), (80, 127), (80, 128), (50, 199)] {
             run(k, g, r, count);
         }
+    }
+}
+
+// Each sample retains the previous version until after the edit. This
+// exercises the COW cost paid by a frame still held by a renderer.
+fn incremental(count: usize) {
+    println!("workload,items,p50_ns,p95_ns");
+    for n in [128, 1024, 10_000, 65_536] {
+        let mut tree = Node::builder(ItemKind::Window, None)
+            .children((0..n).map(|_| {
+                let mut child = Node::builder(ItemKind::Rectangle, None)
+                    .input(PropertyId::WIDTH, Length(8.))
+                    .input(PropertyId::HEIGHT, Length(8.))
+                    .input(PropertyId::BACKGROUND, Color(0x102030ff))
+                    .build();
+                child.mark_paint_only_background();
+                child
+            }))
+            .build()
+            .into_shared();
+        let size = Size::new(600., 320.);
+        let input = Interaction::default();
+        let mut text = Metrics::default();
+        let mut rows = RowLayoutCache::default();
+        let mut frames = FrameCache::default();
+        let mut resolve = |scene: Rc<Node>| {
+            let layout = layout_with_input_cached(&scene, size, &mut text, &input, &mut rows);
+            (scene, layout)
+        };
+        let mut previous = frames.prepare(Rc::new(tree.clone()), size, &input, &mut resolve);
+        let mut index = SceneIndex::default();
+        index.synchronize(&tree, 1);
+        let (p50, p95) = time_snapshot(count, 1, |tick| {
+            let color = Color(0x102031ffu32.wrapping_add((tick as u32) << 8));
+            let slot = tick.wrapping_mul(997) % n;
+            tree.edit(|root| {
+                root.child(slot, |child| {
+                    child.write_input(PropertyId::BACKGROUND, color)
+                })
+            });
+            let frame = frames.prepare(Rc::new(tree.clone()), size, &input, &mut resolve);
+            let change = index.synchronize_delta(frame.scene(), 1, frame.scene_delta());
+            assert_eq!((change.paint, change.measure), (1, 0));
+            assert!(Rc::ptr_eq(previous.layout(), frame.layout()));
+            assert_ne!(
+                previous.scene().children[slot].color(PropertyId::BACKGROUND),
+                Some(color)
+            );
+            previous = frame;
+        });
+        println!("sparse_scene,{n},{p50},{p95}");
+    }
+    for layout in ["anchor", "grid", "transform"] {
+        let n = 1024;
+        let mut window = Node::new(ItemKind::Window, None);
+        let mut container = Node::new(
+            if layout == "grid" {
+                ItemKind::GridLayout
+            } else {
+                ItemKind::Rectangle
+            },
+            None,
+        );
+        container.write_input("width", Length(1280.));
+        container.write_input("height", Length(1000.));
+        for i in 0..n {
+            let mut item = Node::new(ItemKind::Rectangle, None);
+            item.write_input("width", Length(20.));
+            item.write_input("height", Length(16.));
+            match layout {
+                "grid" => {
+                    item.write_input("row", (i / 32) as i64);
+                    item.write_input("col", (i % 32) as i64);
+                }
+                "anchor" => {
+                    item.set_owned_id(Some(format!("n{i}").into()));
+                    let target = if i % 8 == 0 {
+                        "parent.left".to_string()
+                    } else {
+                        format!("n{}.right", i - 1)
+                    };
+                    item.write_input("anchor-left", target);
+                    item.write_input("anchor-top", "parent.top".to_string());
+                }
+                _ => {
+                    item.write_input("x", Length((i % 32) as f64 * 25.));
+                    item.write_input("y", Length((i / 32) as f64 * 19.));
+                }
+            }
+            container.push_child(item);
+        }
+        if layout == "transform" {
+            // Move one of 32 groups, leaving other local coordinate spaces intact.
+            let mut children = container.take_children().unwrap_or_default().into_iter();
+            for i in 0..32 {
+                let group = Node::builder(ItemKind::Rectangle, None)
+                    .input(PropertyId::X, Length(i as f64))
+                    .input(PropertyId::WIDTH, Length(1000.))
+                    .input(PropertyId::HEIGHT, Length(900.))
+                    .children(children.by_ref().take(32))
+                    .build();
+                window.push_child(group);
+            }
+        } else {
+            window.push_child(container);
+        }
+        let mut tree = window.into_shared();
+        let size = Size::new(1280., 1000.);
+        let input = Interaction::default();
+        let mut text = Metrics::default();
+        let mut rows = RowLayoutCache::default();
+        let mut frames = FrameCache::default();
+        let mut resolve = |scene: Rc<Node>| {
+            let layout = layout_with_input_cached(&scene, size, &mut text, &input, &mut rows);
+            (scene, layout)
+        };
+        let mut previous = frames.prepare(Rc::new(tree.clone()), size, &input, &mut resolve);
+        let (p50, p95) = time_snapshot(count, 1, |tick| {
+            if layout == "transform" {
+                tree.children_mut()[2]
+                    .write_input("transform-rotation", if tick % 2 == 0 { 11. } else { 7. });
+            } else {
+                tree.children_mut()[0].children_mut()[16]
+                    .write_input("width", Length(20. + ((tick + 1) % 2) as f64));
+            }
+            let next = frames.prepare(Rc::new(tree.clone()), size, &input, &mut resolve);
+            black_box(next.layout());
+            assert_ne!(previous.generation(), next.generation());
+            previous = next;
+        });
+        let expected = layout_with_input_cached(
+            &tree,
+            size,
+            &mut Metrics::default(),
+            &input,
+            &mut RowLayoutCache::default(),
+        );
+        assert_eq!(previous.layout().as_ref(), &expected);
+        println!("{layout},{n},{p50},{p95}");
+    }
+    for edit_vertices in [true, false] {
+        use xrack_runtime::{PaintGeometry, PaintVertex};
+        let n = 65536;
+        let Ok(mut mesh) = PaintGeometry::new(vec![PaintVertex::new(0., 0.); n], vec![0; n * 3])
+        else {
+            panic!("invalid mesh fixture");
+        };
+        let (p50, p95) = time_snapshot(count, 1, |tick| {
+            let old = mesh.clone();
+            if edit_vertices {
+                let value = PaintVertex::new((tick + 1) as f32, 0.);
+                assert!(mesh.update_vertices(0, &[value]).is_ok());
+                assert_ne!(old.vertices()[0], mesh.vertices()[0]);
+            } else {
+                assert!(mesh.update_indices(0, &[((tick + 1) % n) as u32]).is_ok());
+                assert_ne!(old.indices()[0], mesh.indices()[0]);
+            }
+            black_box(old);
+        });
+        let label = if edit_vertices {
+            "mesh_vertex"
+        } else {
+            "mesh_index"
+        };
+        println!("{label},{n},{p50},{p95}");
+    }
+    for changed in [false, true] {
+        use xrack_runtime::Property;
+        struct State {
+            input: Property<i64>,
+            flag: Property<bool>,
+            result: Property<u64>,
+        }
+        impl State {
+            fn flag(&self) -> bool {
+                self.flag.get(|| self.input.get(|| 0) > 0)
+            }
+        }
+        let state = Rc::new_cyclic(|weak: &std::rc::Weak<State>| {
+            let owner = weak.clone();
+            State {
+                input: Property::default(),
+                flag: Property::formula(bool::eq, move || {
+                    if let Some(s) = owner.upgrade() {
+                        s.flag();
+                    }
+                }),
+                result: Property::default(),
+            }
+        });
+        let (p50, p95) = time_snapshot(count, 256, |tick| {
+            let positive = !changed || tick.is_multiple_of(2);
+            let x = tick as i64 + 1;
+            state.input.set(if positive { x } else { -x });
+            let value = state.result.get(|| {
+                // Stand in for a formatter or a renderer that walks a small list.
+                let flag = state.flag();
+                let v = (0u64..128).fold(0u64, |v, i| v.wrapping_add(black_box(i)));
+                if flag { v } else { 0 }
+            });
+            assert_eq!(value > 0, positive);
+        });
+        let label = if changed {
+            "derived_changed"
+        } else {
+            "derived_equal"
+        };
+        println!("{label},128,{p50},{p95}");
     }
 }

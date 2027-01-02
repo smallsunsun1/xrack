@@ -335,7 +335,7 @@ fn custom_calendar_content_paints_and_updates_the_corresponding_date() {
         .slot;
     let mut oversized = scene.clone();
     let month = &mut std::rc::Rc::make_mut(&mut oversized).children_mut()[6];
-    let marker = &mut month.children_mut()[0].children_mut()[slot].children_mut()[1];
+    let marker = month.stored_at_mut(&[0, slot, 1]).unwrap();
     marker.write_input("x", xrack_runtime::Length(-140.0));
     marker.write_input("width", xrack_runtime::Length(210.0));
     let clipped = renderer

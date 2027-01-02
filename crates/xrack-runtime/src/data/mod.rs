@@ -18,4 +18,4 @@ pub use window::*;
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 139;
+pub const CODEGEN_ABI_VERSION: u32 = 140;

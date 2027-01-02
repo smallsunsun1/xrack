@@ -332,9 +332,12 @@ impl Node {
             if data.metadata.services.mounted_item.is_some() {
                 data.metadata.services.make_mut().mounted_item = None;
             }
-            for child in &mut data.children {
-                child.clear_item_mounts();
-            }
+            super::ChildSlots(&mut data.children).visit_feature_mut(
+                SceneFeature::MountedItem,
+                |_, child| {
+                    child.clear_item_mounts();
+                },
+            );
         }
     }
 

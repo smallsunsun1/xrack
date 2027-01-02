@@ -293,6 +293,7 @@ pub struct Renderer {
     scene_generation: u64,
     inspect_scene: bool,
     scene_changes: xrack_runtime::SceneChanges,
+    scene_delta: xrack_runtime::SceneDelta,
     scene3d: Box<scene3d::SceneRenderer>,
     specializations: specialization::Service,
     scene_extensions: scene3d::extensions::RegistrySnapshot,

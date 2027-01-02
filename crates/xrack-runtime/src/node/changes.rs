@@ -73,7 +73,14 @@ impl Node {
         if self.shares_storage_with(other) {
             return NodeChanges::default();
         }
-        self.compare_inputs::<true>(other, LayoutComparison::Intrinsic, parent)
+        let mut changes = self.compare_inputs::<true>(other, LayoutComparison::Intrinsic, parent);
+        // Camera properties affect their projected descendants even though
+        // they are not generic transform properties.
+        if self.kind == ItemKind::Camera2D && !changes.measure {
+            changes.transform |=
+                !self.same_own_layout_inputs(other, LayoutComparison::Frame, parent);
+        }
+        changes
     }
 
     fn same_own_layout_inputs(
@@ -178,8 +185,9 @@ impl Node {
     /// Compare distinct child snapshots in dense slot order. Matching handles
     /// prove that the entire subtree is unchanged. Stop on a length mismatch
     /// or as soon as the caller rejects a changed slot.
+    #[doc(hidden)]
     #[inline]
-    pub(crate) fn changed_children_match<'a, 'b>(
+    pub fn changed_children_match<'a, 'b>(
         &'a self,
         other: &'b Self,
         mut check: impl FnMut(usize, &'a Node, &'b Node) -> bool,
@@ -199,6 +207,9 @@ impl Node {
         // Small controls usually have only a few children to check.
         if self.children.len() < 4 * CHILD_BLOCK {
             return inspect(0, &self.children, &other.children);
+        }
+        if let Some(result) = self.children.check_pages(&other.children, &mut inspect) {
+            return result;
         }
         check_child_blocks(&self.children, &other.children, inspect)
     }

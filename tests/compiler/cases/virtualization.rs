@@ -639,7 +639,7 @@ fn virtual_views_can_be_instantiated_inside_component_delegates() {
         result
             .rust
             .to_string()
-            .matches("ListRowRenderer :: with_window_in_scene")
+            .matches("ListRowRenderer :: tracked_window")
             .count(),
         6
     );

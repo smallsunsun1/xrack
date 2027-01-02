@@ -146,7 +146,7 @@ fn page_paints_bands_and_clips_the_body_across_resize_and_visibility() {
     let mut scene = demo.render();
     // Oversize the compiled body and start it above its viewport. Page still
     // clips it to the content region before painting or dispatching input.
-    let body = &mut scene.children_mut()[0].children_mut()[1];
+    let body = scene.stored_at_mut(&[0, 1]).unwrap();
     body.write_input("y", xrack_runtime::Length(-80.0));
     body.write_input("height", xrack_runtime::Length(400.0));
     let frame = renderer.snapshot(&scene, 360, 240, 1.0, &input).unwrap();

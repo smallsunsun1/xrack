@@ -389,6 +389,64 @@ impl CustomItem for Surface {
 }
 
 #[test]
+fn a_cold_large_mesh_streams_once_before_displacing_a_resident_mesh() -> TestResult {
+    fn surface(width: f32) -> TestResult<Surface> {
+        // Two individually admissible geometry streams cannot coexist
+        // inside the eight MiB cache. Only the first triangle is visible.
+        let mut vertices = vec![PaintVertex::new(8., 8.); 110_000];
+        vertices[0] = PaintVertex::new(4., 4.);
+        vertices[1] = PaintVertex::new(width, 4.);
+        vertices[2] = PaintVertex::new(4., 76.);
+        Ok(Surface {
+            geometry: Rc::new(RefCell::new(PaintGeometry::new(vertices, vec![0, 1, 2])?)),
+            rebuild: false,
+        })
+    }
+    let _a = register_custom_item("mesh-pressure-a", surface(153.)?)?;
+    let _b = register_custom_item("mesh-pressure-b", surface(73.)?)?;
+    let handles = [GeometryHandle::default(), GeometryHandle::default()];
+    let scenes = ["mesh-pressure-a", "mesh-pressure-b"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            Node::builder(ItemKind::Window, None)
+                .child(plot(&handles[i], name))
+                .build()
+        })
+        .collect::<Vec<_>>();
+    let gpu = device()?;
+    let input = Interaction::default();
+    let mut expected = Vec::new();
+    for scene in &scenes {
+        let mut fresh = Renderer::with_device(gpu.clone())?;
+        expected.push(fresh.snapshot(scene, 192, 104, 1., &input)?.rgba);
+    }
+    assert!(expected[0] != expected[1]);
+    let mut cached = Renderer::with_device(gpu)?;
+    for (step, index) in [0, 1, 0, 1, 1].into_iter().enumerate() {
+        let before = cached.subtree_geometry_stats();
+        let actual = cached.snapshot(&scenes[index], 192, 104, 1., &input)?;
+        let after = cached.subtree_geometry_stats();
+        assert!(
+            actual.rgba == expected[index],
+            "pressure changed pixels at step {step}"
+        );
+        assert_eq!(
+            after.admission_deferrals - before.admission_deferrals,
+            u64::from(step == 1),
+            "step {step} {after:?}"
+        );
+        assert_eq!(
+            after.mesh_uploads - before.mesh_uploads,
+            u64::from(matches!(step, 0 | 1 | 3)),
+            "step {step} {after:?}"
+        );
+        assert!(after.resident_bytes <= 8 * 1024 * 1024);
+    }
+    Ok(())
+}
+
+#[test]
 fn sparse_vertex_color_and_index_updates_match_fresh_meshes_on_two_devices() -> TestResult {
     let mut vertices = vec![PaintVertex::new(30., 10.); 1024];
     vertices[0] = PaintVertex::new(5., 4.);

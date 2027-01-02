@@ -1099,12 +1099,37 @@ impl GpuWorld {
         binding: &Instance,
         seconds: f32,
     ) -> Result<(), String> {
+        self.check_instance(actor, binding, seconds, false)
+    }
+
+    /// Sparse publication changes resident rows before advancing the clock.
+    /// Preflight both sample times before publishing a multi-batch update.
+    #[doc(hidden)]
+    pub fn validate_resident_edit(
+        &self,
+        actor: &Actor,
+        binding: &Instance,
+        seconds: f32,
+    ) -> Result<(), String> {
+        self.check_instance(actor, binding, seconds, true)
+    }
+
+    fn check_instance(
+        &self,
+        actor: &Actor,
+        binding: &Instance,
+        seconds: f32,
+        resident: bool,
+    ) -> Result<(), String> {
         let state = self
             .state
             .try_borrow()
             .map_err(|_| "recursive world validation")?;
         if binding.mesh as usize >= state.catalog.roots.len() || !energy(binding.emission) {
             return Err("invalid GPU scene instance".into());
+        }
+        if resident && !(state.frame.seconds * actor.fps + actor.phase).is_finite() {
+            return Err("invalid resident clip time".into());
         }
         state.batch.validate_actor(actor, seconds)
     }

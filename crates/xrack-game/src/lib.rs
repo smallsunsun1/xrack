@@ -52,6 +52,8 @@ pub mod foliage;
 pub mod gameplay;
 pub mod graph;
 pub mod groups;
+mod instances;
+pub use instances::{InstanceBatchError, InstanceBatches};
 pub mod inventory;
 pub mod map;
 mod math2d;

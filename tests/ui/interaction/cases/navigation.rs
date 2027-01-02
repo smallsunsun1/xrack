@@ -1327,7 +1327,7 @@ fn action_shares_state_across_presentations_and_rejects_stale_activation() {
     assert_eq!(button.element_id(), Some("grid-button"));
     assert_ne!(button.button_view().action, Some(identity));
     assert!(!button.boolean("checked", true));
-    let view_menu = &mut scene.children_mut()[0].children_mut()[0].children_mut()[1];
+    let view_menu = scene.stored_at_mut(&[0, 0, 1]).unwrap();
     assert_eq!(view_menu.element_id(), Some("view-menu"));
     view_menu.write_input("visible", false);
     let input = Interaction::default();

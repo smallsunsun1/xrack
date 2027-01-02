@@ -348,18 +348,28 @@ counts and microsecond timings in worker responses. A Bazel action cache
 hit skips the worker entirely.
 
 An embedded build client can keep one `xrack_compiler::aot::Session`
-on its compiler thread across calls to `compile`. The preview watcher
-uses the same syntax cache in a separate `PreviewCompiler`. Each request
-resolves imports and checks the current input allowlist. AOT sessions
-retain one generation of checked bodies and raw MLIR. A change to a
-referenced component invalidates semantic consumers transitively. Dynamic
-mount owners depend on every component. Record changes invalidate the
-whole document. Every request checks composition and resolves resources.
+on its compiler thread across calls to `compile`. The preview watcher uses
+`PreviewCompiler`. Both use the [same session policy](../crates/xrack-compiler/src/incremental.rs)
+for checked bodies, lowering and optimization. Every request resolves
+imports, validates composition, checks the input allowlist and refreshes
+external resources. Changing a referenced component invalidates semantic
+consumers transitively. Dynamic mount owners depend on every component.
+
 An exact match of verified IR after text embedding can reuse the previous
-optimized module. Changed modules run the full optimization pipeline with
-input and output verification. One-shot compilation also verifies each
-intermediate pass. The worker periodically rotates the MLIR context to
-release interned data.
+optimized module. When only some bodies change, the [pass cache](../crates/xrack-mlir/src/module/component_passes.rs)
+can reuse local rewrites and layout hints for the exact checked component
+with matching schemas and source locations. Embedding an external text
+file removes the identity proof for its owner. Shared subtree numbering,
+binding plans, render slots and cleanup see the complete module in source order. Worker stats distinguish
+`lowering_hits`, `component_pass_hits` and a whole-module `optimization_hit`.
+An exact module hit skips component passes. Single-use builds run the full
+pipeline with verification after each pass.
+
+Only frontend data and verified bytecode follow a compiler to another
+thread. Raw operations stay in a bounded per-thread cache. Changing the
+file or rotating the context after 32 generations can cause a cold miss.
+Rebuild the [native MLIR library and bindings](../mlir/BUILD.bazel) together
+after changes to the pass pipeline C API.
 
 During validation each nested component has a local dependency graph.
 Applying it to an instance qualifies endpoints by the instance path before

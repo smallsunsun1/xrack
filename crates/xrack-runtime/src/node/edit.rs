@@ -13,7 +13,7 @@ impl NodeBuilder {
     pub fn new(kind: impl Into<ItemKind>, id: Option<&'static str>) -> Self {
         let kind = kind.into();
         Self(NodeData {
-            children: Vec::new(),
+            children: NodeChildren::default(),
             item: ItemData {
                 kind,
                 application_window: false,
@@ -65,21 +65,22 @@ impl NodeBuilder {
     }
 
     pub fn child(mut self, child: Node) -> Self {
-        self.0.children.push(child);
+        self.0.children.dense_mut().push(child);
         self
     }
 
     pub fn children(mut self, children: impl IntoIterator<Item = Node>) -> Self {
         if self.0.children.is_empty() {
-            self.0.children = children.into_iter().collect();
+            self.0.children = NodeChildren::stage(children.into_iter().collect());
         } else {
-            self.0.children.extend(children);
+            self.0.children.dense_mut().extend(children);
         }
         self
     }
 
     #[inline]
-    pub fn build(self) -> Node {
+    pub fn build(mut self) -> Node {
+        self.0.children.publish(false);
         Node(Rc::new(NodeStorage {
             snapshot: SnapshotState::default(),
             data: self.0,
@@ -155,10 +156,20 @@ impl Node {
     /// Edit existing children in dense order without changing the number of
     /// projected columns. Use child_at_mut for a logical scene index.
     #[doc(hidden)]
-    pub fn children_mut(&mut self) -> &mut [Node] {
+    pub fn children_mut(&mut self) -> ChildSlots<'_> {
         let storage = self.structural_edit();
         storage.snapshot.needs_child_freeze = storage.snapshot.frozen;
-        &mut storage.data.children
+        ChildSlots(&mut storage.data.children)
+    }
+
+    /// Follow physical template slots, not logical columns of a projected row.
+    /// A missing slot must leave both storage and invalidation state untouched.
+    #[doc(hidden)]
+    pub fn stored_at_mut(&mut self, path: &[usize]) -> Option<&mut Node> {
+        path.iter()
+            .try_fold(&*self, |node, &i| node.children.get(i))?;
+        path.iter()
+            .try_fold(self, |node, &i| node.children_mut().get_mut(i))
     }
 
     /// Append to a dense child list and return the new index. A projected row
@@ -172,7 +183,10 @@ impl Node {
             child.freeze();
         }
         let index = storage.data.children.len();
-        storage.data.children.push(child);
+        storage.data.children.push(
+            child,
+            storage.snapshot.frozen && !storage.snapshot.needs_child_freeze,
+        );
         Some(index)
     }
 
@@ -189,12 +203,12 @@ impl Node {
         if children.peek().is_some() {
             let storage = self.structural_edit();
             if storage.snapshot.frozen {
-                storage
-                    .data
-                    .children
-                    .extend(children.map(Node::into_shared));
+                storage.data.children.extend(
+                    children.map(Node::into_shared),
+                    !storage.snapshot.needs_child_freeze,
+                );
             } else {
-                storage.data.children.extend(children);
+                storage.data.children.extend(children, false);
             }
         }
         Some(start..self.children.len())
@@ -220,7 +234,18 @@ impl Node {
         if storage.snapshot.frozen {
             child.freeze();
         }
-        storage.data.children.insert(index, child);
+        if index == storage.data.children.len() {
+            storage.data.children.push(
+                child,
+                storage.snapshot.frozen && !storage.snapshot.needs_child_freeze,
+            );
+        } else {
+            storage.data.children.dense_mut().insert(index, child);
+            storage
+                .data
+                .children
+                .publish(storage.snapshot.frozen && !storage.snapshot.needs_child_freeze);
+        }
         true
     }
 
@@ -239,7 +264,12 @@ impl Node {
             return false;
         }
         if !self.children.is_empty() {
-            self.structural_edit().data.children.retain(keep);
+            let storage = self.structural_edit();
+            storage.data.children.dense_mut().retain(keep);
+            storage
+                .data
+                .children
+                .publish(storage.snapshot.frozen && !storage.snapshot.needs_child_freeze);
         }
         true
     }
@@ -252,7 +282,7 @@ impl Node {
         if self.children.is_empty() {
             return Some(Vec::new());
         }
-        Some(std::mem::take(&mut self.structural_edit().data.children))
+        Some(std::mem::take(&mut self.structural_edit().data.children).into_vec())
     }
 
     pub fn pop_child(&mut self) -> Option<Node> {
@@ -264,7 +294,18 @@ impl Node {
         if self.table_columns().window.is_projected() || index >= self.children.len() {
             return None;
         }
-        Some(self.structural_edit().data.children.remove(index))
+        let storage = self.structural_edit();
+        if index + 1 == storage.data.children.len() {
+            let last = storage.data.children.last()?.clone();
+            storage.data.children.truncate(index);
+            return Some(last);
+        }
+        let removed = storage.data.children.dense_mut().remove(index);
+        storage
+            .data
+            .children
+            .publish(storage.snapshot.frozen && !storage.snapshot.needs_child_freeze);
+        Some(removed)
     }
 
     pub(crate) fn replace_table_cells(&mut self, columns: TableColumnWindow, cells: Vec<Node>) {
@@ -281,7 +322,8 @@ impl Node {
                 cell.freeze();
             }
         }
-        storage.data.children = cells;
+        storage.data.children = NodeChildren::stage(cells);
+        storage.data.children.publish(storage.snapshot.frozen);
     }
 }
 

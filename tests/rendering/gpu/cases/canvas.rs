@@ -555,7 +555,7 @@ fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std
     cached.set_vector_mask_cache_enabled(true);
 
     for scale in [1.0, 2.0] {
-        let first = &mut scene.children_mut()[0].children_mut()[0];
+        let first = scene.stored_at_mut(&[0, 0]).unwrap();
         first.write_input("fill", Color(0xf0856599));
         first.write_input("stroke", Color(0x54deb97a));
         let size = (96.0 * scale) as u32;
@@ -567,7 +567,7 @@ fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std
         assert_eq!(cached.vector_mask_stats().rasterized - stats.rasterized, 2);
         assert!(cached.vector_mask_stats().reused > stats.reused);
 
-        let changed = &mut scene.children_mut()[0].children_mut()[0];
+        let changed = scene.stored_at_mut(&[0, 0]).unwrap();
         changed.write_input("fill", Color(0xffe77b99));
         changed.write_input("stroke", Color(0x2815d57a));
         let stats = cached.vector_mask_stats();

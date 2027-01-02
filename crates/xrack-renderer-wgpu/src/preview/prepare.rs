@@ -92,7 +92,7 @@ impl PreviewScene {
 
     fn layout_preview(&mut self, renderer: &mut Renderer, scene: Rc<Node>) -> PreparedFrame {
         let _layout = crate::embedded_profile::span(crate::embedded_profile::Phase::Layout);
-        self.session.prepare_component(
+        let frame = self.session.prepare_component(
             &self.component,
             scene,
             &self.input,
@@ -100,7 +100,9 @@ impl PreviewScene {
             |base, size, previous| {
                 renderer.prepare_scene_recycling(&self.component, base, size, &self.input, previous)
             },
-        )
+        );
+        renderer.use_prepared_frame(&frame);
+        frame
     }
 
     pub(super) fn reconcile_preview_frame(&mut self, frame: &PreparedFrame) {

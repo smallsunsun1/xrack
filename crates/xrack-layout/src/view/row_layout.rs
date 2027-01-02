@@ -82,6 +82,8 @@ pub struct RowLayoutStats {
     pub calculated: u64,
     pub reused: u64,
     pub subtree_reuses: u64,
+    /// Complete table delegate requests satisfied without calling the provider.
+    pub table_projection_reuses: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1233,6 +1235,7 @@ pub struct RowLayoutCache {
     scroll_nodes: usize,
     scroll_slots: usize,
     table_sizes: BTreeMap<Vec<usize>, crate::table::ColumnSizing>,
+    table_projections: BTreeMap<Vec<usize>, super::projection::TableProjection>,
     list_rows: BTreeMap<Vec<usize>, Option<crate::table::PreparedRows>>,
     local_subtrees: LocalLayouts,
     local_nodes: usize,
@@ -1275,6 +1278,7 @@ impl RowLayoutCache {
             self.scroll_nodes = 0;
             self.scroll_slots = 0;
             self.table_sizes.clear();
+            self.table_projections.clear();
             self.list_rows.clear();
         }
         let changed = self
@@ -1429,6 +1433,40 @@ impl RowLayoutCache {
     pub(crate) fn remember_prepared_table(&mut self, path: &[usize], slot: usize, node: &Node) {
         if let Some(entry) = self.table_sizes.get_mut(path) {
             entry.remember_prepared_node(slot, node);
+        }
+    }
+
+    pub(crate) fn table_delegates(
+        &mut self,
+        path: &[usize],
+        owner: &Node,
+        provider: &xrack_runtime::ListRowRenderer,
+        rows: xrack_runtime::ViewRowWindow,
+        columns: &xrack_runtime::TableColumnWindow,
+    ) -> Vec<Node> {
+        if !provider.tracks_row_inputs()
+            || rows.requested_count() > MAX_CACHED_ROWS
+            || (self.table_projections.len() >= MAX_CACHED_SCROLL_VIEWS
+                && !self.table_projections.contains_key(path))
+        {
+            return provider.render_window_in_scene(owner, rows, columns);
+        }
+        if !self.table_projections.contains_key(path) {
+            self.table_projections.insert(
+                path.to_owned(),
+                super::projection::TableProjection::new(owner, provider, &rows, columns),
+            );
+        }
+        match self.table_projections.get_mut(path) {
+            Some(entry) => entry.read(
+                owner,
+                provider,
+                rows,
+                columns,
+                self.local_frame,
+                &mut self.stats.table_projection_reuses,
+            ),
+            None => provider.render_window_in_scene(owner, rows, columns),
         }
     }
 
@@ -1713,6 +1751,8 @@ impl RowLayoutCache {
 
     pub(crate) fn finish_frame(&mut self) {
         self.absolute_leaves.truncate(self.next_absolute_leaf);
+        self.table_projections
+            .retain(|_, entry| entry.used == self.local_frame);
         self.list_rows.retain(|_, rows| {
             rows.as_mut()
                 .is_some_and(crate::table::PreparedRows::finish)
@@ -1967,12 +2007,19 @@ pub struct LayoutNodeChildren {
 #[derive(Clone, Debug)]
 pub(crate) enum ChildStorage {
     Ready(LayoutNodeChildren),
+    Shared(Rc<LayoutNodeChildren>),
     Projected(Box<ProjectedChildren>),
 }
 
 impl From<Vec<LayoutNode>> for ChildStorage {
     fn from(children: Vec<LayoutNode>) -> Self {
-        Self::Ready(LayoutNodeChildren { children })
+        // A projection clones only ancestors of changed placements. A
+        // detached ancestor keeps unaffected descendant geometry by reference.
+        if children.len() >= 8 || children.iter().any(|c| !c.child_storage.is_empty()) {
+            Self::Shared(Rc::new(LayoutNodeChildren { children }))
+        } else {
+            Self::Ready(LayoutNodeChildren { children })
+        }
     }
 }
 
@@ -1983,6 +2030,14 @@ impl Default for ChildStorage {
 }
 
 impl ChildStorage {
+    fn is_empty(&self) -> bool {
+        matches!(self,Self::Ready(nodes) if nodes.children.is_empty())
+    }
+
+    pub(crate) fn shares_children(&self, other: &Self) -> bool {
+        matches!((self,other),(Self::Shared(a),Self::Shared(b)) if Rc::ptr_eq(a,b))
+    }
+
     fn translation_template(&self) -> Option<&ProjectedChildren> {
         match self {
             Self::Projected(template) if template.translation_size.is_some() => Some(template),
@@ -2008,6 +2063,7 @@ impl ChildStorage {
     pub(crate) fn children(&self) -> &LayoutNodeChildren {
         match self {
             Self::Ready(children) => children,
+            Self::Shared(children) => children,
             Self::Projected(children) => children.ready(),
         }
     }
@@ -2015,6 +2071,7 @@ impl ChildStorage {
     pub(crate) fn children_mut(&mut self) -> &mut LayoutNodeChildren {
         match self {
             Self::Ready(children) => children,
+            Self::Shared(children) => Rc::make_mut(children),
             Self::Projected(children) => {
                 children.translation_size = None;
                 children.ready();
@@ -2034,6 +2091,7 @@ impl ChildStorage {
     fn materialized_mut(&mut self) -> Option<&mut LayoutNodeChildren> {
         match self {
             Self::Ready(children) => Some(children),
+            Self::Shared(children) => Some(Rc::make_mut(children)),
             Self::Projected(children) => {
                 let ready = children.ready.get_mut()?;
                 children.translation_size = None;
@@ -2045,6 +2103,7 @@ impl ChildStorage {
     pub(crate) fn into_children(self) -> Vec<LayoutNode> {
         match self {
             Self::Ready(children) => children.children,
+            Self::Shared(children) => Rc::unwrap_or_clone(children).children,
             Self::Projected(children) => children.into_children(),
         }
     }

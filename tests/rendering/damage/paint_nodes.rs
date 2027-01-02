@@ -97,7 +97,7 @@ fn single_opaque_update_stays_inside_its_clips_and_respects_an_overlay() -> Test
         let before = harness.incremental.paint_node_stats().solid_patches;
         let mut badge = &mut scene.children_mut()[0];
         for _ in 0..3 {
-            badge = &mut badge.children_mut()[0];
+            badge = badge.stored_at_mut(&[0]).unwrap();
         }
         badge.write_input("revision", if covered { 2_i64 } else { 1_i64 });
         let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
@@ -237,7 +237,7 @@ fn long_atlas_runs_translate_without_reuploading_every_row() -> TestResult {
         }
         let mut scene = ui.scene().clone();
         for row in scene.children_mut()[0].children_mut() {
-            let label = &mut row.children_mut()[0].children_mut()[0];
+            let label = row.stored_at_mut(&[0, 0]).unwrap();
             let caption = format!(
                 "Long caption for {} in a scrolling row",
                 label.text("text").unwrap_or_default()
@@ -771,7 +771,7 @@ fn subtree_geometry_nested_roots_keep_order_through_window_handoff() -> TestResu
         let mut nested = moving_group(180., 1., 0., 8).children[0].clone();
         place(&mut nested, 10., 26., 184., 86.);
         if i == 3 {
-            nested.children_mut().reverse();
+            nested.children_mut().as_mut_slice().reverse();
         }
         if i == 4 {
             nested.pop_child();
@@ -860,6 +860,60 @@ fn subtree_replay_preserves_translucent_order_and_rebuilds_after_edits() -> Test
 }
 
 #[test]
+fn large_stable_group_promotes_but_never_replays_a_stale_cell() -> TestResult {
+    let gpu = device()?;
+    let mut cached = Renderer::with_device(gpu.clone())?;
+    let mut reference = Renderer::with_device(gpu)?;
+    reference.set_subtree_geometry_enabled(false);
+    let input = Interaction::default();
+    let mut scene = moving_group(90., 1., 0., 0);
+    for slot in 0..42 * 27 {
+        let mut tile = Node::new(ItemKind::Rectangle, None);
+        place(
+            &mut tile,
+            4. + (slot % 42) as f32 * 5.,
+            4. + (slot / 42) as f32 * 5.,
+            4.,
+            4.,
+        );
+        tile.write_input(
+            "background",
+            Color(if slot % 2 == 0 {
+                0x2851cbff
+            } else {
+                0x18c0aaff
+            }),
+        );
+        scene.children_mut()[0].push_child(tile);
+    }
+    scene = scene.into_shared();
+    for step in 0..10 {
+        scene.children_mut()[0].write_input("x", xrack_runtime::Length(132. + step as f64));
+        if step == 4 {
+            scene
+                .stored_at_mut(&[0, 1025])
+                .unwrap()
+                .write_input("background", Color(0xf00722ff));
+        }
+        let old = cached.subtree_geometry_stats();
+        let actual = cached.snapshot(&scene, 512, 288, 1., &input)?;
+        let expected = reference.snapshot(&scene, 512, 288, 1., &input)?;
+        gpu_readback::assert_frame(&actual, &expected, format_args!("large group step {step}"));
+        let now = cached.subtree_geometry_stats();
+        if matches!(step, 2 | 3 | 9) {
+            assert!(
+                now.replayed_fills - old.replayed_fills > 1024,
+                "step {step} {now:?}"
+            );
+        } else if step == 4 {
+            assert_eq!(now.replayed_roots, old.replayed_roots);
+        }
+        assert!(now.resident_bytes <= 8 * 1024 * 1024);
+    }
+    Ok(())
+}
+
+#[test]
 fn subtree_replay_checks_layout_clip_epoch_and_cache_release() -> TestResult {
     let gpu = device()?;
     let mut cached = Renderer::with_device(gpu.clone())?;
@@ -878,7 +932,7 @@ fn subtree_replay_checks_layout_clip_epoch_and_cache_release() -> TestResult {
             cached.trim_render_caches();
         }
         if step == 8 {
-            scene.children_mut()[0].children_mut().reverse();
+            scene.children_mut()[0].children_mut().as_mut_slice().reverse();
         }
         if step == 9 {
             scene.children_mut()[0].pop_child();
@@ -1584,6 +1638,10 @@ fn compiled_render_graph_tracks_actual_edits_and_preserves_control_pixels() -> T
     reference.set_subtree_geometry_enabled(false);
     let input = Interaction::default();
     let mut last_actions: Option<[Node; 2]> = None;
+    let mut frames = [
+        xrack_layout::FrameCache::default(),
+        xrack_layout::FrameCache::default(),
+    ];
     for step in 0..9 {
         let shift = Length((step.min(3) * 4) as f64);
         let changed = step == 4 || step == 5;
@@ -1612,13 +1670,22 @@ fn compiled_render_graph_tracks_actual_edits_and_preserves_control_pixels() -> T
         assert_eq!(panel.local(), xrack_runtime::RenderPlan::TRANSFORM);
         assert_eq!(Some(panel), other.children[0].render_plan());
         let expected = reference.snapshot(&scene, 512, 288, 1., &input)?;
-        for (backend, engine, view) in [
+        for (cache, (backend, engine, view)) in frames.iter_mut().zip([
             ("aot", &mut renderer, &scene),
             ("interpreter", &mut live, &other),
-        ] {
-            let got = engine.snapshot(view, 512, 288, 1., &input)?;
+        ]) {
+            let size = Size::new(512., 288.);
+            let prepared = cache.prepare(view.clone(), size, &input, |scene| {
+                let layout = engine.layout_with_input(&scene, size, &input);
+                (scene, layout)
+            });
+            let got = engine.snapshot_prepared_frame(&prepared, 512, 288, 1., &input)?;
             assert!(got.rgba == expected.rgba, "{backend} step {step}");
             let stats = engine.render_graph_stats();
+            if step > 0 {
+                assert_eq!(stats.scheduled_frames, 1, "{backend} {step} {stats:?}");
+                assert_eq!(stats.scheduled, prepared.scene_delta().updates().len());
+            }
             assert_eq!(stats.slots, 11, "{backend} {step} {stats:?}");
             assert_eq!(stats.planned_roots, 1, "{backend} {step} {stats:?}");
             assert!(stats.scoped_groups > 0, "{backend} {step} {stats:?}");
@@ -1757,7 +1824,7 @@ fn scrolling_glyph_pages_preserve_order_and_reset_after_edits() -> TestResult {
             }
             let mut scene = ui.scene().clone();
             if step == 29 || step == 30 {
-                let rows = scene.children_mut()[0].children_mut();
+                let mut rows = scene.stored_at_mut(&[0]).unwrap().children_mut();
                 rows[2].children_mut()[0].children_mut()[0]
                     .write_input("text", "History 42".to_owned());
                 rows[7].children_mut()[0].children_mut()[0].write_input("color", Color(0xffaa55ff));

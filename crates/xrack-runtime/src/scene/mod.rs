@@ -8,6 +8,7 @@ pub(crate) mod geometry;
 pub(crate) mod layout_proxy;
 pub(crate) mod paint_geometry;
 pub(crate) mod paint_node;
+pub(crate) mod scene_delta;
 pub(crate) mod scene_plan;
 pub(crate) mod scene_tracking;
 pub(crate) mod text_view;

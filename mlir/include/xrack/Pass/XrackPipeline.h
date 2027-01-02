@@ -6,6 +6,8 @@ class OpPassManager;
 }
 
 namespace xrack::dialect {
+void buildComponentPipeline(mlir::OpPassManager &passes);
+void buildPlanningPipeline(mlir::OpPassManager &passes);
 void buildPipeline(mlir::OpPassManager &passes);
 }
 

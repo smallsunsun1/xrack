@@ -544,6 +544,12 @@ impl Renderer {
         self.inspect_scene = enabled;
     }
 
+    /// Make this frame's snapshot proof available to both the scene index
+    /// and the fixed render graph. Each checks its own last consumed scene.
+    pub fn use_prepared_frame(&mut self, frame: &xrack_layout::PreparedFrame) {
+        self.scene_delta = frame.scene_delta().clone();
+    }
+
     #[doc(hidden)]
     pub fn scene_changes(&self) -> xrack_runtime::SceneChanges {
         self.scene_changes

@@ -477,7 +477,7 @@ impl Renderer {
                     && let Some(mesh) = old.patched(
                         geometry.vertices().len(),
                         edits.vertices,
-                        geometry.indices(),
+                        geometry.shared_indices(),
                         edits.indices,
                         |index| {
                             let v = geometry.vertices()[index];
@@ -497,7 +497,7 @@ impl Renderer {
                         .vertices()
                         .iter()
                         .map(|v| (v.position, v.uv, color(v.color))),
-                    geometry.indices(),
+                    geometry.shared_indices(),
                 )
                 .map(|mesh| mesh.with_family(geometry.stream_id()))
             })

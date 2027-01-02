@@ -423,6 +423,7 @@ fn session_reuses_checked_components_and_recovers_after_invalid_edits() -> Resul
     assert!(session.reuse().interfaces_changed.is_empty());
     fs::write(&imports[0], original.replace("count + 1", "count + 3"))?;
     let edited = build(&mut session)?;
+    assert!(!session.reused_component_passes().is_empty());
     assert_ne!(baseline.program.value_data(), edited.program.value_data());
     assert_eq!(session.reuse().generated.len(), 1);
     assert!(session.reuse().interfaces_changed.is_empty());
@@ -675,6 +676,14 @@ fn cached_raw_ir_rechecks_text_resources_and_the_asset_allowlist() -> Result {
     assert!(compile(&mut session, &[]).is_err());
     fs::write(&asset, "other")?;
     let after = compile(&mut session, declared)?;
+    assert_eq!(
+        session
+            .reused_component_passes()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["Main"]
+    );
     assert_eq!(session.reused_lowering().len(), 2);
     assert!(!session.reused_optimization());
     let caption = |p: &aot::Compilation| {
@@ -919,6 +928,8 @@ fn preview_rechecks_text_before_reusing_optimized_ir_after_errors() -> Result {
         move || {
             let next = compiler.prepare(source, &name, BTreeMap::new()).unwrap();
             assert!(compiler.reused_optimization());
+            // No raw MLIR handles moved into this watcher thread.
+            assert!(compiler.reused_lowering().is_empty());
             assert_eq!(compiler.frontend().reused_components().len(), 1);
             (compiler, next.module.to_mlir())
         }
@@ -945,5 +956,72 @@ fn preview_rechecks_text_before_reusing_optimized_ir_after_errors() -> Result {
     fs::remove_file(caption)?;
     assert!(compiler.prepare(source, file, Default::default()).is_err());
     assert!(!compiler.reused_optimization());
+    Ok(())
+}
+
+#[test]
+fn preview_reuses_local_passes_but_replans_the_complete_module() -> Result {
+    use xrack_compiler::{PreviewCompiler, prepare_preview};
+    let mut compiler = PreviewCompiler::default();
+    let filename = "panel-caches.xr";
+    let first = r#"component Badge inherits Rectangle { width: 10px; }
+component Title inherits Text { text: "stable"; }
+export component Screen inherits Window { Badge {} Title {} }"#;
+    let second = first.replace("10px", "18px");
+    let run = |compiler: &mut PreviewCompiler, source: &str| -> Result {
+        let output = compiler.prepare(source, filename, Default::default())?;
+        let cold = prepare_preview(source, filename, Default::default())?;
+        assert_eq!(output.module.to_mlir(), cold.module.to_mlir());
+        assert_eq!(output.inputs, cold.inputs);
+        Ok(())
+    };
+    run(&mut compiler, first)?;
+    assert!(compiler.reused_component_passes().is_empty());
+    run(&mut compiler, &second)?;
+    assert!(compiler.reused_lowering().contains("Title"));
+    assert!(compiler.reused_component_passes().contains("Title"));
+    assert!(!compiler.reused_component_passes().contains("Badge"));
+    run(&mut compiler, &second)?;
+    assert!(compiler.reused_optimization());
+    assert!(compiler.reused_component_passes().is_empty());
+    assert!(
+        compiler
+            .prepare("export component {", filename, Default::default())
+            .is_err()
+    );
+    assert!(compiler.reused_lowering().is_empty());
+    assert!(compiler.reused_component_passes().is_empty());
+    // Remove, add and reorder bodies. Follow this with enough edits to
+    // force the MLIR context rotation even if every partial hit succeeds.
+    let (badge, other) = first.split_once('\n').unwrap();
+    let (title, screen) = other.split_once('\n').unwrap();
+    run(&mut compiler, &format!("{title}\n{badge}\n{screen}"))?;
+    run(
+        &mut compiler,
+        &format!("{badge}\n{}", screen.replace(" Title {}", "")),
+    )?;
+    for tick in 0..35 {
+        run(
+            &mut compiler,
+            &first.replace("10px", &format!("{}px", tick + 20)),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_records_prevent_reusing_schema_dependent_passes() -> Result {
+    use xrack_compiler::{PreviewCompiler, prepare_preview};
+    let mut compiler = PreviewCompiler::default();
+    let file = "record-schema.xr";
+    let source = r#"export struct Datum { value: int }
+component SchemaCaption inherits Text { text: "text"; }
+export component Screen inherits Window { in property <Datum> datum; SchemaCaption {} }"#;
+    compiler.prepare(source, file, Default::default())?;
+    let changed = source.replace("value: int", "value: string");
+    let actual = compiler.prepare(&changed, file, Default::default())?;
+    let cold = prepare_preview(&changed, file, Default::default())?;
+    assert_eq!(actual.module.to_mlir(), cold.module.to_mlir());
+    assert!(compiler.reused_component_passes().is_empty());
     Ok(())
 }

@@ -6,7 +6,7 @@ use std::{
 };
 use xrack_ir::{
     self as ir, CheckedDocument, FrontendSession,
-    semantic::{CheckedComponent, LoweredElementKind, LoweredMember},
+    semantic::{LoweredElementKind, LoweredMember},
 };
 use xrack_syntax::ast::{Component, Diagnostic, Document, Span, Type};
 
@@ -967,7 +967,7 @@ impl Builder<'_> {
 struct LoweredSnapshot {
     filename: String,
     raw: Module,
-    components: BTreeMap<String, CheckedComponent>,
+    components: crate::module::CheckedBodies,
     generations: usize,
 }
 
@@ -999,17 +999,33 @@ impl LoweringCache {
             .filter(|p| p.filename == filename && p.generations < 32);
         self.reused.clear();
         let (raw, reused) = build_module(checked, filename, previous)?;
-        self.previous = Some(LoweredSnapshot {
-            filename: filename.into(),
-            raw: raw.copy_raw(),
-            components: checked
-                .components()
-                .iter()
-                .map(|c| (c.syntax().name.clone(), c.clone()))
-                .collect(),
-            generations: previous.map_or(1, |p| p.generations + 1),
-        });
+        let generation = previous.map_or(1, |p| p.generations + 1);
+        if previous.is_some_and(|p| p.components.len() == reused.len())
+            && checked.components().len() == reused.len()
+            && let Some(snapshot) = &mut self.previous
+        {
+            // Only component bodies are taken from this snapshot. Imports,
+            // fonts, schemas and resource contents are still resolved anew.
+            snapshot.generations = generation;
+        } else {
+            self.previous = Some(LoweredSnapshot {
+                filename: filename.into(),
+                raw: raw.copy_raw(),
+                components: checked
+                    .components()
+                    .iter()
+                    .map(|c| (c.syntax().name.clone(), c.clone()))
+                    .collect::<BTreeMap<_, _>>()
+                    .into(),
+                generations: generation,
+            });
+        }
         self.reused = reused;
+        raw.lowered.set(
+            self.previous
+                .as_ref()
+                .map(|snapshot| snapshot.components.clone()),
+        );
         Ok(raw)
     }
 }

@@ -549,10 +549,11 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
                 .write_input("text", format!("Images {phase}"));
         }
         if split_churn && !labels_only {
-            let tile = &mut Rc::make_mut(&mut grid.0).children_mut()[0].children_mut()
-                [(TILES / 2) * stride];
+            let tile = Rc::make_mut(&mut grid.0)
+                .stored_at_mut(&[0, (TILES / 2) * stride])
+                .unwrap();
             let image = if grouped {
-                &mut tile.children_mut()[usize::from(mixed)]
+                tile.stored_at_mut(&[usize::from(mixed)]).unwrap()
             } else {
                 tile
             };
@@ -580,7 +581,7 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
         if !scrolling || advance != 0 {
             let scene = Rc::make_mut(&mut grid.0);
             let tiles = if scaled || scrolling {
-                scene.children_mut()[0].children_mut()
+                scene.stored_at_mut(&[0]).unwrap().children_mut()
             } else {
                 scene.children_mut()
             };
@@ -1013,7 +1014,7 @@ fn benchmark_translucent_card_animation() -> Result<(), Box<dyn std::error::Erro
 
         let mut index = 0;
         let children = if scroll_progress {
-            scene.children_mut()[0].children_mut()[0].children_mut()
+            scene.stored_at_mut(&[0, 0]).unwrap().children_mut()
         } else {
             scene.children_mut()
         };

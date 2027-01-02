@@ -132,7 +132,12 @@ enum App {
 }
 impl App {
     fn publish(&mut self, pool: &mut InstancePool3D) -> Result<(), Box<dyn std::error::Error>> {
-        let table = pool.snapshot();
+        self.publish_table(pool.snapshot())
+    }
+    fn publish_table(
+        &mut self,
+        table: xrack_runtime::scene3d::InstanceTable3D,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             Self::Native(app) => app.set_fleet(table),
             Self::Dynamic(app) => app.set("fleet", Value::InstanceTable3D(table))?,
@@ -1649,6 +1654,79 @@ fn mixed_lod_shadows_and_early_depth_match_reference_across_cache_resets()
     }
     for (app, renderer) in [&mut aot, &mut interpreter].into_iter().zip(&mut renderers) {
         soak(app, renderer, 2)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn ecs_poses_patch_only_changed_rows_in_both_hosts() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::World;
+    use xrack_game::{Instance3D, InstanceBatches};
+    use xrack_runtime::scene3d::Transform3D;
+    fn vehicle(slot: usize, offset: f64) -> Instance3D<u8> {
+        let p = pose(slot, offset);
+        Instance3D {
+            prefab: 1,
+            transform: Transform3D::from_trs(p.position, p.orientation.unwrap(), p.scale),
+        }
+    }
+    let mut world = World::new();
+    let ids: Vec<_> = (0..1000)
+        .map(|slot| world.spawn((vehicle(slot, 0.),)))
+        .collect();
+    let mut batches = InstanceBatches::<u8>::default();
+    let mut apps = [App::Native(traffic_ui::Traffic::new()), interpreted()?];
+    for app in &mut apps {
+        app.reset(false)?;
+        app.range(0, 1000)?;
+    }
+    let (first, device) = HeadlessRendererStartup::start().finish(&apps[0].scene(false)?)?;
+    let mut drawers = [first, Renderer::with_device(device.clone())?];
+    let mut reference = Renderer::with_device(device)?;
+    reference.use_reference_batches()?;
+    let input = Interaction::default();
+    for tick in 0..5 {
+        if tick > 0 {
+            world
+                .insert(ids[440], vehicle(440, tick as f64 * 0.5))
+                .unwrap();
+            world.insert(ids[555], vehicle(555, 0.)).unwrap(); // unchanged transform
+        }
+        if tick == 3 {
+            world.insert(ids[441], vehicle(441, 0.75)).unwrap();
+            world.insert(ids[705], vehicle(705, -0.5)).unwrap();
+        }
+        assert_eq!(batches.sync_world(&world)?, [1]);
+        let mut expected = None;
+        for (app, renderer) in apps.iter_mut().zip(&mut drawers) {
+            app.publish_table(batches.table(1).unwrap().clone())?;
+            let mut scene = view(app.scene(true)?)?;
+            let viewport = &mut scene.children_mut()[0];
+            viewport.write_input("width", xrack_runtime::Length(640.));
+            viewport.write_input("height", xrack_runtime::Length(360.));
+            let before = renderer.scene_draw_stats();
+            let image = renderer.snapshot(&scene, 640, 360, 1., &input)?.rgba;
+            let after = renderer.scene_draw_stats();
+            if tick >= 2 && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                let (rows, ranges) = if tick == 3 { (3, 2) } else { (1, 1) };
+                assert_eq!(after.resident_patch_rows - before.resident_patch_rows, rows);
+                assert_eq!(
+                    after.resident_patch_ranges - before.resident_patch_ranges,
+                    ranges
+                );
+                assert_eq!(
+                    after.gpu_local_transform_bytes - before.gpu_local_transform_bytes,
+                    rows * 48
+                );
+            }
+            if expected.is_none() {
+                expected = Some(reference.snapshot(&scene, 640, 360, 1., &input)?.rgba);
+            }
+            assert!(
+                expected.as_ref() == Some(&image),
+                "ECS traffic pixels differ at tick {tick}"
+            );
+        }
     }
     Ok(())
 }

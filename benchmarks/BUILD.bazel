@@ -167,6 +167,8 @@ rust_binary(
     deps = [
         ":traffic_ui",
         "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game_runtime",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",

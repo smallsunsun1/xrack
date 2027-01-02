@@ -3,6 +3,22 @@
 use super::*;
 
 impl Renderer {
+    /// The comparison base advances even if an existing window image can
+    /// be transferred without recording any new painter commands.
+    pub(super) fn synchronize_scene(&mut self, scene: &Node) {
+        if self.subtree_geometry {
+            self.render_graph
+                .synchronize_delta(scene, &self.scene_delta);
+        }
+        if self.cache_opaque_layers || self.inspect_scene {
+            self.scene_changes = self.render_scene.synchronize_delta(
+                scene,
+                self.scene_generation,
+                &self.scene_delta,
+            );
+        }
+    }
+
     pub(super) fn record_frame(
         &mut self,
         scene: &Node,
@@ -48,16 +64,11 @@ impl Renderer {
         self.rectangle_batches.begin_frame(canvas_changed);
         self.flat_batches.begin_frame();
         self.paint_trees.begin_frame(frame.scale);
-        if self.subtree_geometry {
-            self.render_graph.synchronize(scene);
-        }
+        self.synchronize_scene(scene);
         self.mixed_trees.begin_frame(canvas_changed);
         self.fill_commands.begin_frame();
         self.sprites.begin_frame(canvas_changed);
         self.row_paint.begin_frame();
-        if self.cache_opaque_layers || self.inspect_scene {
-            self.scene_changes = self.render_scene.synchronize(scene, self.scene_generation);
-        }
         self.scene3d.transient_textures.begin_frame();
         self.viewport_textures.begin_frame();
         let gpu_supported = self

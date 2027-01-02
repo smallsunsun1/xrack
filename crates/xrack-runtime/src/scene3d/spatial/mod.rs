@@ -768,7 +768,13 @@ impl Node {
             nodes: Vec::with_capacity(capacity),
             ..Default::default()
         };
-        let has_items = collect(self.children_mut(), "", owner, &imported, &mut collected);
+        let has_items = collect(
+            self.children_mut().as_mut_slice(),
+            "",
+            owner,
+            &imported,
+            &mut collected,
+        );
         let SpatialChildren {
             nodes,
             attachments,
@@ -1276,7 +1282,13 @@ fn collect_child(
     }
     child.write_input("__xr-spatial-name", name.clone());
     child.kind == ItemKind::Item2D
-        || collect(child.children_mut(), &name, owner, imported, collected)
+        || collect(
+            child.children_mut().as_mut_slice(),
+            &name,
+            owner,
+            imported,
+            collected,
+        )
 }
 
 fn custom_spatial_camera_settings(node: &Node) -> Option<SceneCameraSettings> {

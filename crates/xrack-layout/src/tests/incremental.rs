@@ -205,7 +205,11 @@ fn nested_node_edits_match_fresh_geometry_features_and_hits() {
                         continue;
                     }
                 };
-                let expected = &mut fresh.children_mut()[group].children_mut()[index];
+                let expected = fresh
+                    .child_at_mut(group)
+                    .unwrap()
+                    .child_at_mut(index)
+                    .unwrap();
                 let prior = if let Some(property) = &property {
                     expected.replace_input(key, property.clone())
                 } else {
@@ -249,6 +253,376 @@ fn nested_node_edits_match_fresh_geometry_features_and_hits() {
                 input.target_at(&fresh, &expected, point).map(|t| t.path),
                 "step {step}, {point:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn grid_edits_resolve_only_connected_tracks_and_keep_cold_results() {
+    let mut grid = Node::builder(ItemKind::GridLayout, None)
+        .input("width", Length(480.))
+        .input("height", Length(320.))
+        .input("spacing", Length(3.))
+        .build();
+    for row in 0..8_i64 {
+        for col in 0..4_i64 {
+            if row == 0 && col == 1 {
+                continue;
+            }
+            let mut label = Node::builder(ItemKind::Label, None)
+                .input("row", row)
+                .input("col", col)
+                .input("text", format!("Row {row} col {col}"))
+                .input("wrap", xrack_runtime::TextWrap::CharWrap)
+                .build();
+            if row == 0 && col == 0 {
+                label.write_input("colspan", 2_i64);
+            }
+            grid.push_child(label.into_shared());
+        }
+    }
+    let mut scene = Node::builder(ItemKind::Window, None)
+        .child(grid)
+        .build()
+        .into_shared();
+    let input = Interaction::default();
+    let size = Size::new(480., 320.);
+    let mut text = Counter::default();
+    let mut rows = RowLayoutCache::default();
+    for step in 0..6 {
+        match step {
+            1 => {
+                scene.stored_at_mut(&[0, 0]).unwrap().write_input(
+                    "text",
+                    "A much longer text for the spanning cell".to_string(),
+                );
+            }
+            2 => {
+                scene
+                    .stored_at_mut(&[0, 3])
+                    .unwrap()
+                    .write_input("min-width", Length(137.));
+            }
+            3 => {
+                scene.stored_at_mut(&[0]).unwrap().write_input(
+                    "layout-direction",
+                    xrack_runtime::LayoutDirection::RightToLeft,
+                );
+            }
+            4 => {
+                scene
+                    .stored_at_mut(&[0, 0])
+                    .unwrap()
+                    .write_input("colspan", 1_i64);
+            }
+            5 => text.revision = Rc::new(()),
+            _ => {}
+        }
+        let stats = text.metrics.constraint_stats();
+        let next = layout_with_input_cached(&scene, size, &mut text, &input, &mut rows);
+        assert_eq!(next, layout(&scene, size, &mut Text), "step {step}");
+        let end = text.metrics.constraint_stats();
+        if step == 1 || step == 2 {
+            assert!(end.grid_reused > stats.grid_reused, "{end:?}");
+            assert!(end.grid_solved > stats.grid_solved, "{end:?}");
+        }
+        if step == 4 || step == 5 {
+            assert!(end.grid_solved > stats.grid_solved);
+        }
+    }
+}
+
+#[test]
+fn anchor_dependents_refresh_without_recomputing_the_other_chain() {
+    let mut root = Node::new(ItemKind::Window, None);
+    for (id, target) in [
+        ("a", "parent.left"),
+        ("b", "a.right"),
+        ("c", "b.right"),
+        ("x", "parent.left"),
+        ("y", "x.right"),
+        ("z", "y.right"),
+    ] {
+        let mut box_node = node("Rectangle", id);
+        length(&mut box_node, "width", 30.);
+        length(&mut box_node, "height", 16.);
+        box_node.write_input("anchor-left", target.to_string());
+        box_node.write_input("anchor-top", "parent.top".to_string());
+        root.push_child(box_node.into_shared());
+    }
+    let input = Interaction::default();
+    let mut text = Counter::default();
+    let mut rows = RowLayoutCache::default();
+    let size = Size::new(420., 160.);
+    let mut first = 0.;
+    for step in 0..6 {
+        match step {
+            1 => length(&mut root.children_mut()[0], "width", 44.),
+            2 => length(&mut root.children_mut()[1], "anchor-left-margin", 7.),
+            3 => {
+                root.children_mut()[0].write_input("anchor-left", "c.right".to_string());
+            }
+            4 => boolean(&mut root.children_mut()[2], "visible", false),
+            5 => text.revision = Rc::new(()),
+            _ => {}
+        }
+        let prev = text.metrics.constraint_stats();
+        let projected = layout_with_input_cached(&root, size, &mut text, &input, &mut rows);
+        assert_eq!(projected, layout(&root, size, &mut Text), "step {step}");
+        if step == 0 {
+            first = projected.children[2].bounds.x;
+        }
+        if step == 1 || step == 2 {
+            let next = text.metrics.constraint_stats();
+            assert!(
+                next.anchor_reused >= prev.anchor_reused + 3,
+                "{prev:?} {next:?}"
+            );
+            assert!(next.anchor_solved > prev.anchor_solved);
+            assert_ne!(projected.children[2].bounds.x, first);
+        }
+    }
+}
+
+#[test]
+fn nested_transform_reuses_the_unaffected_branch_without_aliasing_a_later_edit() {
+    let mut scene = Rc::new(
+        Node::builder(ItemKind::Window, None)
+            .children((0..2).map(|group| {
+                Node::builder(ItemKind::Rectangle, None)
+                    .input("x", Length(group as f64 * 160.))
+                    .input("width", Length(140.))
+                    .input("height", Length(120.))
+                    .children((0..12).map(|i| {
+                        Node::builder(ItemKind::Rectangle, None)
+                            .input("x", Length(i as f64 * 7.))
+                            .input("width", Length(8.))
+                            .input("height", Length(12.))
+                            .build()
+                    }))
+                    .build()
+            }))
+            .build()
+            .into_shared(),
+    );
+    let mut cache = FrameCache::default();
+    let input = Interaction::default();
+    let viewport = Size::new(320., 150.);
+    let resolve = |s: Rc<Node>| {
+        let l = layout(&s, viewport, &mut Text);
+        (s, l)
+    };
+    let original = cache.prepare(scene.clone(), viewport, &input, resolve);
+    for step in [11., 24., 0.] {
+        Rc::make_mut(&mut scene)
+            .stored_at_mut(&[0, 5])
+            .unwrap()
+            .write_input("transform-rotation", step);
+        let next = cache.prepare(scene.clone(), viewport, &input, resolve);
+        assert_eq!(next.preparation(), FramePreparation::Reprojected);
+        assert_eq!(next.layout().as_ref(), &resolve(scene.clone()).1);
+        assert!(next.layout().children[1].shares_children_with(&original.layout().children[1]));
+        assert!(
+            original
+                .layout()
+                .at_path(&[0, 5])
+                .unwrap()
+                .world_transform()
+                .is_identity()
+        );
+    }
+}
+
+#[test]
+fn changing_track_and_anchor_constraints_match_a_cold_solver_over_many_frames() {
+    use xrack_runtime::{LayoutDirection, Percent, TextWrap};
+    let mut grid = Node::new(ItemKind::GridLayout, Some("sheet"));
+    grid.write_input("width", Percent(0.8));
+    length(&mut grid, "height", 280.);
+    grid.write_input("anchor-left", "parent.left".to_owned());
+    for i in 0..48 {
+        let mut cell = Node::new(ItemKind::Label, None);
+        cell.write_input("col", (i % 6) as i64);
+        cell.write_input("row", (i / 6) as i64);
+        cell.write_input("text", format!("sample {i}"));
+        cell.write_input("wrap", TextWrap::CharWrap);
+        grid.push_child(cell);
+    }
+    let mut window = Node::new(ItemKind::Window, None);
+    window.push_child(grid);
+    for (id, target) in [
+        ("first", "sheet.right"),
+        ("second", "first.right"),
+        ("third", "parent.left"),
+        ("fourth", "third.right"),
+    ] {
+        let mut label = node("Label", id);
+        label.write_input("text", id.to_owned());
+        label.write_input("anchor-left", target.to_owned());
+        label.write_input("anchor-top", "parent.top".to_owned());
+        window.push_child(label);
+    }
+    let mut tree = window.into_shared();
+    let mut measure = Counter::default();
+    let mut rows = RowLayoutCache::default();
+    let mut cache = FrameCache::default();
+    let input = Interaction::default();
+    for i in 0..96 {
+        let index = i * 37 % 48;
+        let direction = if (i / 12) % 2 == 0 {
+            LayoutDirection::LeftToRight
+        } else {
+            LayoutDirection::RightToLeft
+        };
+        let size = Size::new(460. + ((i / 12) % 3) as f32 * 40., 340.);
+        let before = tree.clone();
+        match i % 12 {
+            0 => {
+                tree.write_input("layout-direction", direction);
+            }
+            1 => {
+                tree.stored_at_mut(&[0, index])
+                    .unwrap()
+                    .write_input("text", "multi-line words ".repeat(i % 5 + 1));
+            }
+            2 => {
+                tree.stored_at_mut(&[0, index])
+                    .unwrap()
+                    .write_input("min-width", Length(38. + i as f64));
+            }
+            3 => {
+                tree.stored_at_mut(&[0, index])
+                    .unwrap()
+                    .write_input("max-width", Length(56.));
+            }
+            4 => {
+                tree.stored_at_mut(&[0, index])
+                    .unwrap()
+                    .write_input("colspan", 2_i64);
+            }
+            5 => {
+                tree.children_mut()[1].write_input("anchor-margin", Length(i as f64 * 0.3));
+            }
+            6 => {
+                tree.children_mut()[3].write_input(
+                    "anchor-left",
+                    if i % 24 == 6 {
+                        "second.right"
+                    } else {
+                        "parent.left"
+                    }
+                    .to_owned(),
+                );
+            }
+            7 => {
+                tree.stored_at_mut(&[0, index])
+                    .unwrap()
+                    .write_input("visible", i % 24 == 7);
+            }
+            8 => {
+                tree.children_mut()[0].write_input("spacing", Length((i % 5) as f64));
+            }
+            9 => {
+                tree.stored_at_mut(&[0, index])
+                    .unwrap()
+                    .write_input("rowspan", 2_i64);
+            }
+            10 => {
+                tree.children_mut()[4].write_input("transform-rotation", i as f64);
+            }
+            _ => {
+                measure.revision = Rc::new(());
+                cache.invalidate_geometry();
+            }
+        }
+        let frame = cache.prepare(Rc::new(tree.clone()), size, &input, |scene| {
+            let layout = layout_with_input_cached(&scene, size, &mut measure, &input, &mut rows);
+            (scene, layout)
+        });
+        let fresh = layout_with_input(&tree, size, &mut Text, &input);
+        assert_eq!(frame.layout().as_ref(), &fresh, "frame {i}");
+        for point in [Point { x: 10., y: 20. }, Point { x: 358., y: 4. }] {
+            assert_eq!(
+                input
+                    .target_at(&tree, frame.layout(), point)
+                    .map(|hit| hit.path),
+                input.target_at(&tree, &fresh, point).map(|hit| hit.path),
+                "frame {i}"
+            );
+        }
+        drop(before);
+    }
+}
+
+#[test]
+fn linear_contributions_revalidate_order_visibility_and_wrapped_widths() {
+    use xrack_runtime::{LayoutDirection, TextWrap};
+    for kind in [ItemKind::HorizontalLayout, ItemKind::VerticalLayout] {
+        let mut group = Node::builder(kind, None)
+            .input("width", Length(340.))
+            .input("height", Length(300.))
+            .children((0..14).map(|i| {
+                Node::builder(ItemKind::Label, None)
+                    .input("text", format!("line {i}"))
+                    .input("wrap", TextWrap::CharWrap)
+                    .build()
+            }))
+            .build()
+            .into_shared();
+        let input = Interaction::default();
+        let mut text = Counter::default();
+        let mut rows = RowLayoutCache::default();
+        let size = Size::new(400., 330.);
+        for tick in 0..10 {
+            match tick {
+                0 => {}
+                1 => {
+                    group.children_mut()[3].write_input("text", "one two three four ".repeat(4));
+                }
+                2 => {
+                    group.children_mut()[4].write_input("layout-order", -2_i64);
+                }
+                3 => {
+                    group.children_mut()[5].write_input("visible", false);
+                }
+                4 => {
+                    group.children_mut()[6].write_input("min-width", Length(48.));
+                }
+                5 => {
+                    group.write_input("cross-axis-alignment", CrossAxisAlignment::Center);
+                }
+                6 => {
+                    group.write_input("layout-direction", LayoutDirection::RightToLeft);
+                }
+                7 => {
+                    group.write_input("width", Length(201.));
+                }
+                8 => {
+                    group.write_input("spacing", Length(2.));
+                }
+                _ => {
+                    text.revision = Rc::new(());
+                }
+            }
+            let scene = Node::builder(ItemKind::Window, None)
+                .child(group.clone())
+                .build()
+                .into_shared();
+            let old = text.metrics.constraint_stats();
+            let placed = layout_with_input_cached(&scene, size, &mut text, &input, &mut rows);
+            assert_eq!(
+                placed,
+                layout_with_input(&scene, size, &mut Text, &input),
+                "{kind:?} step {tick}"
+            );
+            let current = text.metrics.constraint_stats();
+            if tick == 1 {
+                assert!(
+                    current.linear_reused >= old.linear_reused + 13,
+                    "{kind:?} {old:?} -> {current:?}"
+                );
+                assert!(current.linear_solved > old.linear_solved);
+            }
         }
     }
 }

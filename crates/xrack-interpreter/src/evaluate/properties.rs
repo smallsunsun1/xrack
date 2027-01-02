@@ -183,7 +183,7 @@ impl Instance {
         self.read(member)
     }
 
-    fn read_property(&self, binding: &PropertyBinding) -> Result<Value> {
+    pub(super) fn read_property(&self, binding: &PropertyBinding) -> Result<Value> {
         let property = &binding.definition;
         let initial = match &property.source {
             PropertySource::Initial(initial) => initial,

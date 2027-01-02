@@ -444,11 +444,7 @@ impl WindowDamageState {
             work = capture_damage.work;
         } else if work == WindowDamage::Unchanged || repaint.is_some_and(|regions| regions.len == 0)
         {
-            if renderer.cache_opaque_layers || renderer.inspect_scene {
-                renderer.scene_changes = renderer
-                    .render_scene
-                    .synchronize(scene, renderer.scene_generation);
-            }
+            renderer.synchronize_scene(scene);
             xrack_runtime::update_profile::submit_gpu();
             xrack_runtime::update_profile::transfer_window_image();
             if transfer.is_some() {

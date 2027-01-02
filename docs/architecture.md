@@ -108,7 +108,7 @@ A bound widget keeps its mount and handlers. After composition the runtime proje
 
 [`State::select`](cargo.md#subscribe-to-a-field-or-a-derived-value) gives a projection its own runtime `ChangeSignal`. A selection owns its source, and the source keeps only weak references back to its selections. A read tracks the selection signal. Each update compares observed results and installs new values before notifying listeners. Dormant selections drop their cached value on the next write and sample again on demand. Whole-state readers retain their existing behavior. The runtime still owns dependency tracking and invalidation.
 
-Composition checks the direct child placements of each affected scope and uses copy-on-write along changed paths. It does not rerun clean child builders. The cost still depends on the immediate view count and the width of copied child arrays. 3D projections subscribe to their own authored children before preparing a viewport. Timers stay in declaration order and are filtered out of the published visual tree. Native views preserve embedded component routing and share the same `Node`, `UpdatePlan` and `FrameCache` as the rest of XRack.
+Composition checks the direct child placements of each affected scope and uses copy-on-write along changed paths. It does not rerun clean child builders. The number of immediate view placements still matters. Indexed writes to wide published child lists copy only the affected page paths. 3D projections subscribe to their own authored children before preparing a viewport. Timers stay in declaration order and are filtered out of the published visual tree. Native views preserve embedded component routing and share the same `Node`, `UpdatePlan` and `FrameCache` as the rest of XRack.
 
 A change to an element binding usually crosses three stages. The following entry points keep the order of those stages visible.
 
@@ -210,11 +210,46 @@ At a concrete call site, import `xrack_runtime::ComponentExt` for convenience me
 
 The [native host](../bindings/host/lib.rs) holds a weak reference to the observed instance. Its getter tracks the currently selected branch, row edits and nested model contents. The Kotlin and Swift adapters post to the main queue, compare the decoded snapshot with the previous one and notify subscribers only if its contents changed. Replacing a list with an equal list updates dependencies without notifying the subscriber. Unsubscribing detaches the graph edges and invalidates pending deliveries. See [mobile property observations](mobile-sdk.md#observe-a-property).
 
+A formula such as `out property <bool> ready <- root.distance >= 10;` can absorb
+a change from 1 to 7. A write marks its consumers for validation and may
+wake the host. The next read recomputes the formula and updates its
+subscriptions even if the result is still false. In that case downstream
+bindings keep their cached results. A separate direct dependency still
+invalidates the consumer. Both hosts [select the same scalar types](../crates/xrack-mlir/src/module/mod.rs)
+and compare floating-point values by bits. Models, resources and projected
+stack reads keep their own invalidation rules.
+
 ### Scene updates
 
 AOT and the interpreter assign identities to mounted items and stateful repeated rows. Reordering can change a path while preserving identity. Validate the target before delivering old input. A scene snapshot may share handles with a live mount, so retaining an old node does not freeze all interaction state.
 
 The component provides row and cell renderers. Layout determines the visible rows and columns, requests their content, and measures the resulting children. Rendering, accessibility and hit testing consume the final scene and layout together.
+
+The [prepared frame](../crates/xrack-layout/src/engine/frame.rs) carries a
+[scene delta](../crates/xrack-runtime/src/scene/scene_delta.rs) between the
+last and current **prepared** snapshots. Paths use logical table columns.
+The scene index and the [fixed render graph](../crates/xrack-renderer-wgpu/src/frame/render_graph/schedule.rs)
+each check their own previous snapshot before consuming this delta. Skipped
+frames, row moves, reordered declarations and patches over 512 entries can
+require a normal comparison. An empty patch never proves that hover, focus,
+animation or a render target is unchanged.
+
+A panel color change can [reuse the materialized rows](../crates/xrack-layout/src/view/projection.rs)
+of a table without retaining the old panel. This requires a stable provider,
+compatible geometry, clean reactive inputs and the same view state.
+`ListRowRenderer::tracked_window` makes the dependency contract explicit.
+Handwritten providers with untracked mutable inputs must use the regular
+constructors. Cell selection updates check the visible flags of each row
+before reusing its wrapper.
+
+A transform update can retain local placement for unaffected branches.
+When a grid needs measurement, [spans connect tracks](../crates/xrack-layout/src/engine/grid.rs).
+Only a changed track and its connected spans need new contributions.
+A change in available width can still reflow text across several rows.
+[Anchors](../crates/xrack-layout/src/engine/anchors.rs) validate each axis
+and propagate changes to dependent siblings. Both caches require a stable
+typography revision. They keep bounded snapshots and still inspect the
+current constraints before reusing any results.
 
 The component owns geometry observers, scroll endpoints and control bindings. Frames borrow these handles. The window owns input sessions and schedules active timers, animation, media and dialog registrations. Removing a component releases its registrations even if an older frame still exists.
 
@@ -432,6 +467,14 @@ on standard input. The compiler does not save or execute the draft.
 
 ### Editing scene snapshots
 
+[NodeChildren](../crates/xrack-runtime/src/node/children.rs) stores small
+sequences contiguously and pages wide published lists from 512 children.
+Use indexing, iteration or a batched edit for sparse changes. A logical path
+uses `child_at_mut`. Use `stored_at_mut` only for known dense template slots.
+Requesting a contiguous slice can materialize the entire sequence.
+An insertion or removal in the middle renumbers later siblings. Appends,
+tail removal and swaps preserve other pages.
+
 A [`Node`](../crates/xrack-runtime/src/node/mod.rs) shares its storage until a write. Construct an unpublished node with [`Node::builder`](../crates/xrack-runtime/src/node/edit.rs). Use `edit` for an existing subtree. Child indices in this API are logical scene indices, including in a row that only materializes some columns.
 
 ```rust
@@ -464,7 +507,7 @@ A projected table row exposes only the cells in its column window. Edit those ce
 - [NodeChanges](../crates/xrack-runtime/src/node/changes.rs) compares two snapshots. Replacing a focus target changes input and accessibility. [FrameCache](../crates/xrack-layout/src/engine/frame.rs) can pair the new scene with the previous geometry. A changed geometry observer still requires preparation. Rebinding a timer updates the current window registrations with the existing layout. Changing a Canvas request also invalidates paint.
 - `PaintComparison` names the inputs resolved separately by the caller. A composited layer can reuse its texture when only its root position or opacity changes and the relative geometry matches. The same changes on a descendant invalidate that texture.
 
-Declare the use of each new mounted input in [`item_bindings!`](../crates/xrack-runtime/src/node/bindings.rs). The declaration supplies the owner slot, getter, setter, frame comparison and optional scene feature. Regenerate Rust UI code for codegen ABI 136. Handwritten code reads `node.element_id()`, `node.common.fonts` and `node.list_view().metrics`. For table definitions, `node.table_view().header.as_ref()` returns the current header. Handwritten scene code now reads `node.list_view().metrics`, `node.table_view().header`, `node.tree_view().snapshot`, `node.stack_view().snapshot` and `node.split_view().weights`. Use the corresponding typed mutable accessor for the owning item. Pass `Some(fonts)` or `None` to `set_embedded_fonts` or `set_loaded_fonts` when changing the font source. The operation preserves unrelated item state and triggers measurement only if the source changed.
+Declare the use of each new mounted input in [`item_bindings!`](../crates/xrack-runtime/src/node/bindings.rs). The declaration supplies the owner slot, getter, setter, frame comparison and optional scene feature. Regenerate Rust UI code when [the codegen ABI](../crates/xrack-runtime/src/data/mod.rs) changes. Handwritten code reads `node.element_id()`, `node.common.fonts` and `node.list_view().metrics`. For table definitions, `node.table_view().header.as_ref()` returns the current header. Handwritten scene code now reads `node.list_view().metrics`, `node.table_view().header`, `node.tree_view().snapshot`, `node.stack_view().snapshot` and `node.split_view().weights`. Use the corresponding typed mutable accessor for the owning item. Pass `Some(fonts)` or `None` to `set_embedded_fonts` or `set_loaded_fonts` when changing the font source. The operation preserves unrelated item state and triggers measurement only if the source changed.
 
 ### Resource and layout plans
 
@@ -487,7 +530,19 @@ Built-in `TypedItem::paint` methods and registered `CustomItem::update_paint_nod
 
 A control can [retain separate runs](custom-items.md#reuse-parts-of-a-control) under keys it owns. A completed recording sets the draw order and removes missing keys. The [damage comparison](../crates/xrack-renderer-wgpu/src/frame/window_damage/parts.rs) can use old and new local commands only when the mount, layout, generation, coverage and environment are known. It may redraw an isolated run once when several small scissors would repeat the same mesh. Group opacity, effects, clipping and resource dependencies still constrain the enclosing draw.
 
-The [indexed mesh path](../crates/xrack-renderer-wgpu/src/items/custom_item/mod.rs) separates source edits from CPU preparation. The encoder can use an edit range only if it still has the exact base of that edit. A different renderer, a skipped frame or an evicted buffer requires a fresh comparison or upload. See the [renderer experiments](../benchmarks/paint_nodes/README.md#local-commands-and-sparse-mesh-edits) for the controls, input sequence and counters.
+The [indexed mesh path](../crates/xrack-renderer-wgpu/src/items/custom_item/mod.rs) separates source edits from CPU preparation. Vertex and index data have
+independent shared owners. Editing one channel keeps the other intact in
+every retained snapshot. CPU preparation can share the original index
+array with the painter. The encoder can use an edit range only if it still has the exact base of that edit. A different renderer, a skipped frame or an evicted buffer requires a fresh comparison or upload. See the [renderer experiments](../benchmarks/paint_nodes/README.md#local-commands-and-sparse-mesh-edits) for the controls, input sequence and counters.
+
+[Admission](../crates/xrack-renderer-wgpu/src/frame/retained_geometry.rs)
+depends on past reuse. A stable tree can grow from 1,024 to 2,048 local
+nodes while the cache has room. Frequent edits increase the delay before
+recording another tree. The [GPU mesh cache](../crates/xrack-painter/src/renderer/wgpu/subtree/admission.rs)
+shortens its idle lifetime under pressure. A large new mesh that would
+displace existing buffers can stream once before promotion. The byte and
+slot limits still apply. These hints never authorize a draw to reuse
+unverified data.
 
 A paint tree records a compatible group of solid fills in local paint order. The UI thread checks the current scene and relative layout against that record before skipping child painting and tessellation. A clean group submits one indexed draw with a shared transform. The render thread owns the GPU buffer. An in-flight frame keeps its immutable mesh alive if the UI drops or replaces the record. Changes to the display scale, scene generation or cache lifetime discard the UI records. A changed group can still reuse individual ranges of its previous mesh. See [geometry reuse and validation](../benchmarks/paint_nodes/README.md#reuse-and-invalidation).
 
@@ -511,7 +566,7 @@ Run LLVM FileCheck with `bazel test //tests:mlir_filecheck_test`. Use the `tests
 
 [PassKind and PassId](../crates/xrack-renderer-wgpu/src/rdg/pass.rs) give built-in stages a typed role and distinguish separate screen passes. A capture label is display text. A custom pass named `Forward` cannot inherit the built-in packet ordering rules.
 
-After scene preparation, the renderer can reason about the work needed for a frame at two levels. The [UI render graph](../crates/xrack-renderer-wgpu/src/frame/render_graph.rs) tracks paint invalidation and reuse. The [render dependency graph (RDG)](../crates/xrack-renderer-wgpu/src/rdg/mod.rs) tracks which passes produce and consume ranges of GPU resources. A clean viewport can supply a retained image to the current frame. The consumer still needs a valid binding for that image.
+After scene preparation, the renderer can reason about the work needed for a frame at two levels. The [UI render graph](../crates/xrack-renderer-wgpu/src/frame/render_graph/mod.rs) tracks paint invalidation and reuse. The [render dependency graph (RDG)](../crates/xrack-renderer-wgpu/src/rdg/mod.rs) tracks which passes produce and consume ranges of GPU resources. A clean viewport can supply a retained image to the current frame. The consumer still needs a valid binding for that image.
 
 1. **Declare work.** A window [captures packets](../crates/xrack-renderer-wgpu/src/frame/window_job.rs) and [links their bindings](../crates/xrack-renderer-wgpu/src/rdg/window.rs) to the painter's submission stages. A managed graph can instead supply its own [programs and transfers](../crates/xrack-renderer-wgpu/src/rdg/external.rs). Both paths use `FrameGraph`. Simple submissions can use a precomputed stage order without building an expanded graph.
 2. **Find the required values.** Each read depends on the latest writer of every interval it covers. The compiler walks back from exports, visible writes to imports and explicitly retained work. A full overwrite can eliminate the previous write. A load must preserve it.

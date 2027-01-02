@@ -80,7 +80,7 @@ pub use label::{
     LabelLayout, LabelLine, LabelMeasurements, LabelPlan, LabelStyle, PlannedLabelLine,
     TextAlignment, elide_to_width, uses_label_layout,
 };
-pub use linear::IntrinsicMeasurements;
+pub use linear::{ConstraintStats, IntrinsicMeasurements};
 pub use menu::{MenuEntry, MenuKey, MenuPanel, MenuRow, NativeTextMenu};
 pub use modal::{dialog_title_height, drawer_grip};
 use overlay::{menu, modal, popup, tooltip};
@@ -1592,6 +1592,13 @@ impl LayoutNode {
         })
     }
 
+    /// Whether both snapshots use the same measured children. Placement
+    /// and clipping of the parent still belong to the individual frame.
+    #[doc(hidden)]
+    pub fn shares_children_with(&self, other: &Self) -> bool {
+        self.child_storage.shares_children(&other.child_storage)
+    }
+
     /// Take the owned children, resolving any deferred coordinates.
     pub fn into_children(self) -> Vec<Self> {
         self.child_storage.into_children()
@@ -2674,7 +2681,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 });
             let window = xrack_runtime::ViewRowWindow::new(pinned, range);
             let delegates = if let Some(renderer) = renderer {
-                renderer.render_window_in_scene(node, window, &columns)
+                if node.kind == ItemKind::TableView
+                    && self.row_key.is_none()
+                    && let Some(cache) = self.row_layouts.as_deref_mut()
+                {
+                    cache.table_delegates(&self.path, node, &renderer, window, &columns)
+                } else {
+                    renderer.render_window_in_scene(node, window, &columns)
+                }
             } else {
                 window.render(|range| component.list_rows(&self.path, range))
             };
@@ -2694,10 +2708,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 self.row_layouts
                     .as_deref_mut()
                     .and_then(|cache| cache.prepared_list_rows(&self.path, scope, visible))
-            } else if node.kind == ItemKind::TableView
-                && grid.is_none()
-                && tree.is_none()
-                && tree_selection.is_none()
+            } else if node.kind == ItemKind::TableView && tree.is_none() && tree_selection.is_none()
             {
                 self.row_layouts.as_deref_mut().and_then(|cache| {
                     cache.prepared_table_rows(
@@ -2744,12 +2755,15 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         && (node.kind == ItemKind::GridView
                             || tree_selection.is_some()
                             || selection.is_some() && grid.is_none());
-                    let flags = [is_selected, mark_current];
+                    let cells = grid
+                        .zip(delegate.row_key)
+                        .map(|(view, row)| table::CellSelection { view, row, current });
+                    let flags = [is_selected, mark_current, cells.is_some()];
                     let source = if let Some(cache) = &mut prepared_rows
                         && (plain_list != (delegate.kind == ItemKind::TableRow))
                         && delegate.row_key.is_some()
                     {
-                        if let Some(row) = cache.reuse(index, &delegate, flags) {
+                        if let Some(row) = cache.reuse(index, &delegate, flags, cells) {
                             return row;
                         }
                         (!delegate.owns_storage()).then(|| delegate.snapshot_identity())
@@ -2781,22 +2795,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                             xrack_runtime::Length(f64::from(indentation)),
                         );
                     }
-                    if let (Some(view), Some(key)) = (grid, row.row_key) {
-                        let columns = delegate.table_columns().window.clone();
-                        for (column, cell) in columns
-                            .materialized_indices(delegate.children.len())
-                            .zip(delegate.children_mut().iter_mut())
-                        {
-                            if !cell.is_visible() {
-                                continue;
-                            }
-                            if view.contains_cell(key, column) {
-                                cell.write_input("table-selected", true);
-                            }
-                            if current && view.current_column() == Some(column) {
-                                cell.write_input("table-current", true);
-                            }
-                        }
+                    if let Some(cells) = cells {
+                        cells.project(&mut delegate);
                     }
                     if matches!(node.kind, ItemKind::ListView | ItemKind::GridView)
                         && delegate.is_item_delegate()
@@ -2875,16 +2875,22 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 .any(|row| row.contains_scene_feature(xrack_runtime::SceneFeature::ListPreparation))
         {
             let columns = node.table_columns().window.clone();
-            for (index, (child, item)) in columns.materialized_indices(node.children.len()).zip(
-                node.children_mut()
-                    .iter_mut()
-                    .zip(&mut layout.child_storage.children_mut().children),
-            ) {
-                self.path.push(index);
-                self.materialize_visible_rows(component, child, item);
-                layout.missing_descendant_list_rows |= item.has_missing_list_rows();
-                self.path.pop();
-            }
+            node.children_mut().visit_feature_mut(
+                xrack_runtime::SceneFeature::ListPreparation,
+                |slot, child| {
+                    let Some(index) = columns.logical_index(slot) else {
+                        return;
+                    };
+                    let Some(item) = layout.child_storage.children_mut().children.get_mut(slot)
+                    else {
+                        return;
+                    };
+                    self.path.push(index);
+                    self.materialize_visible_rows(component, child, item);
+                    layout.missing_descendant_list_rows |= item.has_missing_list_rows();
+                    self.path.pop();
+                },
+            );
         }
         if let Some((index, page)) = node
             .swipe_preview_mut()

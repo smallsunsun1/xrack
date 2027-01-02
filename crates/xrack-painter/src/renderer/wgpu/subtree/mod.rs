@@ -13,6 +13,8 @@ const MAX_ROOTS: usize = 128;
 const MAX_VERTICES: usize = 32 * 1024;
 const MAX_DRAWS: usize = 4096;
 const IDLE_FLUSHES: u64 = 60;
+mod admission;
+use admission::Admission;
 
 /// Counters for the active canvas encoder. A root can have a mix of
 /// retained commands and streamed commands in the same frame.
@@ -64,6 +66,10 @@ pub struct SubtreeStats {
     pub position_draws: u64,
     /// Convex commands submitted as one indexed fill and fringe.
     pub joined_draws: u64,
+    /// Cold roots streamed rather than displacing a hot working set.
+    pub admission_deferrals: u64,
+    /// Entries released before the normal lifetime under memory pressure.
+    pub pressure_evictions: u64,
     /// Bytes reserved for mesh data, including pending admission.
     pub resident_bytes: u64,
 }
@@ -71,6 +77,7 @@ pub struct SubtreeStats {
 #[derive(Default, Debug)]
 pub(super) struct Cache {
     entries: HashMap<u64, Entry>,
+    admission: Admission,
     bytes: usize,
     pub stats: SubtreeStats,
 }
@@ -92,14 +99,41 @@ struct MeshDelta {
     dirty: super::super::DirtyRanges,
 }
 
+// Ordinary UI captures construct and own their Vecs. Only indexed geometry
+// shares independent streams between immutable revisions.
+#[derive(Clone, Debug)]
+enum Stream<T> {
+    Local(Vec<T>),
+    Shared(Arc<Vec<T>>),
+}
+
+impl<T> std::ops::Deref for Stream<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Local(v) => v,
+            Self::Shared(v) => v,
+        }
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Stream<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Local(v) => v,
+            Self::Shared(v) => Arc::make_mut(v),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Mesh {
     delta: Option<Box<MeshDelta>>,
     glyphs: Vec<[Vertex; 2]>,
     base: Transform2D,
-    colors: Vec<[f32; 4]>,
-    vertices: Vec<Local>,
-    indices: Vec<u32>,
+    colors: Stream<[f32; 4]>,
+    vertices: Stream<Local>,
+    indices: Stream<u32>,
     slots: Vec<Slot>,
 }
 
@@ -263,9 +297,9 @@ impl Mesh {
             base: root.transform,
             delta: None,
             glyphs: Vec::new(),
-            colors: Vec::new(),
-            vertices: Vec::new(),
-            indices: Vec::new(),
+            colors: Stream::Local(Vec::new()),
+            vertices: Stream::Local(Vec::new()),
+            indices: Stream::Local(Vec::new()),
             slots: Vec::with_capacity(items.len()),
         };
         for &index in items {
@@ -367,7 +401,7 @@ impl Entry {
             .get_or_insert_with(|| {
                 let mut data = Vec::with_capacity(size);
                 data.extend_from_slice(rgb::bytemuck::cast_slice(&mesh.glyphs));
-                for v in &mesh.vertices {
+                for v in mesh.vertices.iter() {
                     data.extend_from_slice(rgb::bytemuck::bytes_of(&v.vertex));
                     data.extend_from_slice(rgb::bytemuck::bytes_of(&v.edge));
                 }
@@ -398,11 +432,15 @@ impl Cache {
         verts: &[Vertex],
         frame: u64,
     ) -> Option<Plan> {
+        self.admission.observe(self.entries.len(), self.bytes);
         if !self.entries.is_empty() {
+            let lifetime = self.admission.lifetime();
             self.entries.retain(|_, e| {
-                if frame.wrapping_sub(e.last) <= IDLE_FLUSHES {
+                let age = frame.wrapping_sub(e.last);
+                if age <= lifetime {
                     return true;
                 }
+                self.stats.pressure_evictions += u64::from(age <= IDLE_FLUSHES);
                 self.bytes -= e.bytes();
                 false
             });
@@ -449,6 +487,11 @@ impl Cache {
                 .map(|(_, n)| n)
                 .sum::<usize>();
             if !(8..=MAX_VERTICES).contains(&size) {
+                continue;
+            }
+            if self.admission.defer_stream(size) && !self.entries.contains_key(&key) {
+                self.stats.admission_deferrals += 1;
+                self.stats.streamed_draws += items.len() as u64;
                 continue;
             }
             let mut hits = 0;
@@ -588,7 +631,7 @@ impl FrozenMesh {
     // per-vertex premultiplied colors in a single device buffer.
     pub(super) fn indexed(
         vertices: impl ExactSizeIterator<Item = ([f32; 2], [f32; 2], crate::Color)>,
-        indices: &[u32],
+        indices: Arc<Vec<u32>>,
     ) -> Option<Self> {
         let count = vertices.len();
         if indices.is_empty()
@@ -601,26 +644,32 @@ impl FrozenMesh {
         {
             return None;
         }
-        let mut mesh = Mesh {
-            base: Transform2D::identity(),
-            vertices: Vec::with_capacity(count),
-            colors: Vec::with_capacity(count),
-            indices: indices.to_vec(),
-            slots: Vec::new(),
-            delta: None,
-            glyphs: Vec::new(),
-        };
+        let mut packed = Vec::with_capacity(count);
+        let mut colors = Vec::with_capacity(count);
         for ([x, y], [u, v], color) in vertices {
             if ![x, y, u, v].into_iter().all(f32::is_finite) {
                 return None;
             }
-            mesh.vertices.push(Local {
+            packed.push(Local {
                 vertex: Vertex::new(x, y, u, v),
                 edge: [0.; 2],
             });
-            mesh.colors.push(color.premultiplied().to_array());
+            colors.push(color.premultiplied().to_array());
         }
-        (mesh.vertices.len() == count).then(|| Self(Arc::new(mesh), None))
+        (packed.len() == count).then(|| {
+            Self(
+                Arc::new(Mesh {
+                    base: Transform2D::identity(),
+                    vertices: Stream::Shared(Arc::new(packed)),
+                    colors: Stream::Shared(Arc::new(colors)),
+                    indices: Stream::Shared(indices),
+                    slots: Vec::new(),
+                    delta: None,
+                    glyphs: Vec::new(),
+                }),
+                None,
+            )
+        })
     }
 
     pub(super) fn indexed_key(&self) -> u64 {
@@ -756,7 +805,7 @@ impl crate::Canvas<super::WGPURenderer> {
             let first = slot.first_index as usize;
             mesh.indices.extend_from_within(first..first + 6);
         }
-        mesh.colors = colors;
+        mesh.colors = Stream::Local(colors);
         Some(FrozenMesh(Arc::new(mesh), None))
     }
 
@@ -919,7 +968,12 @@ impl Cache {
         }
         // An oversized custom mesh can be drawn without evicting the entire
         // resident cache or letting the cache grow beyond its byte budget.
-        let buffer = if mesh.bytes() > MAX_BYTES {
+        let defer = mesh.bytes() <= MAX_BYTES
+            && self.bytes + mesh.bytes() > MAX_BYTES
+            && !self.entries.contains_key(&root.key)
+            && self.admission.defer_mesh(root.key, mesh.bytes(), frame);
+        self.stats.admission_deferrals += u64::from(defer);
+        let buffer = if mesh.bytes() > MAX_BYTES || defer {
             Entry {
                 hot: None,
                 overlaid: None,
@@ -1112,10 +1166,10 @@ impl crate::Canvas<super::WGPURenderer> {
                 base: Transform2D::identity(),
                 delta: None,
                 glyphs: Vec::new(),
-                vertices,
-                colors: vec![],
+                vertices: Stream::Local(vertices),
+                colors: Stream::Local(vec![]),
                 slots: vec![],
-                indices: vec![],
+                indices: Stream::Local(vec![]),
             }),
             None,
         );
@@ -1298,7 +1352,7 @@ impl FrozenQuads {
             first = end;
         }
         let mesh = Arc::make_mut(&mut self.mesh.0);
-        mesh.vertices = Vec::new();
+        mesh.vertices = Stream::Local(Vec::new());
         mesh.glyphs = glyphs;
         self.params.glyph_instances = true;
         true

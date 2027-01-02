@@ -4,6 +4,7 @@ use xrack_runtime::{CrossAxisAlignment, LayoutAlignment, Length, Node};
 
 mod editor_identity;
 mod incremental;
+mod projection;
 mod stack_back;
 mod touch_spin;
 
@@ -3802,7 +3803,7 @@ fn reentering_a_page_with_tab_skips_an_opted_out_remembered_control() {
         input.focus_target(&root, &frame, outside);
         let mut leaf = &mut root;
         for &i in &remembered {
-            leaf = &mut leaf.children_mut()[i];
+            leaf = leaf.child_at_mut(i).unwrap();
         }
         boolean(leaf, "focus-on-tab-navigation", false);
         let frame = layout_with_input(&root, size, &mut Text, &input);
@@ -7238,7 +7239,7 @@ fn nested_rounded_clips_require_a_shared_visible_area() {
     root.push_child(outer);
 
     for (offset, expected) in [(24.0, false), (22.0, true)] {
-        let inner = &mut root.children_mut()[0].children_mut()[0];
+        let inner = root.child_at_mut(0).unwrap().child_at_mut(0).unwrap();
         length(inner, "x", offset);
         length(inner, "y", offset);
         let frame = layout(&root, Size::new(64.0, 48.0), &mut Text);

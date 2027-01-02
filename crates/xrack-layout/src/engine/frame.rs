@@ -1,4 +1,5 @@
 use super::area_2d::Area2DFrame;
+use crate::view::projection::VirtualProjection;
 use crate::{
     Interaction, LayoutNode, OverscrollFrame, Rect, Size, Target,
     frame_projection::{absolute_leaf_changes, reproject},
@@ -14,7 +15,8 @@ use std::{
 use web_time::Instant;
 use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{
-    ChangeSignal, Component, MountedItemId, Node, Property, RoutedEvent, RowKey, SceneFeature,
+    ChangeSignal, Component, MountedItemId, Node, Property, RoutedEvent, RowKey, SceneDelta,
+    SceneFeature,
 };
 
 type MountedPaths = BTreeMap<MountedItemId, Option<Vec<usize>>>;
@@ -116,6 +118,7 @@ pub use xrack_runtime::update_profile::{FramePreparation, FrameReason};
 #[derive(Clone)]
 pub struct PreparedFrame {
     pub(crate) source_generation: u64,
+    delta: SceneDelta,
     scene: Rc<Node>,
     layout: Rc<LayoutNode>,
     viewport: Size,
@@ -198,6 +201,7 @@ impl PreparedFrame {
 
     fn preview_view_mut(&mut self, path: &[usize]) -> Option<&mut Node> {
         self.uses_base_scene = false;
+        self.delta = SceneDelta::default();
         path.iter()
             .try_fold(Rc::make_mut(&mut self.scene), |node, &index| {
                 node.child_at_mut(index)
@@ -387,6 +391,12 @@ impl PreparedFrame {
         self.generation
     }
 
+    /// Relative to the previous output of this cache, including virtual rows.
+    /// A consumer which skipped a frame must check both snapshot identities.
+    pub fn scene_delta(&self) -> &SceneDelta {
+        &self.delta
+    }
+
     pub fn preparation(&self) -> FramePreparation {
         self.reason.preparation()
     }
@@ -407,6 +417,8 @@ impl PreparedFrame {
 #[doc(hidden)]
 pub struct FrameCache {
     input: Option<FrameInput>,
+    output: Weak<Node>,
+    rows: Option<VirtualProjection>,
     input_changed: ChangeSignal,
     invalidation: Cell<Option<FrameReason>>,
     prepared: Property<(Option<Rc<Node>>, Rc<LayoutNode>)>,
@@ -507,6 +519,8 @@ impl FrameCache {
         } else {
             scene
         };
+        let previous_output = self.output.upgrade();
+        let mut prepared_delta = None;
         let changed_scene = self
             .input
             .as_ref()
@@ -568,9 +582,28 @@ impl FrameCache {
         let mut projected_positions = false;
         if same_geometry_inputs && let Some(last) = &mut self.input {
             if !Rc::ptr_eq(&last.scene, &scene) {
-                // Prepared scenes with materialized rows must be rebuilt from
-                // the new base, even if the base changed only in paint data.
-                if !self.uses_base_scene || !last.scene.same_frame_inputs(&scene) {
+                let compatible = (self.uses_base_scene || self.rows.is_some()) && {
+                    let delta = SceneDelta::between(&last.scene, &scene);
+                    let reuse = if delta.is_full() {
+                        last.scene.same_frame_inputs(&scene)
+                    } else {
+                        delta.permits_layout_reuse()
+                    };
+                    if previous_output
+                        .as_ref()
+                        .is_some_and(|old| old.shares_storage_with(&last.scene))
+                    {
+                        prepared_delta = Some(delta);
+                    }
+                    reuse
+                        && (self.uses_base_scene
+                            || (!self.prepared.is_dirty()
+                                && self
+                                    .rows
+                                    .as_mut()
+                                    .is_some_and(|rows| rows.rebase(&last.scene, &scene))))
+                };
+                if !compatible {
                     if self.uses_base_scene
                         && !self.prepared.is_dirty()
                         && let Some(layout) = self.layout.upgrade()
@@ -654,12 +687,19 @@ impl FrameCache {
         let (prepared, layout) = self.prepared.get(|| {
             reused = false;
             self.input_changed.track();
+            self.rows = None;
             if let Some(layout) = projection {
                 return (None, layout);
             }
             let (prepared, layout) = resolve(scene.clone(), recyclable);
             self.uses_base_scene = Rc::ptr_eq(&scene, &prepared);
-            ((!self.uses_base_scene).then_some(prepared), Rc::new(layout))
+            if !self.uses_base_scene {
+                self.rows = VirtualProjection::capture(&scene, &prepared, &layout);
+            }
+            (
+                (!self.uses_base_scene && self.rows.is_none()).then_some(prepared),
+                Rc::new(layout),
+            )
         });
         self.layout = Rc::downgrade(&layout);
         let reason = match (reused, projected) {
@@ -675,7 +715,9 @@ impl FrameCache {
             self.generation = NEXT_FRAME.fetch_add(1, Ordering::Relaxed);
             self.mounted_paths = Rc::default();
         }
-        let scene = prepared.unwrap_or(scene);
+        let scene = prepared
+            .or_else(|| self.rows.as_ref().map(|rows| rows.scene.clone()))
+            .unwrap_or(scene);
         let (scene, uses_base_scene) =
             if self.area_2d.is_some() || scene.contains_scene_feature(SceneFeature::Area2D) {
                 let authored = scene.clone();
@@ -689,8 +731,18 @@ impl FrameCache {
             } else {
                 (scene, self.uses_base_scene)
             };
+        // Never publish a delta against the authored tree when the renderer
+        // will see projected rows, physics results or a prepared preview.
+        let delta = previous_output.map_or_else(SceneDelta::default, |previous| {
+            if uses_base_scene && let Some(delta) = prepared_delta {
+                return delta;
+            }
+            SceneDelta::between(&previous, &scene)
+        });
+        self.output = Rc::downgrade(&scene);
         PreparedFrame {
             source_generation: 0,
+            delta,
             scene,
             layout,
             viewport,

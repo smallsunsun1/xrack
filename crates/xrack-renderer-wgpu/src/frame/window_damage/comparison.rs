@@ -426,23 +426,17 @@ fn collect_local_paint_changes(
                 .intersect(viewport),
         );
     }
-    before
-        .children
-        .iter()
-        .zip(&after.children)
-        .zip(&layout.children)
-        .all(|((before, after), layout)| {
-            before.shares_storage_with(after)
-                || collect_local_paint_changes(
-                    before,
-                    after,
-                    layout,
-                    frame,
-                    geometry,
-                    damage,
-                    clipped_parts,
-                )
-        })
+    before.changed_children_match(after, |slot, before, after| {
+        collect_local_paint_changes(
+            before,
+            after,
+            &layout.children[slot],
+            frame,
+            geometry,
+            damage,
+            clipped_parts,
+        )
+    })
 }
 
 fn same_layout(old: Option<&Rc<LayoutNode>>, new: Option<&Rc<LayoutNode>>) -> bool {

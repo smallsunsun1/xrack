@@ -1,5 +1,6 @@
 //! UI-thread render graph. One flat arena per fixed declaration tree. Dynamic
 //! mounts keep their own path/row based caches; a declaration isn't a RowKey.
+mod schedule;
 use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 use xrack_layout::item::{ItemPaint, ItemPaintSlot, paint};
 use xrack_painter::renderer::DirtyRanges;
@@ -12,6 +13,9 @@ const MAX_PAGES: usize = 8;
 pub struct RenderGraphStats {
     pub slots: usize,
     pub compared: usize,
+    /// Slots visited directly through validated change paths.
+    pub scheduled: usize,
+    pub scheduled_frames: usize,
     /// Mounted declarations invalidated by a live property since the last sync.
     pub dependency_invalidations: usize,
     pub skipped: usize,
@@ -41,6 +45,8 @@ pub(crate) struct RenderGraph {
     // clean item paint caches. Bounded by MAX_SLOTS, reused each sync.
     invalid: Vec<Range<usize>>,
     stats: RenderGraphStats,
+    previous: Option<(xrack_runtime::SharedNodeIdentity, RenderPlan)>,
+    regions: Vec<Range<usize>>,
 }
 
 struct Slot {
@@ -66,12 +72,27 @@ fn watch(
 }
 
 impl RenderGraph {
+    /// Formula invalidations wake a tracker before the next value is known.
+    /// Drop only entries proved clean by an actual evaluation. An older scene
+    /// submitted before its replacement must leave live writes pending.
+    fn retire_equal_inputs(&self) {
+        self.pending.borrow_mut().retain(|&i| {
+            self.slots
+                .get(i)
+                .and_then(Option::as_ref)
+                .and_then(|slot| slot.inputs.as_ref())
+                .is_none_or(xrack_runtime::PropertyTracker::is_dirty)
+        });
+    }
+
     pub fn pending_ranges(&self) -> Vec<Range<usize>> {
+        self.retire_equal_inputs();
         let mut ranges = DirtyRanges::default();
         for &index in self.pending.borrow().iter() {
             ranges.mark(index..index + 1);
         }
         for page in &self.pages {
+            page.retire_equal_inputs();
             let base = (page.first - self.first) as usize;
             for &index in page.pending.borrow().iter() {
                 ranges.mark(base + index..base + index + 1);
@@ -80,6 +101,8 @@ impl RenderGraph {
         ranges.intervals().to_vec()
     }
     fn reset(&mut self) {
+        self.previous = None;
+        self.regions.clear();
         self.pages.clear();
         self.slots.clear();
         self.pending.borrow_mut().clear();
@@ -92,7 +115,26 @@ impl RenderGraph {
         self.dirty.intervals()
     }
 
+    #[cfg(test)]
     pub fn synchronize(&mut self, root: &Node) {
+        self.synchronize_delta(root, &xrack_runtime::SceneDelta::default());
+    }
+
+    pub fn synchronize_delta(&mut self, root: &Node, delta: &xrack_runtime::SceneDelta) {
+        self.retire_equal_inputs();
+        for page in &self.pages {
+            page.retire_equal_inputs();
+        }
+        if !self.schedule(root, delta) {
+            self.synchronize_tree(root);
+        }
+        self.previous = root
+            .render_plan()
+            .filter(|_| self.stats.slots != 0)
+            .map(|plan| (root.snapshot_identity(), plan));
+    }
+
+    fn synchronize_tree(&mut self, root: &Node) {
         let previous_regions = self.stats.regions;
         self.dirty.clear();
         self.invalid.clear();
@@ -204,6 +246,10 @@ impl RenderGraph {
             self.stats = RenderGraphStats::default();
             return;
         }
+        self.finish_slots();
+    }
+
+    fn finish_slots(&mut self) {
         self.stats.slots = self.slots.len();
         for range in &self.invalid {
             self.dirty.mark(range.clone());
@@ -222,6 +268,7 @@ impl RenderGraph {
     // mount belong to the keyed painter. Damage to the window itself affects
     // composition, not every child's local content.
     fn partition(&mut self, root: &Node) {
+        self.regions.clear();
         if root.list_view().metrics.is_some()
             || root.children.len() + 1 == self.slots.len() && root.children.len() > 64
         {
@@ -255,6 +302,7 @@ impl RenderGraph {
                 cursor += 1;
             }
             let dirty = self.invalid.get(cursor).is_some_and(|r| r.start < end);
+            self.regions.push(start..end);
             self.stats.regions += 1;
             self.stats.dirty_regions += usize::from(dirty);
             // Keep substantial passive panels out of a changing sibling's
@@ -266,21 +314,19 @@ impl RenderGraph {
         }
     }
 
-    fn visit(&mut self, node: &Node, index: usize) -> Option<usize> {
-        let plan = node.render_plan()?;
+    fn update_slot(
+        &mut self,
+        node: &Node,
+        index: usize,
+        end: usize,
+        plan: RenderPlan,
+    ) -> Option<bool> {
         let span = plan.declarations();
-        if span.start.checked_sub(self.first)? as usize != index || index >= MAX_SLOTS {
-            return None;
-        }
-        let end = index.checked_add(span.len())?;
-        if end > self.slots.len() {
-            return None;
-        }
         let mut changed_end = index;
         if let Some(slot) = self.slots.get_mut(index)?.as_mut() {
             if slot.source.shares_storage_with(node) {
                 self.stats.skipped += span.len();
-                return Some(end);
+                return Some(false);
             }
             self.stats.compared += 1;
             let pending = self.pending.borrow_mut().remove(&index);
@@ -335,6 +381,22 @@ impl RenderGraph {
                 self.invalid.push(index..changed_end);
             }
         }
+        Some(true)
+    }
+
+    fn visit(&mut self, node: &Node, index: usize) -> Option<usize> {
+        let plan = node.render_plan()?;
+        let span = plan.declarations();
+        if span.start.checked_sub(self.first)? as usize != index || index >= MAX_SLOTS {
+            return None;
+        }
+        let end = index.checked_add(span.len())?;
+        if end > self.slots.len() {
+            return None;
+        }
+        if !self.update_slot(node, index, end, plan)? {
+            return Some(end);
+        }
         // Descendants of a Loader, conditional or repeat have live identity.
         // They continue through the keyed path. Fixed siblings remain indexed.
         // A materialized view owns its row wrappers. Its template span
@@ -353,14 +415,7 @@ impl RenderGraph {
         // The display list accepts a fixed set of leaf roles and passive
         // containers. Propagate mandatory paint scopes once, so a nested
         // control doesn't cause a failed batch attempt at every ancestor.
-        let mut scoped = !matches!(
-            paint(node),
-            ItemPaint::Rectangle
-                | ItemPaint::Container(_)
-                | ItemPaint::Text
-                | ItemPaint::Label
-                | ItemPaint::Image { animated: false }
-        );
+        let mut scoped = scope_required(node);
         let mut cursor = index + 1;
         for child in &node.children {
             let child_slot = cursor;
@@ -421,200 +476,15 @@ fn planned_root(node: &Node) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn large_windows_keep_sparse_changes_relative_to_the_mount() {
-        let mut root = Node::new("Window", None);
-        root.set_render_plan(RenderPlan::new(40, 4141, 0, RenderPlan::PAINT));
-        for i in 41..4141 {
-            let mut node = Node::new("Rectangle", None);
-            node.set_render_plan(RenderPlan::new(
-                i,
-                i + 1,
-                RenderPlan::PAINT,
-                RenderPlan::PAINT,
-            ));
-            root.push_child(node);
-        }
-        let mut graph = RenderGraph::default();
-        graph.synchronize(&root);
-        assert_eq!(graph.stats().slots, 4100);
-        root.children_mut()[4097].write_input("opacity", 0.5);
-        graph.synchronize(&root);
-        assert_eq!(graph.stats().dirty_regions, 1);
-        assert_eq!(graph.dirty(), &[4098..4099]);
-        assert!(graph.visual(&root.children[4097]).is_some());
-        assert!(graph.visual(&root).is_none());
-        root.children_mut().swap(0, 1);
-        graph.synchronize(&root);
-        assert_eq!(graph.stats().slots, 0);
-    }
-
-    #[test]
-    fn world_and_hud_keep_independent_paint_regions() {
-        let mut scene = Node::new("Window", None);
-        scene.set_render_plan(RenderPlan::new(11, 45, 0, RenderPlan::PAINT));
-        let mut hud = Node::new("Rectangle", Some("hud"));
-        hud.set_render_plan(RenderPlan::new(12, 44, 0, RenderPlan::PAINT));
-        for i in 13..44 {
-            let mut digit = Node::new("Rectangle", None);
-            digit.set_render_plan(RenderPlan::new(
-                i,
-                i + 1,
-                RenderPlan::PAINT,
-                RenderPlan::PAINT,
-            ));
-            hud.push_child(digit);
-        }
-        let mut world = Node::new("SceneView3D", Some("world"));
-        world.set_render_plan(RenderPlan::new(
-            44,
-            45,
-            RenderPlan::PAINT,
-            RenderPlan::PAINT,
-        ));
-        scene.extend_children([hud, world]);
-        let mut g = RenderGraph::default();
-        g.synchronize(&scene);
-        assert_eq!((g.stats().regions, g.stats().dirty_regions), (2, 2));
-        assert!(g.requires_scope(&scene.children[0]));
-        assert!(g.boundary(&scene.children[0]));
-        scene.children_mut()[1].write_input("camera-yaw", 13.);
-        g.synchronize(&scene);
-        assert_eq!(g.stats().dirty_regions, 1);
-        assert_eq!(g.stats().skipped, 32);
-        scene.children_mut()[0].children_mut()[6].write_input("opacity", 0.7);
-        g.synchronize(&scene);
-        assert_eq!(g.stats().dirty_regions, 1);
-        assert_eq!(g.dirty(), &[8..9]);
-        g.synchronize(&scene);
-        assert_eq!(g.stats().dirty_regions, 0);
-    }
-
-    #[test]
-    fn coalesces_out_of_order_ranges_and_bounds_fragmentation() {
-        let mut dirty = DirtyRanges::default();
-        for span in [6..8, 4..5, 1..3, 2..4, 6..7, 9..9] {
-            dirty.mark(span);
-        }
-        assert_eq!(dirty.intervals(), &[1..5, 6..8]);
-        dirty.mark(5..6);
-        assert_eq!(dirty.intervals(), std::slice::from_ref(&(1..8)));
-        for i in (10..210).step_by(2) {
-            dirty.mark(i..i + 1);
-        }
-        assert!(dirty.intervals().len() <= 32);
-        for i in (10..210).step_by(2) {
-            assert!(dirty.intervals().iter().any(|span| span.contains(&i)));
-        }
-    }
-
-    #[test]
-    fn observed_properties_schedule_only_the_active_branches() {
-        use xrack_runtime::{Property, RenderReadScope};
-        let a = Property::<i64>::default();
-        let b = Property::<i64>::default();
-        let choose = Property::<bool>::default();
-        let doubled = Property::<i64>::default();
-        let render = || {
-            let mut root = Node::new("Window", None);
-            root.set_render_plan(RenderPlan::new(11, 14, 0, RenderPlan::TEXT));
-            for i in 0..2 {
-                let mut label = Node::new("Text", None);
-                label.set_render_plan(RenderPlan::new(
-                    12 + i,
-                    13 + i,
-                    RenderPlan::TEXT,
-                    RenderPlan::TEXT,
-                ));
-                let reads = RenderReadScope::begin();
-                let value = if i == 0 && choose.get(|| true) {
-                    doubled.get(|| a.get(|| 1) * 2)
-                } else {
-                    b.get(|| 0)
-                };
-                label.write_input("text", value.to_string());
-                reads.finish(&mut label);
-                root.push_child(label);
-            }
-            root
-        };
-        let mut graph = RenderGraph::default();
-        let old = render();
-        graph.synchronize(&old);
-        a.set_if_changed(2);
-        a.set_if_changed(3);
-        assert_eq!(graph.pending_ranges(), vec![1..2]);
-        // An old snapshot can be submitted before the new scene is evaluated.
-        graph.synchronize(&old);
-        assert_eq!(graph.pending_ranges(), vec![1..2]);
-        graph.synchronize(&render());
-        assert_eq!(graph.dirty(), &[1..2]);
-        assert!(graph.pending_ranges().is_empty());
-        choose.set(false);
-        graph.synchronize(&render());
-        a.set(9);
-        assert!(graph.pending_ranges().is_empty());
-        b.set(11);
-        assert_eq!(graph.pending_ranges(), vec![1..3]);
-        graph.synchronize(&render());
-        assert_eq!(graph.stats().dependency_invalidations, 2);
-        assert_eq!(graph.dirty(), &[1..3]);
-        graph.synchronize(&Node::new("Window", None));
-        b.set(15);
-        assert!(graph.pending_ranges().is_empty());
-    }
-
-    #[test]
-    fn merged_upload_gaps_do_not_invalidate_clean_visuals() {
-        let mut root = Node::new("Window", None);
-        root.set_render_plan(RenderPlan::new(0, 129, 0, 0));
-        for i in 1..129 {
-            let mut child = Node::new("Rectangle", None);
-            child.set_render_plan(RenderPlan::new(i, i + 1, 0, 0));
-            root.push_child(child);
-        }
-        let mut graph = RenderGraph::default();
-        graph.synchronize(&root);
-        assert_eq!(graph.stats().dirty, 129);
-        for child in root.children_mut().iter_mut().step_by(2) {
-            child.write_input("background", xrack_runtime::Color(0xdeadbeff));
-        }
-        graph.synchronize(&root);
-        assert_eq!(graph.stats().dirty, 64);
-        assert_eq!(graph.invalid.len(), 64);
-        assert!(graph.dirty().len() <= 32);
-        assert!(graph.dirty().iter().map(|span| span.len()).sum::<usize>() > 64);
-        graph.synchronize(&root);
-        assert_eq!(graph.stats().dirty, 0);
-        assert_eq!(graph.stats().skipped, 129);
-    }
-
-    #[test]
-    fn dynamic_mount_keeps_its_own_identity_and_fixed_siblings_stay_indexed() {
-        let mut root = Node::new("Window", None);
-        root.set_render_plan(RenderPlan::new(10, 14, 0, RenderPlan::STRUCTURE));
-        let mut loader = Node::new("Loader", None);
-        loader.set_render_plan(RenderPlan::new(
-            11,
-            13,
-            RenderPlan::STRUCTURE,
-            RenderPlan::STRUCTURE,
-        ));
-        let mut fixed = Node::new("Rectangle", None);
-        fixed.set_render_plan(RenderPlan::new(13, 14, 0, 0));
-        root.extend_children([loader, fixed]);
-        let mut graph = RenderGraph::default();
-        graph.synchronize(&root);
-        let mut mounted = Node::new("Rectangle", None);
-        mounted.set_render_plan(RenderPlan::new(13, 14, 0, 0));
-        root.children_mut()[0].push_child(mounted);
-        graph.synchronize(&root);
-        assert!(graph.visual(&root.children[0].children[0]).is_none());
-        assert!(graph.visual(&root.children[1]).is_some());
-        assert_eq!(graph.stats().skipped, 1);
-        assert_eq!(graph.stats().slots, 4);
-    }
+fn scope_required(node: &Node) -> bool {
+    !matches!(
+        paint(node),
+        ItemPaint::Rectangle
+            | ItemPaint::Container(_)
+            | ItemPaint::Text
+            | ItemPaint::Label
+            | ItemPaint::Image { animated: false }
+    )
 }

@@ -998,6 +998,7 @@ struct Function {
 }
 
 struct PropertyDef {
+    compare_result: bool,
     item_input: bool,
     item_writable: bool,
     #[cfg(all(feature = "live-reload", any(unix, windows)))]

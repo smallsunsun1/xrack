@@ -1979,7 +1979,15 @@ fn prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends() 
                 prepare_scene_with_input(ui, base, viewport, &mut ui_driver::FixedText, input)
             });
             assert!(!prepared.uses_base_scene());
-            assert_eq!(prepared.preparation(), FramePreparation::LaidOut);
+            assert_eq!(
+                prepared.preparation(),
+                if step == 1 {
+                    FramePreparation::Reused
+                } else {
+                    FramePreparation::LaidOut
+                },
+                "prepared table step {step}"
+            );
             assert!(prepared.generation() > previous_generation);
             previous_generation = prepared.generation();
             let (scene, layout) = prepared.parts();

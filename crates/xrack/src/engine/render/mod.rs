@@ -356,7 +356,9 @@ fn project<'a>(
     )))
 }
 pub(super) mod parallel;
+mod tails;
 pub(super) struct Delta {
+    tails: BTreeMap<u32, tails::Tail>,
     edits: Vec<(RenderSlot, Row, Option<Movement>)>,
     inspected: usize,
     translated: usize,
@@ -400,6 +402,7 @@ impl DeltaInput<'_> {
         dirty.dedup();
         let inspected = dirty.len();
         let mut edits = Vec::with_capacity(inspected);
+        let mut tails = BTreeMap::<u32, tails::Tail>::new();
         for &id in &dirty {
             let row = project(self.layer_mask, &lookup, w, id, time, alpha)?;
             match (row, self.locations.get(&id).copied()) {
@@ -407,12 +410,23 @@ impl DeltaInput<'_> {
                 (Some((key, r, moving)), Some(slot)) if key == slot.asset => {
                     edits.push((slot, r, moving));
                 }
+                (Some((key, row, moving)), None) if inspected <= tails::MAX_PATCH => {
+                    tails.entry(key).or_default().added.push((row, moving));
+                }
+                (None, Some(slot)) if inspected <= tails::MAX_PATCH => {
+                    tails
+                        .entry(slot.asset)
+                        .or_default()
+                        .removed
+                        .push((slot, id));
+                }
                 _ => return Ok(None),
             }
         }
         edits.sort_unstable_by_key(|(slot, _, _)| (slot.asset, slot.batch, slot.row));
 
         Ok(Some(Delta {
+            tails,
             edits,
             inspected,
             translated: 0,
@@ -746,7 +760,7 @@ impl RenderWorld {
                 }
                 batch
                     .gpu
-                    .validate_instance(&row.actor, &row.binding, seconds)?;
+                    .validate_resident_edit(&row.actor, &row.binding, seconds)?;
                 edits.push((slot, row, kind));
             }
         } else {
@@ -758,7 +772,7 @@ impl RenderWorld {
             else {
                 return self.reconcile(w, time, alpha, budget);
             };
-            return self.apply_delta(w, time, alpha, delta);
+            return self.apply_delta(w, time, alpha, delta, budget);
         }
         self.commit_edits(
             w,
@@ -768,6 +782,7 @@ impl RenderWorld {
                 edits,
                 inspected,
                 translated,
+                tails: Default::default(),
             },
             cached,
             advance,
@@ -789,7 +804,7 @@ impl RenderWorld {
             last.delta != time.delta
                 || last.tick > time.tick
                 || (last.tick == time.tick && fraction == 1. && alpha < 1.)
-        }) || w.membership_changed::<Model>(cursor)
+        }) || w.removed_since::<Model>(cursor).is_none()
             || w.removed_since::<RenderStyle>(cursor).is_none()
             || w.removed_since::<GlobalTransform>(cursor).is_none()
             || w.removed_since::<AnimationState>(cursor).is_none()
@@ -803,16 +818,24 @@ impl RenderWorld {
         w: &World,
         time: FixedTime,
         alpha: f64,
-        delta: Delta,
+        mut delta: Delta,
+        limits: MemoryLimits,
     ) -> Result<Extraction, String> {
         let seconds = sample_seconds(time, alpha);
+        if !delta.tails.is_empty() && !self.check_tails(&delta.tails, seconds, limits)? {
+            return self.reconcile(w, time, alpha, limits);
+        }
         for (slot, row, _) in &delta.edits {
             let batch = &self.assets[&slot.asset].batches[slot.batch];
             batch
                 .gpu
-                .validate_instance(&row.actor, &row.binding, seconds)?;
+                .validate_resident_edit(&row.actor, &row.binding, seconds)?;
         }
-        self.commit_edits(w, time, alpha, delta, false, false)
+        let (inserted, removed) = self.apply_tails(&mut delta)?;
+        let mut result = self.commit_edits(w, time, alpha, delta, false, false)?;
+        result.inserted = inserted;
+        result.removed = removed;
+        Ok(result)
     }
     fn commit_edits(
         &mut self,
@@ -827,6 +850,7 @@ impl RenderWorld {
             edits,
             inspected,
             translated,
+            tails: _,
         } = delta;
         let seconds = sample_seconds(time, alpha);
         if !cached {

@@ -327,9 +327,9 @@ fn frozen_table_pane_clips_scrolled_and_transformed_cell_pixels() {
         scrolled.pixel(pixel.0, pixel.1),
         initial.pixel(pixel.0, pixel.1)
     );
-    let row = &mut std::rc::Rc::make_mut(&mut scene).children_mut()[0].children_mut()[2]
-        .children_mut()[0]
-        .children_mut()[0];
+    let row = std::rc::Rc::make_mut(&mut scene)
+        .stored_at_mut(&[0, 2, 0, 0])
+        .unwrap();
     row.children_mut()[1].write_input("transform-rotation", 22.0_f64);
     let rotated = renderer.snapshot(&scene, 560, 370, 1.0, &input).unwrap();
     assert!(
@@ -1044,7 +1044,7 @@ fn cached_layers_flatten_nested_panels_in_paint_order() -> Result<(), Box<dyn st
             } else if frame == 8 {
                 scene.children_mut()[0].write_input("background", Color(0x465c9ec0));
             } else if frame == 10 {
-                let badge = &mut scene.children_mut()[0].children_mut()[1];
+                let badge = scene.stored_at_mut(&[0, 1]).unwrap();
                 badge.write_input("x", Length(57.123));
                 badge.children_mut()[0].write_input("background", Color(0xfc783eff));
             } else if frame == 11 {
@@ -1056,7 +1056,7 @@ fn cached_layers_flatten_nested_panels_in_paint_order() -> Result<(), Box<dyn st
                     16 => (66.125, 1.125),
                     _ => (2.123, 54.0),
                 };
-                let badge = &mut scene.children_mut()[0].children_mut()[1];
+                let badge = scene.stored_at_mut(&[0, 1]).unwrap();
                 badge.write_input("x", Length(x));
                 badge.write_input("y", Length(y));
             } else if frame == 18 {
@@ -1301,7 +1301,7 @@ fn window_compositor_combines_retained_and_clipped_opacity_groups()
 
     // A scrolling inner clip can alternate between an analytic shape and
     // a raster mask under the stationary outer clip.
-    let scroll = &mut scene.children_mut()[0].children_mut()[0];
+    let scroll = scene.stored_at_mut(&[0, 0]).unwrap();
     let mut panel = place("Rectangle", [0.0, 0.0, 188.0, 126.0]);
     panel.write_input("clip", true);
     panel.write_input("border-radius", Length(24.0));

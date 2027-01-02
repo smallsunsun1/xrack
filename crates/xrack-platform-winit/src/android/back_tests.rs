@@ -34,7 +34,7 @@ impl xrack_runtime::capabilities::InputRouter for Dialogs {
         }
         let mut node = &mut self.root;
         for &slot in path {
-            node = &mut node.children_mut()[slot];
+            node = node.stored_at_mut(&[slot]).unwrap();
         }
         node.write_input("open", false);
         true

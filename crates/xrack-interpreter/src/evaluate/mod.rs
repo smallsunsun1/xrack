@@ -448,176 +448,194 @@ impl Program {
             .map_or_else(TraceSlot::default, |owner| owner.trace.clone());
         let error = owner.map_or_else(Rc::default, |owner| owner.error.clone());
         let layout = viewport::Handles::new(definition, &keys);
-        let entries: Vec<_> = definition
-            .properties
-            .iter()
-            .filter(|(member, _)| keys.contains(member.owner.as_str()))
-            .map(|(member, definition)| {
-                (
-                    member.clone(),
-                    PropertyBinding {
-                        definition: Rc::clone(definition),
-                        value: Property::default().traced(
-                            format!("{}.{}", member.owner, member.name),
-                            |v| match v {
-                                Value::Int(n) => Some(n.to_string()),
-                                Value::Float(n) => Some(n.to_string()),
-                                Value::Bool(n) => Some(n.to_string()),
-                                _ => None,
-                            },
-                        ),
-                        input: local.get(member).cloned(),
-                        shadowed_by_control: controls.contains_key(member),
-                    },
-                )
-            })
-            .collect();
-        let root_offset = entries.partition_point(|(member, _)| member.owner.as_str() < "root");
-        let values = PropertyBindings {
-            entries,
-            root_offset,
-        };
         let instance = Instance(
-            Rc::new(State {
-                #[cfg(all(feature = "live-reload", any(unix, windows)))]
-                trace,
-                binding_lifetime: ComponentLifetime::default(),
-                program: self.clone(),
-                globals,
-                name: name.into(),
-                row,
-                repeats: RefCell::default(),
-                loaders: RefCell::default(),
-                external_loaders: RefCell::default(),
-                mesh_loaders: RefCell::default(),
-                dynamic_children: RefCell::default(),
-                splits: RefCell::default(),
-                stacks: RefCell::default(),
-                timers: definition
-                    .timer_order
+            Rc::new_cyclic(|owner: &Weak<State>| {
+                let entries: Vec<_> = definition
+                    .properties
                     .iter()
-                    .filter(|(key, _)| keys.contains(key.as_str()))
-                    .map(|(key, frame_clock)| {
-                        let slot = if *frame_clock {
-                            xrack_runtime::TimerSlot::frame()
+                    .filter(|(member, _)| keys.contains(member.owner.as_str()))
+                    .enumerate()
+                    .map(|(index, (member, definition))| {
+                        let value = if definition.compare_result && !local.contains_key(member) {
+                            let owner = owner.clone();
+                            Property::formula(Value::same_property_value, move || {
+                                if let Some(state) = owner.upgrade() {
+                                    let instance = Instance(state, None);
+                                    if let Some((_, binding)) = instance.0.values.entries.get(index)
+                                    {
+                                        let _ = instance.read_property(binding);
+                                    }
+                                }
+                            })
                         } else {
-                            Default::default()
+                            Property::default()
                         };
-                        (key.clone(), slot)
+                        (
+                            member.clone(),
+                            PropertyBinding {
+                                definition: Rc::clone(definition),
+                                value: value.traced(
+                                    format!("{}.{}", member.owner, member.name),
+                                    |v| match v {
+                                        Value::Int(n) => Some(n.to_string()),
+                                        Value::Float(n) => Some(n.to_string()),
+                                        Value::Bool(n) => Some(n.to_string()),
+                                        _ => None,
+                                    },
+                                ),
+                                input: local.get(member).cloned(),
+                                shadowed_by_control: controls.contains_key(member),
+                            },
+                        )
                     })
-                    .collect(),
-                range_positions: definition
-                    .range_position_targets
-                    .iter()
-                    .filter(|key| keys.contains(key.as_str()))
-                    .cloned()
-                    .map(|key| (key, Default::default()))
-                    .collect(),
-                button_presses: definition
-                    .button_press_targets
-                    .iter()
-                    .filter(|key| keys.contains(key.as_str()))
-                    .map(|key| {
-                        let handle = if definition.button_animation_targets.contains(key) {
-                            xrack_runtime::ButtonPressHandle::animated()
-                        } else {
-                            Default::default()
-                        };
-                        (key.clone(), handle)
-                    })
-                    .collect(),
-                combo_popups: definition
-                    .combo_popup_targets
-                    .iter()
-                    .map(|target| (target.clone(), xrack_runtime::ComboPopupHandle::default()))
-                    .collect(),
-                focus: definition
-                    .focus_targets
-                    .iter()
-                    .filter(|key| keys.contains(key.as_str()))
-                    .map(|key| {
-                        let selection = definition.text_selection_targets.contains(key);
-                        let commands = definition.text_command_targets.contains(key);
-                        let handle =
-                            xrack_runtime::FocusHandle::with_text_state(selection, commands);
-                        (key.clone(), handle)
-                    })
-                    .collect(),
-                actions: definition
-                    .action_keys
-                    .iter()
-                    .filter(|key| keys.contains(key.as_str()))
-                    .cloned()
-                    .map(|key| (key, Default::default()))
-                    .collect(),
-                native_dialogs: definition
-                    .native_dialog_keys
-                    .iter()
-                    .filter(|key| keys.contains(key.as_str()))
-                    .cloned()
-                    .map(|key| (key, Default::default()))
-                    .collect(),
-                window,
-                secondary_windows: secondary_window::State::new(&root.secondary_windows),
-                hover: RefCell::default(),
-                swipe_previews: RefCell::default(),
-                gestures: gesture::Handles::default(),
-                pointers: RefCell::default(),
-                split_input: Cell::default(),
-                calendar_input: Cell::default(),
-                section_input: RefCell::default(),
-                combo_option_input: RefCell::default(),
-                combo_option_renderers: RefCell::default(),
-                calendars: RefCell::default(),
-                pickers: RefCell::default(),
-                locale,
-                system_appearance,
-                incoming: local,
-                children: OnceCell::new(),
-                values,
-                selectors: definition
-                    .selectors
-                    .iter()
-                    .map(|_| SelectorState::default())
-                    .collect(),
-                visual_cache: RefCell::new(visual_cache),
-                action_flags: RefCell::default(),
-                signals: RefCell::default(),
-                // Fixed functions and forwarded aliases have no replaceable body.
-                // Signals only need a binding here when the parent supplied a listener.
-                callback_slots: definition
-                    .callbacks
-                    .iter()
-                    .filter(|(member, function)| {
-                        !function.method
-                            && function.alias.is_none()
-                            && keys.contains(member.owner.as_str())
-                            && (!function.signal
-                                || callbacks.contains_key(std::slice::from_ref(*member)))
-                    })
-                    .map(|(member, _)| (member.clone(), CallbackSlot::default()))
-                    .collect(),
-                callback_defaults: definition
-                    .callbacks
-                    .iter()
-                    .filter(|(member, function)| {
-                        function.cache_default && keys.contains(member.owner.as_str())
-                    })
-                    .map(|(member, _)| (member.clone(), Property::default()))
-                    .collect(),
-                controls,
-                layout,
-                combo_items: RefCell::default(),
-                image_playback: RefCell::default(),
-                media: RefCell::default(),
-                table_columns: OnceCell::new(),
-                render_slots: (0..slot_count).map(|_| Property::default()).collect(),
-                scene: Property::default(),
-                placed_scene: RefCell::default(),
-                check_groups: RefCell::default(),
-                radio_choices: RefCell::default(),
-                navigation_choices: RefCell::default(),
-                error,
+                    .collect();
+                let root_offset =
+                    entries.partition_point(|(member, _)| member.owner.as_str() < "root");
+                let values = PropertyBindings {
+                    entries,
+                    root_offset,
+                };
+                State {
+                    #[cfg(all(feature = "live-reload", any(unix, windows)))]
+                    trace,
+                    binding_lifetime: ComponentLifetime::default(),
+                    program: self.clone(),
+                    globals,
+                    name: name.into(),
+                    row,
+                    repeats: RefCell::default(),
+                    loaders: RefCell::default(),
+                    external_loaders: RefCell::default(),
+                    mesh_loaders: RefCell::default(),
+                    dynamic_children: RefCell::default(),
+                    splits: RefCell::default(),
+                    stacks: RefCell::default(),
+                    timers: definition
+                        .timer_order
+                        .iter()
+                        .filter(|(key, _)| keys.contains(key.as_str()))
+                        .map(|(key, frame_clock)| {
+                            let slot = if *frame_clock {
+                                xrack_runtime::TimerSlot::frame()
+                            } else {
+                                Default::default()
+                            };
+                            (key.clone(), slot)
+                        })
+                        .collect(),
+                    range_positions: definition
+                        .range_position_targets
+                        .iter()
+                        .filter(|key| keys.contains(key.as_str()))
+                        .cloned()
+                        .map(|key| (key, Default::default()))
+                        .collect(),
+                    button_presses: definition
+                        .button_press_targets
+                        .iter()
+                        .filter(|key| keys.contains(key.as_str()))
+                        .map(|key| {
+                            let handle = if definition.button_animation_targets.contains(key) {
+                                xrack_runtime::ButtonPressHandle::animated()
+                            } else {
+                                Default::default()
+                            };
+                            (key.clone(), handle)
+                        })
+                        .collect(),
+                    combo_popups: definition
+                        .combo_popup_targets
+                        .iter()
+                        .map(|target| (target.clone(), xrack_runtime::ComboPopupHandle::default()))
+                        .collect(),
+                    focus: definition
+                        .focus_targets
+                        .iter()
+                        .filter(|key| keys.contains(key.as_str()))
+                        .map(|key| {
+                            let selection = definition.text_selection_targets.contains(key);
+                            let commands = definition.text_command_targets.contains(key);
+                            let handle =
+                                xrack_runtime::FocusHandle::with_text_state(selection, commands);
+                            (key.clone(), handle)
+                        })
+                        .collect(),
+                    actions: definition
+                        .action_keys
+                        .iter()
+                        .filter(|key| keys.contains(key.as_str()))
+                        .cloned()
+                        .map(|key| (key, Default::default()))
+                        .collect(),
+                    native_dialogs: definition
+                        .native_dialog_keys
+                        .iter()
+                        .filter(|key| keys.contains(key.as_str()))
+                        .cloned()
+                        .map(|key| (key, Default::default()))
+                        .collect(),
+                    window,
+                    secondary_windows: secondary_window::State::new(&root.secondary_windows),
+                    hover: RefCell::default(),
+                    swipe_previews: RefCell::default(),
+                    gestures: gesture::Handles::default(),
+                    pointers: RefCell::default(),
+                    split_input: Cell::default(),
+                    calendar_input: Cell::default(),
+                    section_input: RefCell::default(),
+                    combo_option_input: RefCell::default(),
+                    combo_option_renderers: RefCell::default(),
+                    calendars: RefCell::default(),
+                    pickers: RefCell::default(),
+                    locale,
+                    system_appearance,
+                    incoming: local,
+                    children: OnceCell::new(),
+                    values,
+                    selectors: definition
+                        .selectors
+                        .iter()
+                        .map(|_| SelectorState::default())
+                        .collect(),
+                    visual_cache: RefCell::new(visual_cache),
+                    action_flags: RefCell::default(),
+                    signals: RefCell::default(),
+                    // Fixed functions and forwarded aliases have no replaceable body.
+                    // Signals only need a binding here when the parent supplied a listener.
+                    callback_slots: definition
+                        .callbacks
+                        .iter()
+                        .filter(|(member, function)| {
+                            !function.method
+                                && function.alias.is_none()
+                                && keys.contains(member.owner.as_str())
+                                && (!function.signal
+                                    || callbacks.contains_key(std::slice::from_ref(*member)))
+                        })
+                        .map(|(member, _)| (member.clone(), CallbackSlot::default()))
+                        .collect(),
+                    callback_defaults: definition
+                        .callbacks
+                        .iter()
+                        .filter(|(member, function)| {
+                            function.cache_default && keys.contains(member.owner.as_str())
+                        })
+                        .map(|(member, _)| (member.clone(), Property::default()))
+                        .collect(),
+                    controls,
+                    layout,
+                    combo_items: RefCell::default(),
+                    image_playback: RefCell::default(),
+                    media: RefCell::default(),
+                    table_columns: OnceCell::new(),
+                    render_slots: (0..slot_count).map(|_| Property::default()).collect(),
+                    scene: Property::default(),
+                    placed_scene: RefCell::default(),
+                    check_groups: RefCell::default(),
+                    radio_choices: RefCell::default(),
+                    navigation_choices: RefCell::default(),
+                    error,
+                }
             }),
             None,
         );

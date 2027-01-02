@@ -43,17 +43,29 @@ fn benchmark_preview_edits() -> Result<(), Box<dyn std::error::Error>> {
     assert_ne!(reference[0], reference[1]);
     for mode in ["unchanged", "one_import_edit"] {
         let mut timings = Vec::new();
+        let (mut lowering, mut passes, mut whole) = (0, 0, 0);
         for i in 0..24 {
             let version = usize::from(mode == "one_import_edit" && i % 2 == 0);
             let overlay = buffers([panels.as_str(), edited.as_str()][version]);
             let start = Instant::now();
             let next = compiler.prepare(&entry, "screen.xr", overlay)?;
             timings.push(start.elapsed().as_micros());
+            lowering += compiler.reused_lowering().len();
+            passes += compiler.reused_component_passes().len();
+            whole += usize::from(compiler.reused_optimization());
             assert_eq!(next.module.to_mlir(), reference[version]);
         }
         timings.sort_unstable();
+        assert!(lowering > 0);
+        match mode {
+            "unchanged" => assert_eq!((whole, passes), (24, 0)),
+            _ => {
+                assert_eq!(whole, 0);
+                assert!(passes >= 23 * 63);
+            }
+        }
         println!(
-            "{{\"mode\":\"preview_{mode}\",\"cold_us\":{cold},\"p50_us\":{},\"p95_us\":{},\"samples\":{}}}",
+            "{{\"mode\":\"preview_{mode}\",\"cold_us\":{cold},\"p50_us\":{},\"p95_us\":{},\"samples\":{},\"lowering_hits\":{lowering},\"component_pass_hits\":{passes},\"optimization_hits\":{whole}}}",
             timings[11],
             timings[22],
             timings.len()

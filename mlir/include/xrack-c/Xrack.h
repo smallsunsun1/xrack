@@ -26,6 +26,10 @@ MlirOperation xrackMlirBuildOp(MlirBlock block, MlirLocation location,
 bool xrackMlirVerifyModule(MlirModule module);
 bool xrackMlirParseFloatLiteral(MlirStringRef spelling, double *result);
 void xrackMlirAddPipeline(MlirPassManager manager);
+// Incremental compilation runs the component prefix on cache misses and the
+// planning suffix on the complete module, in the same order as the full pipeline.
+void xrackMlirAddComponentPipeline(MlirPassManager manager);
+void xrackMlirAddPlanningPipeline(MlirPassManager manager);
 // Synchronously stream one JSON record per top-level XR pipeline pass.
 void xrackMlirEnablePassReport(MlirPassManager manager, MlirStringCallback callback,
                                void *userData);

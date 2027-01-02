@@ -277,12 +277,6 @@ impl Scope {
     }
 }
 
-fn at_mut<'a>(node: &'a mut Node, path: &[usize]) -> &'a mut Node {
-    // Paths index the template's stored children, not logical table columns.
-    path.iter()
-        .fold(node, |node, &index| &mut node.children_mut()[index])
-}
-
 impl Template {
     fn compose(&self, app: &App) -> (Node, WindowRegistrations) {
         let mut root = self.root.borrow_mut();
@@ -300,12 +294,15 @@ impl Template {
                 inserted += registrations.timers.len();
             }
 
-            let previous = patch
+            // Template paths address stored slots, including hidden clocks.
+            if patch
                 .path
                 .iter()
-                .fold(&*root, |node, &index| &node.children[index]);
-            if !child.shares_storage_with(previous) {
-                *at_mut(&mut root, &patch.path) = child.clone();
+                .try_fold(&*root, |node, &i| node.children.get(i))
+                .is_some_and(|previous| !child.shares_storage_with(previous))
+                && let Some(slot) = root.stored_at_mut(&patch.path)
+            {
+                *slot = child.clone();
             }
             if is_clock(child.kind)
                 && let Some(position) = patch.path.split_last()
@@ -317,7 +314,9 @@ impl Template {
         // between a clock and a visual widget. Only filter the published tree.
         let mut scene = root.clone();
         for (&index, path) in hidden.into_iter().rev() {
-            at_mut(&mut scene, path).remove_child(index);
+            if let Some(parent) = scene.stored_at_mut(path) {
+                parent.remove_child(index);
+            }
         }
         (scene, window)
     }

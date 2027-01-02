@@ -5,6 +5,8 @@ use crate::*;
 mod bindings;
 mod cache;
 mod changes;
+mod children;
+pub use children::{ChildIter, ChildSlots, NodeChildren};
 mod edit;
 mod metadata;
 mod plans;
@@ -110,6 +112,7 @@ pub enum SceneFeature {
     Area2D = 524288,
     ComponentObserver = 1048576,
     TextLinks = 2097152,
+    Anchor = 4194304,
 }
 
 /// Optional local translation segment for each row of a visual model.
@@ -150,7 +153,7 @@ impl Eq for ElementId {}
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeData {
-    pub children: Vec<Node>,
+    pub children: NodeChildren,
     item: ItemData,
 }
 
@@ -247,6 +250,24 @@ impl Node {
         storage
     }
 
+    /// Compare the authored value of this item without examining its children.
+    #[doc(hidden)]
+    pub fn same_item_data(&self, other: &Node) -> bool {
+        self.shares_storage_with(other) || self.0.data.item == other.0.data.item
+    }
+
+    /// Preparing a virtual descendant can discard only a parent's child
+    /// order and grid plans. All other authored data must still agree.
+    #[doc(hidden)]
+    pub fn same_projection_parent(&self, projected: &Self) -> bool {
+        if self.same_item_data(projected) {
+            return true;
+        }
+        let mut parent = self.0.data.item.clone();
+        parent.invalidate_child_plans();
+        parent == projected.0.data.item
+    }
+
     pub(crate) fn spatial_leaf_cache(&self) -> &scene3d::SpatialLeafCache {
         &self.0.snapshot.cache.spatial_leaf
     }
@@ -282,9 +303,7 @@ impl Node {
     fn freeze(&mut self) {
         if !self.0.snapshot.frozen || self.0.snapshot.needs_child_freeze {
             let storage = self.storage_mut();
-            for child in &mut storage.data.children {
-                child.freeze();
-            }
+            storage.data.children.freeze();
             storage.snapshot.frozen = true;
             storage.snapshot.needs_child_freeze = false;
         }

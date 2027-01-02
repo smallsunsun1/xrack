@@ -363,6 +363,7 @@ pub use scene::paint_node::{
     PaintBorder, PaintNode, PaintNodeContext, PaintPart, PaintPartError, PaintPartList,
     PaintPartStats, PaintParts, RectPaint,
 };
+pub use scene::scene_delta::{SceneDelta, SceneUpdate};
 #[doc(hidden)]
 pub use scene::text_view::{TextPositionMap, TextView, TextViewLink, TextViewMetrics};
 pub use scene::tiles::{

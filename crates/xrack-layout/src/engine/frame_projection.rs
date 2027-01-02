@@ -17,6 +17,16 @@ pub(crate) fn apply(
 ) -> (Rect, Option<Box<TransformPlacement>>) {
     let authored = Transform2D::for_node(node, bounds);
     let local = camera_projection.map_or(authored, |projection| authored.then(projection));
+    apply_local(node, local, clip, space, shapes)
+}
+
+fn apply_local(
+    node: &Node,
+    local: Transform2D<LayoutSpace, LayoutSpace>,
+    clip: Rect,
+    space: &mut Option<Rc<TransformSpace>>,
+    shapes: &mut Option<Rc<ClipChain>>,
+) -> (Rect, Option<Box<TransformPlacement>>) {
     if local.is_identity() {
         return (clip, None);
     }
@@ -79,12 +89,24 @@ pub(crate) fn camera_transform(
 /// Reuse measured bounds for transform updates in trees without
 /// viewport-driven layout or placement-dependent controls.
 pub(crate) fn reproject(old: &Node, node: &Node, layout: &LayoutNode) -> Option<LayoutNode> {
-    if node.kind != ItemKind::Window || !can_reproject(old, node, layout, None) {
+    if node.kind != ItemKind::Window || !can_reproject(old, node, layout, None, false) {
         return None;
     }
     let mut projected = layout.clone();
     let clip = layout.clip;
-    project(node, &mut projected, clip, None, None, None, Some(old))?;
+    project(
+        old,
+        node,
+        &mut projected,
+        Projection {
+            clip,
+            space: None,
+            shapes: None,
+            camera: None,
+            camera_parent: false,
+            moved: false,
+        },
+    )?;
     Some(projected)
 }
 
@@ -95,7 +117,9 @@ pub(crate) fn absolute_leaf_changes(
     node: &Node,
     layout: &LayoutNode,
 ) -> Option<Vec<(Vec<usize>, Rect)>> {
-    if node.kind != ItemKind::Window {
+    if node.kind != ItemKind::Window
+        || node.contains_scene_feature(xrack_runtime::SceneFeature::Anchor)
+    {
         return None;
     }
     let mut moved = false;
@@ -131,20 +155,13 @@ fn collect_leaf_changes(
         layout.bounds
     };
     let reference = crate::Size::new(content.width, content.height);
-    for (index, (old, child)) in old.children.iter().zip(&node.children).enumerate() {
-        // Moving one child can change a sibling's anchored geometry.
-        if super::anchors::has_anchors(child) {
-            return None;
-        }
-        if old.shares_storage_with(child) {
-            continue;
-        }
+    let mut changed = |index: usize, old: &Node, child: &Node| -> Option<()> {
         let placed = &layout.children[index];
         if !child.children.is_empty() {
             path.push(index);
             collect_leaf_changes(old, child, placed, path, changes, moved)?;
             path.pop();
-            continue;
+            return Some(());
         }
         if !matches!(
             child.kind,
@@ -174,12 +191,22 @@ fn collect_leaf_changes(
             changes.push((path.clone(), bounds));
             path.pop();
         }
-    }
-    Some(())
+        Some(())
+    };
+    old.changed_children_match(node, |index, old, child| {
+        changed(index, old, child).is_some()
+    })
+    .then_some(())
 }
 
-fn can_reproject(old: &Node, node: &Node, layout: &LayoutNode, parent: Option<&Node>) -> bool {
-    let stable_window = parent.is_none() && old.same_paint_inputs(node, PaintComparison::Item);
+fn can_reproject(
+    old: &Node,
+    node: &Node,
+    layout: &LayoutNode,
+    parent: Option<&Node>,
+    inherited: bool,
+) -> bool {
+    let stable = !inherited && old.same_paint_inputs(node, PaintComparison::Item);
     // Moving a sibling can resize or move an anchored item.
     crate::item::item(node.kind).reuses_placement()
         && !node.is_repeat_group()
@@ -193,34 +220,54 @@ fn can_reproject(old: &Node, node: &Node, layout: &LayoutNode, parent: Option<&N
             || old.same_measurement_inputs_at_node(node),
             |parent| old.same_measurement_inputs_as_child(node, parent),
         )
-        && old
-            .children
-            .iter()
-            .zip(&node.children)
-            .zip(&layout.children)
-            .all(|((before, after), child)| {
-                (stable_window && before.shares_storage_with(after))
-                    || can_reproject(before, after, child, Some(node))
+        && if stable {
+            old.changed_children_match(node, |index, before, after| {
+                can_reproject(before, after, &layout.children[index], Some(node), false)
             })
+        } else {
+            old.children
+                .iter()
+                .zip(&node.children)
+                .zip(&layout.children)
+                .all(|((before, after), child)| {
+                    can_reproject(before, after, child, Some(node), true)
+                })
+        }
 }
 
-fn project(
-    node: &Node,
-    layout: &mut LayoutNode,
-    parent_clip: Rect,
-    mut space: Option<Rc<TransformSpace>>,
-    mut shapes: Option<Rc<ClipChain>>,
+struct Projection {
+    clip: Rect,
+    space: Option<Rc<TransformSpace>>,
+    shapes: Option<Rc<ClipChain>>,
     camera: Option<Transform2D<LayoutSpace, LayoutSpace>>,
-    old_root: Option<&Node>,
-) -> Option<()> {
-    let (clip, transform) = apply(
-        node,
-        layout.bounds,
-        parent_clip,
-        camera,
-        &mut space,
-        &mut shapes,
-    );
+    camera_parent: bool,
+    moved: bool,
+}
+
+fn project(old: &Node, node: &Node, layout: &mut LayoutNode, inherited: Projection) -> Option<()> {
+    let stable = !inherited.moved && old.same_paint_inputs(node, PaintComparison::Item);
+    let mut space = inherited.space;
+    let mut shapes = inherited.shapes;
+    // A parent's transform changes world matrices and clipping, but not
+    // authored local geometry. Camera children include the camera mapping.
+    let (clip, transform) = if !inherited.camera_parent && old.shares_storage_with(node) {
+        apply_local(
+            node,
+            layout.local_transform(),
+            inherited.clip,
+            &mut space,
+            &mut shapes,
+        )
+    } else {
+        apply(
+            node,
+            layout.bounds,
+            inherited.clip,
+            inherited.camera,
+            &mut space,
+            &mut shapes,
+        )
+    };
     // A singular ancestor can collapse the bounds of its children during
     // layout. Rebuild on that transition, including when it becomes visible.
     if space
@@ -261,20 +308,33 @@ fn project(
     } else {
         None
     };
-    let stable_window = old_root.filter(|old| old.same_paint_inputs(node, PaintComparison::Item));
-    for (i, (child, placed)) in node.children.iter().zip(&mut layout.children).enumerate() {
-        if stable_window.is_some_and(|old| old.children[i].shares_storage_with(child)) {
-            continue;
-        }
+    let mut place = |index: usize, prior: &Node, child: &Node| {
+        let Some(placed) = layout.children.get_mut(index) else {
+            return false;
+        };
         project(
+            prior,
             child,
             placed,
-            child_clip,
-            space.clone(),
-            shapes.clone(),
-            projection,
-            None,
-        )?;
+            Projection {
+                clip: child_clip,
+                space: space.clone(),
+                shapes: shapes.clone(),
+                camera: projection,
+                camera_parent: node.kind == ItemKind::Camera2D,
+                moved: !stable,
+            },
+        )
+        .is_some()
+    };
+    if stable {
+        old.changed_children_match(node, place).then_some(())?;
+    } else {
+        for (index, (prior, child)) in old.children.iter().zip(&node.children).enumerate() {
+            if !place(index, prior, child) {
+                return None;
+            }
+        }
     }
     Some(())
 }

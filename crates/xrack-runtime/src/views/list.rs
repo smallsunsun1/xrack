@@ -144,7 +144,7 @@ impl RowKey {
 /// The pinned prefix and the scrolling range belong to one frame. Stateful
 /// delegates must see both ranges together before retiring old row instances.
 #[doc(hidden)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewRowWindow {
     pinned: usize,
     pub scrolling: Range<usize>,
@@ -165,6 +165,10 @@ impl ViewRowWindow {
             pinned: pinned.min(scrolling.start),
             scrolling,
         }
+    }
+
+    pub fn requested_count(&self) -> usize {
+        self.pinned.saturating_add(self.scrolling.len())
     }
 
     pub fn indices(self) -> impl Iterator<Item = usize> {
@@ -192,6 +196,7 @@ type RenderRows = dyn Fn(ViewRowWindow, &TableColumnWindow, Option<&Node>) -> Ve
 
 struct RowRenderer {
     scope: u64,
+    tracked: bool,
     rows: Box<RenderRows>,
     offsets: [Property<Option<f32>>; 2],
     selection: Cell<Option<(Option<usize>, usize)>>,
@@ -307,11 +312,33 @@ impl ListRowRenderer {
     }
 
     #[doc(hidden)]
+    pub fn with_window_in_scene(
+        rows: impl Fn(ViewRowWindow, &TableColumnWindow, Option<&Node>) -> Vec<Node> + 'static,
+    ) -> Self {
+        Self::new_window(false, rows)
+    }
+
+    /// The owner guarantees that mutable inputs participate in dependency
+    /// tracking. A table provider may consult the scene only for model order.
+    /// Selection, focus and geometry are applied on top of these delegates.
+    #[doc(hidden)]
+    pub fn tracked_window(
+        rows: impl Fn(ViewRowWindow, &TableColumnWindow, Option<&Node>) -> Vec<Node> + 'static,
+    ) -> Self {
+        Self::new_window(true, rows)
+    }
+
+    #[doc(hidden)]
+    pub fn tracks_row_inputs(&self) -> bool {
+        self.0.tracked
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "virtual view IDs must stay unique even if the counter reaches its limit"
     )]
-    pub fn with_window_in_scene(
+    fn new_window(
+        tracked: bool,
         rows: impl Fn(ViewRowWindow, &TableColumnWindow, Option<&Node>) -> Vec<Node> + 'static,
     ) -> Self {
         static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
@@ -320,6 +347,7 @@ impl ListRowRenderer {
             .expect("virtual view identities exhausted");
         Self(Rc::new(RowRenderer {
             scope,
+            tracked,
             rows: Box::new(rows),
             offsets: Default::default(),
             selection: Cell::default(),

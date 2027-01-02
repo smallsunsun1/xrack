@@ -1511,7 +1511,7 @@ fn rectangle_shadows_respect_alpha_rounding_and_ancestor_clips() {
     ui.set_surface(Brush::Solid(Color(0xe0e8ffff)));
 
     let mut outside = ui.render();
-    let offscreen = &mut outside.children_mut()[2].children_mut()[0];
+    let offscreen = outside.stored_at_mut(&[2, 0]).unwrap();
     offscreen.write_input("x", Length(190.0));
     offscreen.write_input("drop-shadow-offset-x", Length(-40.0));
     let shadow_only = renderer.snapshot(&outside, 460, 268, 1.0, &input).unwrap();

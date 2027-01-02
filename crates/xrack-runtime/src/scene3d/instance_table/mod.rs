@@ -22,6 +22,7 @@ use crate::{
 
 /// The typed projection of an authored instance-table record.
 #[doc(hidden)]
+#[derive(Clone, Copy)]
 pub struct InstanceTableRow {
     pub position: Point3D,
     pub scale: Vector3D,

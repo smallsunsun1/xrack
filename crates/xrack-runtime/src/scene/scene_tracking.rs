@@ -1,4 +1,5 @@
-use crate::ItemKind;
+use super::scene_delta::{same_slot, visit_changes};
+use crate::{ItemKind, NodeChanges, SceneDelta};
 use crate::{Node, RowKey};
 use std::{
     borrow::Cow,
@@ -83,6 +84,15 @@ impl SceneIndex {
     }
 
     pub fn synchronize(&mut self, scene: &Node, generation: u64) -> SceneChanges {
+        self.synchronize_delta(scene, generation, &SceneDelta::default())
+    }
+
+    pub fn synchronize_delta(
+        &mut self,
+        scene: &Node,
+        generation: u64,
+        delta: &SceneDelta,
+    ) -> SceneChanges {
         if self.generation == generation
             && let Some(old) = &self.scene
         {
@@ -93,7 +103,7 @@ impl SceneIndex {
             // Commit only after checking all changed branches. A late mismatch
             // must leave the previous tree intact for keyed reconciliation.
             if self.entries.len() == self.paths.len()
-                && let Some(changes) = self.patch(scene)
+                && let Some(changes) = self.patch(scene, delta)
             {
                 self.scene = Some(scene.clone());
                 return changes;
@@ -102,16 +112,29 @@ impl SceneIndex {
         self.reconcile(scene, generation)
     }
 
-    fn patch(&mut self, scene: &Node) -> Option<SceneChanges> {
+    fn patch(&mut self, scene: &Node, delta: &SceneDelta) -> Option<SceneChanges> {
+        let previous = self.scene.as_ref()?;
         let mut patches = Vec::new();
-        collect_changes(
-            self.scene.as_ref()?,
-            scene,
-            None,
-            &self.paths,
-            &mut Vec::new(),
-            &mut patches,
-        )?;
+        if delta.matches(previous, scene) {
+            patches.reserve(delta.updates().len());
+            for update in delta.updates() {
+                let slot = self.paths.get(update.path)?;
+                let node = scene.at_path(update.path)?;
+                patches.push((slot, node, update.changes));
+            }
+        } else {
+            visit_changes(
+                previous,
+                scene,
+                None,
+                &mut Vec::new(),
+                &mut |path, old, node, parent| {
+                    let slot = self.paths.get(path)?;
+                    patches.push((slot, node, old.changes_as_child(node, parent)));
+                    Some(())
+                },
+            )?;
+        }
         // A list locator can change independently of its mounted rows.
         // Preserve the keyed path and its bounded pool in this case.
         if patches.iter().any(|(slot, node, _)| {
@@ -125,9 +148,9 @@ impl SceneIndex {
             self.paths.len().saturating_sub(patches.len()),
             false,
         );
-        for (slot, node, parent) in patches {
+        for (slot, node, delta) in patches {
             let entry = self.entries.get_mut(&slot.address)?;
-            compare(&entry.scene, node, parent, &mut changes);
+            record(node, delta, &mut changes);
             entry.scene = node.clone();
         }
         Some(changes)
@@ -284,57 +307,11 @@ impl SceneIndex {
     }
 }
 
-// A storage match prunes the entire branch, even when a parent has
-// changed. Logical indices matter for virtualized table columns.
-fn collect_changes<'a>(
-    old: &Node,
-    node: &'a Node,
-    parent: Option<ItemKind>,
-    paths: &'a BTreeMap<Vec<usize>, PathEntry>,
-    path: &mut Vec<usize>,
-    patches: &mut Vec<(&'a PathEntry, &'a Node, Option<ItemKind>)>,
-) -> Option<()> {
-    if old.shares_storage_with(node) {
-        return Some(());
-    }
-    if !same_slot(old, node) || old.children.len() != node.children.len() {
-        return None;
-    }
-    if node.kind == ItemKind::Empty {
-        return Some(());
-    }
-    let slot = paths.get(path)?;
-    patches.push((slot, node, parent));
-    if node.children.is_empty() {
-        return Some(());
-    }
-    // Identical dense lengths do not imply identical logical paths. A
-    // different projection needs keyed reconciliation before publishing.
-    let columns = &node.table_columns().window;
-    if &old.table_columns().window != columns {
-        return None;
-    }
-    old.changed_children_match(node, |slot, prior, child| {
-        let Some(index) = columns.logical_index(slot) else {
-            return false;
-        };
-        path.push(index);
-        let valid = collect_changes(prior, child, Some(node.kind), paths, path, patches).is_some();
-        path.pop();
-        valid
-    })
-    .then_some(())
-}
-
-fn same_slot(old: &Node, new: &Node) -> bool {
-    old.kind == new.kind
-        && old.element_id() == new.element_id()
-        && old.routing_row_key() == new.routing_row_key()
-        && old.loader_mount() == new.loader_mount()
-}
-
 fn compare(old: &Node, new: &Node, parent_kind: Option<ItemKind>, changes: &mut SceneChanges) {
-    let delta = old.changes_as_child(new, parent_kind);
+    record(new, old.changes_as_child(new, parent_kind), changes);
+}
+
+fn record(new: &Node, delta: NodeChanges, changes: &mut SceneChanges) {
     if let Some(id) = new.element_id() {
         for (changed, kind) in [
             (delta.measure, "measure"),
@@ -443,7 +420,11 @@ mod tests {
         rebuilt.synchronize(&root, 0);
         let mut timings = [Vec::new(), Vec::new()];
         for j in 0..110 {
-            let leaf = &mut root.children_mut()[j % 100].children_mut()[(j * 7) % 100];
+            let leaf = root
+                .child_at_mut(j % 100)
+                .unwrap()
+                .child_at_mut((j * 7) % 100)
+                .unwrap();
             leaf.write_input("background", Color(0x123400ff + (j as u32) * 256));
             let mut result = [SceneChanges::default(); 2];
             for k in [j % 2, 1 - j % 2] {

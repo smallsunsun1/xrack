@@ -56,7 +56,7 @@ impl super::FrozenMesh {
         mut bounds: crate::geometry::Bounds,
         vertex_count: usize,
         vertex_edits: &[Range<usize>],
-        indices: &[u32],
+        indices: std::sync::Arc<Vec<u32>>,
         index_edits: &[Range<usize>],
         mut vertex: impl FnMut(usize) -> ([f32; 2], [f32; 2], crate::Color),
     ) -> Option<(Self, crate::geometry::Bounds)> {
@@ -67,6 +67,14 @@ impl super::FrozenMesh {
         if vertex_count != source.vertices.len()
             || vertex_count != source.colors.len()
             || indices.len() != source.indices.len()
+        {
+            return None;
+        }
+        // Vertex-only revisions normally keep this allocation. A different
+        // stream with no reported edits must still prove that it is identical.
+        if index_edits.is_empty()
+            && !std::ptr::eq(source.indices.as_slice(), indices.as_slice())
+            && source.indices.as_slice() != indices.as_slice()
         {
             return None;
         }
@@ -84,9 +92,10 @@ impl super::FrozenMesh {
         let mut rescan = false;
         let mut dirty = crate::renderer::DirtyRanges::default();
         let vertex_bytes = vertex_count * size_of::<Local>();
-        let color_offset = vertex_bytes + std::mem::size_of_val(indices);
+        let color_offset = vertex_bytes + std::mem::size_of_val(indices.as_slice());
         for range in vertex_edits {
             mesh.vertices.get(range.clone())?;
+            let (mut moved, mut tinted) = (false, false);
             for i in range.clone() {
                 let ([x, y], [u, v], color) = vertex(i);
                 if ![x, y, u, v].into_iter().all(f32::is_finite) {
@@ -103,19 +112,58 @@ impl super::FrozenMesh {
                 bounds.maxx = bounds.maxx.max(x);
                 bounds.miny = bounds.miny.min(y);
                 bounds.maxy = bounds.maxy.max(y);
-                mesh.vertices[i].vertex = Vertex::new(x, y, u, v);
-                mesh.colors[i] = color.premultiplied().to_array();
+                let point = Vertex::new(x, y, u, v);
+                if *old != point {
+                    mesh.vertices[i].vertex = point;
+                    moved = true;
+                }
+                let color = color.premultiplied().to_array();
+                if mesh.colors[i] != color {
+                    mesh.colors[i] = color;
+                    tinted = true;
+                }
             }
-            dirty.mark(range.start * size_of::<Local>()..range.end * size_of::<Local>());
-            dirty.mark(color_offset + range.start * 16..color_offset + range.end * 16);
+            if moved {
+                dirty.mark(range.start * size_of::<Local>()..range.end * size_of::<Local>());
+            }
+            if tinted {
+                dirty.mark(color_offset + range.start * 16..color_offset + range.end * 16);
+            }
         }
         for range in index_edits {
             let values = indices.get(range.clone())?;
             if values.iter().any(|&index| index as usize >= vertex_count) {
                 return None;
             }
-            mesh.indices.get_mut(range.clone())?.copy_from_slice(values);
+            // The caller supplied a complete snapshot. Only the validated
+            // changed ranges are dirty in the resident index buffer.
             dirty.mark(vertex_bytes + range.start * 4..vertex_bytes + range.end * 4);
+        }
+        if !index_edits.is_empty() {
+            // Sharing the new index stream is valid only if its unreported
+            // spans still agree with the baseline. A caller may submit
+            // overlapping edits or visit disjoint ranges out of order.
+            let mut sorted;
+            let spans = if index_edits.is_sorted_by_key(|span| span.start) {
+                index_edits
+            } else {
+                sorted = index_edits.to_vec();
+                sorted.sort_unstable_by_key(|span| span.start);
+                &sorted
+            };
+            let mut cursor = 0;
+            for span in spans {
+                if cursor < span.start
+                    && source.indices[cursor..span.start] != indices[cursor..span.start]
+                {
+                    return None;
+                }
+                cursor = cursor.max(span.end);
+            }
+            if source.indices[cursor..] != indices[cursor..] {
+                return None;
+            }
+            mesh.indices = super::Stream::Shared(indices);
         }
         mesh.delta = Some(Box::new(MeshDelta {
             base: Arc::downgrade(source),
@@ -131,6 +179,86 @@ impl super::FrozenMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_changed_mesh_stream_preserves_the_other_two() {
+        use super::super::FrozenMesh;
+        use crate::{Color, geometry::Bounds};
+        use std::sync::Arc;
+        let ids = Arc::new(vec![0, 1, 2, 2, 1, 3]);
+        let vertex = |i: usize| ([i as f32, 1.], [0., 0.], Color::rgba(40, 50, 60, 255));
+        let first = FrozenMesh::indexed((0..4).map(vertex), ids.clone()).unwrap();
+        let bounds = Bounds::from_points([(0., 1.), (3., 1.)]);
+        let (tinted, span) = first
+            .patch_indexed(bounds, 4, &[1..2], ids.clone(), &[], |i| {
+                let (p, uv, _) = vertex(i);
+                (p, uv, Color::rgba(50, 40, 30, 255))
+            })
+            .unwrap();
+        assert_eq!(span, bounds);
+        assert!(std::ptr::eq(
+            first.0.vertices.as_slice(),
+            tinted.0.vertices.as_slice()
+        ));
+        assert!(std::ptr::eq(
+            first.0.indices.as_slice(),
+            tinted.0.indices.as_slice()
+        ));
+        assert!(!std::ptr::eq(
+            first.0.colors.as_slice(),
+            tinted.0.colors.as_slice()
+        ));
+        let changed = Arc::new(vec![0, 2, 1, 2, 1, 3]);
+        let (indexed, _) = tinted
+            .patch_indexed(span, 4, &[], changed.clone(), &[2..3, 1..2], vertex)
+            .unwrap();
+        assert!(std::ptr::eq(
+            indexed.0.indices.as_slice(),
+            changed.as_slice()
+        ));
+        assert!(std::ptr::eq(
+            indexed.0.colors.as_slice(),
+            tinted.0.colors.as_slice()
+        ));
+        assert!(std::ptr::eq(
+            indexed.0.vertices.as_slice(),
+            tinted.0.vertices.as_slice()
+        ));
+        let (moved, _) = indexed
+            .patch_indexed(span, 4, &[2..3], changed.clone(), &[], |i| {
+                let (_, uv, c) = vertex(i);
+                ([5., 18.], uv, c)
+            })
+            .unwrap();
+        assert!(std::ptr::eq(
+            indexed.0.indices.as_slice(),
+            moved.0.indices.as_slice()
+        ));
+        assert!(std::ptr::eq(
+            indexed.0.colors.as_slice(),
+            moved.0.colors.as_slice()
+        ));
+        assert!(!std::ptr::eq(
+            indexed.0.vertices.as_slice(),
+            moved.0.vertices.as_slice()
+        ));
+        assert!(
+            first
+                .patch_indexed(bounds, 4, &[], changed.clone(), &[], vertex)
+                .is_none()
+        );
+        assert!(
+            first
+                .patch_indexed(bounds, 4, &[], Arc::new((*ids).clone()), &[], vertex)
+                .is_some()
+        );
+        assert!(
+            first
+                .patch_indexed(bounds, 4, &[], changed, &[2..3], vertex)
+                .is_none()
+        );
+        assert_eq!(first.0.indices.as_slice(), ids.as_slice());
+    }
 
     #[test]
     fn distant_edits_do_not_upload_the_unchanged_middle() {

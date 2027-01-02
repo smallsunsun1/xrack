@@ -441,7 +441,7 @@ fn flat_opaque_rectangles_replay_local_damage_in_paint_order() -> TestResult {
     assert_ne!(initial, recolored);
     assert_eq!(harness.sample.window_geometry_builds, 0);
 
-    let children = Rc::make_mut(&mut scene).children_mut();
+    let mut children = Rc::make_mut(&mut scene).children_mut();
     children[2].write_input("x", Length(19.0));
     children[2].write_input("background", Color(0xd49b51ff));
     children[61].write_input("background", Color(0x719742ff));

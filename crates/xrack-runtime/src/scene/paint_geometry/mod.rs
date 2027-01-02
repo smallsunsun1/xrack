@@ -81,8 +81,10 @@ pub enum PaintGeometryError {
 
 struct Data {
     family: u64,
-    vertices: Vec<PaintVertex>,
-    indices: Vec<u32>,
+    // A range edit never detaches the untouched stream. Keep Vec ownership
+    // to avoid copying caller buffers when publishing the initial snapshot.
+    vertices: Arc<Vec<PaintVertex>>,
+    indices: Arc<Vec<u32>>,
     // CPU preparation is shared even across mounts. Device buffers are
     // owned separately by each renderer and may be evicted independently.
     prepared: OnceLock<updates::Prepared>,
@@ -150,8 +152,8 @@ impl PaintGeometry {
         let counts = (vertices.len(), indices.len());
         Ok(Self(
             Arc::new(Data {
-                vertices,
-                indices,
+                vertices: Arc::new(vertices),
+                indices: Arc::new(indices),
                 prepared: OnceLock::new(),
                 pending: None,
                 family: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -184,7 +186,7 @@ impl PaintGeometry {
         }
         if current != values {
             let data = Arc::make_mut(&mut self.0);
-            data.vertices[start..end].copy_from_slice(values);
+            Arc::make_mut(&mut data.vertices)[start..end].copy_from_slice(values);
             data.modified(true, start..end);
         }
         Ok(())
@@ -219,7 +221,7 @@ impl PaintGeometry {
         }
         if current != values {
             let data = Arc::make_mut(&mut self.0);
-            data.indices[start..end].copy_from_slice(values);
+            Arc::make_mut(&mut data.indices)[start..end].copy_from_slice(values);
             data.modified(false, start..end);
         }
         Ok(())
@@ -273,6 +275,18 @@ impl PaintGeometry {
     pub fn indices(&self) -> &[u32] {
         &self.0.indices
     }
+    /// Indexed painters can retain the validated buffer without repacking it.
+    #[doc(hidden)]
+    pub fn shared_indices(&self) -> Arc<Vec<u32>> {
+        self.0.indices.clone()
+    }
+
+    pub fn shares_vertices_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.vertices, &other.0.vertices)
+    }
+    pub fn shares_indices_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.indices, &other.0.indices)
+    }
 
     pub fn shares_storage_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -296,6 +310,28 @@ mod tests {
             PaintVertex::new(10., 0.),
             PaintVertex::new(0., 10.),
         ]
+    }
+
+    #[test]
+    fn vertex_and_index_edits_detach_only_their_own_stream() {
+        let mut mesh = PaintGeometry::new(vertices(), vec![0, 1, 2]).unwrap();
+        let first = mesh.clone();
+        mesh.update_vertices(0, &[PaintVertex::new(9., 10.)])
+            .unwrap();
+        assert!(!first.shares_vertices_with(&mesh));
+        assert!(first.shares_indices_with(&mesh));
+        let next = mesh.clone();
+        mesh.update_indices(0, &[1, 0]).unwrap();
+        assert!(next.shares_vertices_with(&mesh));
+        assert!(!next.shares_indices_with(&mesh));
+        assert_eq!(first.indices(), &[0, 1, 2]);
+        assert_eq!(next.indices(), &[0, 1, 2]);
+        assert_eq!(mesh.indices(), &[1, 0, 2]);
+        let part = mesh.clone();
+        mesh.update_indices(1, &[0]).unwrap();
+        assert!(part.shares_storage_with(&mesh));
+        assert!(mesh.update_indices(1, &[42]).is_err());
+        assert!(part.shares_storage_with(&mesh));
     }
 
     #[test]

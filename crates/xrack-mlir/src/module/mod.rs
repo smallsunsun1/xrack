@@ -17,6 +17,15 @@ const MEDIA_SOURCE_FILE: &str = "xr.media_source_file";
 const HOST_STORAGE: &str = "xr.host_storage";
 
 pub mod builder;
+mod component_passes;
+pub use component_passes::ComponentPassCache;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pipeline {
+    Full,
+    Components,
+    Planning,
+}
 
 struct Context(ffi::MlirContext);
 
@@ -49,11 +58,17 @@ impl Drop for PassManager {
     }
 }
 
+pub(crate) type CheckedBodies =
+    Rc<std::collections::BTreeMap<String, xrack_ir::semantic::CheckedComponent>>;
+
 /// An owned MLIR module. Read-only handles borrow it and cannot survive a pass run.
 pub struct Module {
     raw: ffi::MlirModule,
     context: Rc<Context>,
     verified: Cell<bool>,
+    // Exact frontend identities for a freshly lowered module in this context.
+    // Arbitrary MLIR rewrites, parsing and bytecode transfers cannot carry them.
+    pub(crate) lowered: Cell<Option<CheckedBodies>>,
     visual_cache_plan: bool,
     _retained_bytecode: Option<Vec<u8>>,
 }
@@ -78,6 +93,23 @@ impl OptimizationCache {
     }
 
     pub fn optimize(&mut self, module: Module) -> Result<Module, String> {
+        self.optimize_with(module, |module| module.run_pipeline(false, None))
+    }
+
+    pub fn optimize_components(
+        &mut self,
+        module: Module,
+        passes: &mut ComponentPassCache,
+    ) -> Result<Module, String> {
+        passes.reset();
+        self.optimize_with(module, |module| passes.optimize(module))
+    }
+
+    fn optimize_with(
+        &mut self,
+        module: Module,
+        optimize: impl FnOnce(Module) -> Result<Module, String>,
+    ) -> Result<Module, String> {
         self.hit = false;
         let key = module.prepare_transfer()?.bytecode;
         if let Some((previous, ir)) = &self.entry
@@ -86,7 +118,7 @@ impl OptimizationCache {
             self.hit = true;
             return ir.clone().open();
         }
-        let optimized = module.run_pipeline(false, None)?;
+        let optimized = optimize(module)?;
         self.entry = Some((key, optimized.prepare_transfer()?));
         Ok(optimized)
     }
@@ -126,6 +158,11 @@ impl Drop for Module {
 }
 
 impl Module {
+    fn invalidate_source(&self) {
+        self.verified.set(false);
+        self.lowered.take();
+    }
+
     pub(crate) fn empty() -> Self {
         Self::in_context(Rc::new(Context::new()))
     }
@@ -142,6 +179,7 @@ impl Module {
             verified: Cell::new(false),
             visual_cache_plan: false,
             _retained_bytecode: None,
+            lowered: Cell::default(),
         }
     }
 
@@ -160,6 +198,7 @@ impl Module {
             verified: Cell::new(false),
             visual_cache_plan: false,
             _retained_bytecode: None,
+            lowered: Cell::default(),
         }
     }
 
@@ -175,7 +214,7 @@ impl Module {
     }
 
     pub(crate) fn builder_handles(&mut self) -> (ffi::MlirContext, ffi::MlirBlock) {
-        self.verified.set(false);
+        self.invalidate_source();
         (self.context.0, unsafe { ffi::mlirModuleGetBody(self.raw) })
     }
 
@@ -200,6 +239,7 @@ impl Module {
             verified: Cell::new(false),
             visual_cache_plan: false,
             _retained_bytecode: None,
+            lowered: Cell::default(),
         })
     }
 
@@ -263,7 +303,7 @@ impl Module {
                 .map(|op| (op, "root".to_owned()))
                 .chain(generated)
             {
-                self.verified.set(false);
+                self.invalidate_source();
                 let selector = op
                     .children()
                     .find(|child| child.kind() == OperationKind::StateSelect);
@@ -326,13 +366,27 @@ impl Module {
         report: Option<&mut Vec<u8>>,
     ) -> Result<Self, String> {
         self.verify()?;
-        self.verified.set(false);
+        self.run_passes(Pipeline::Full, verify_each, report)?;
+        self.finish_pipeline()
+    }
+
+    fn run_passes(
+        &mut self,
+        stage: Pipeline,
+        verify_each: bool,
+        report: Option<&mut Vec<u8>>,
+    ) -> Result<(), String> {
+        self.invalidate_source();
         capture_diagnostics(&self.context, || {
             let manager = PassManager(unsafe { ffi::mlirPassManagerCreate(self.context.0) });
             // The operation, manager and dialect all belong to this context.
             unsafe {
                 ffi::mlirPassManagerEnableVerifier(manager.0, verify_each);
-                ffi::xrackMlirAddPipeline(manager.0);
+                match stage {
+                    Pipeline::Full => ffi::xrackMlirAddPipeline(manager.0),
+                    Pipeline::Components => ffi::xrackMlirAddComponentPipeline(manager.0),
+                    Pipeline::Planning => ffi::xrackMlirAddPlanningPipeline(manager.0),
+                }
                 // The manager and its synchronous instrumentation are dropped
                 // before this exclusive output buffer leaves the closure.
                 if let Some(output) = report {
@@ -346,15 +400,19 @@ impl Module {
                 }
                 // Iteration retains full input and output verification, but
                 // avoids verifying every intermediate representation.
-                if (!verify_each
-                    && !ffi::mlirOperationVerify(ffi::mlirModuleGetOperation(self.raw)))
-                    || !ffi::xrackMlirVerifyModule(self.raw)
+                if stage != Pipeline::Components
+                    && ((!verify_each
+                        && !ffi::mlirOperationVerify(ffi::mlirModuleGetOperation(self.raw)))
+                        || !ffi::xrackMlirVerifyModule(self.raw))
                 {
                     return Err("optimized XR module verification failed");
                 }
             }
             Ok(())
-        })?;
+        })
+    }
+
+    fn finish_pipeline(mut self) -> Result<Self, String> {
         crate::visual::verify_element_interfaces(&self)?;
         self.verified.set(true);
         self.visual_cache_plan = true;
@@ -390,7 +448,7 @@ impl Module {
             Ok(())
         }
 
-        self.verified.set(false);
+        self.invalidate_source();
         for op in self.operations() {
             visit(op, &mut visitor)?;
         }
@@ -402,9 +460,26 @@ impl Module {
         self,
         mut load: impl FnMut(OperationRef<'_>) -> Result<String, String>,
     ) -> Result<Self, String> {
+        let verified = self.verified.get();
+        let mut lowered = self.lowered.take();
+        let mut modified = false;
         self.visit_operations(|op| {
             if op.kind() == OperationKind::TextFile && op.attribute("contents").is_none() {
                 let contents = load(op)?;
+                modified = true;
+                // Embedded bytes are external to semantic analysis. Exclude
+                // just this body from identity-based reuse, even if its text
+                // changed in a request that failed before running passes.
+                if let Some(bodies) = &mut lowered {
+                    let owner = std::iter::successors(op.parent(), |op| op.parent())
+                        .find(|op| op.kind() == OperationKind::Component)
+                        .and_then(|op| op.attribute("sym_name"));
+                    if let Some(name) = owner {
+                        Rc::make_mut(bodies).remove(name);
+                    } else {
+                        lowered = None;
+                    }
+                }
                 // The consumed module owns the context and every text-file operation.
                 unsafe {
                     let value = ffi::mlirStringAttrGet(self.context.0, string_ref(&contents));
@@ -417,6 +492,10 @@ impl Module {
             }
             Ok(())
         })?;
+        if !modified {
+            self.verified.set(verified);
+        }
+        self.lowered.set(lowered);
         Ok(self)
     }
 
@@ -476,6 +555,7 @@ impl Module {
     /// A host write is observable even when there is no assignment in source.
     /// This does not change XRack visibility, types or binding semantics.
     pub fn with_host_storage(self, component: &str, fields: &[&str]) -> Result<Self, String> {
+        self.invalidate_source();
         let owner = self
             .operations()
             .find(|op| {
@@ -780,6 +860,29 @@ impl<'m> OperationRef<'m> {
             raw,
             owner: PhantomData,
         })
+    }
+
+    /// Both hosts use lazy equality validation for immutable scalar results.
+    /// Models and resources can change behind a stable handle. A literal has
+    /// no sources and therefore never needs an additional refresh callback.
+    pub fn compares_formula_result(self, ty: &Type) -> bool {
+        self.kind() == OperationKind::Property
+            && self.attribute("mode") == Some("formula")
+            && self.attribute("alias") != Some("true")
+            && matches!(
+                ty,
+                Type::Int
+                    | Type::Bool
+                    | Type::Float
+                    | Type::Length
+                    | Type::Percent
+                    | Type::Color
+                    | Type::String
+            )
+            && self
+                .operand(0)
+                .and_then(ValueRef::defining_operation)
+                .is_some_and(|op| op.kind() != OperationKind::Literal)
     }
 
     /// The host may checkpoint this field through its private adapter.

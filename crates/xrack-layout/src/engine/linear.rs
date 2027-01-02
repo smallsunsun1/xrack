@@ -296,14 +296,50 @@ pub struct IntrinsicMeasurements {
     rows: HashMap<RowKey, RowMeasurements>,
     frame_metrics: HashMap<FrameMeasureKey, FrameMeasurement>,
     retained: RetainedMeasurements,
+    lines: Vec<LineSnapshot>,
+    pub(super) grids: super::grid::GridCache,
+    pub(super) anchors: Vec<super::anchors::AxisSnapshot>,
+    pub(super) constraints: ConstraintStats,
     frame_fonts: [usize; 2],
     frame: u64,
     admission_limited: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConstraintStats {
+    pub linear_reused: usize,
+    pub linear_solved: usize,
+    pub grid_reused: usize,
+    pub grid_solved: usize,
+    pub anchor_reused: usize,
+    pub anchor_solved: usize,
+}
+
 impl IntrinsicMeasurements {
+    pub fn constraint_stats(&self) -> ConstraintStats {
+        self.constraints
+    }
+
+    pub(super) fn retains_constraints(&self) -> bool {
+        self.retained.typography.strong_count() != 0
+    }
+
+    fn clear_constraints(&mut self) {
+        self.lines.clear();
+        self.grids = Default::default();
+        self.anchors.clear();
+    }
+
     pub(crate) fn start_layout(&mut self, revision: Option<std::rc::Rc<()>>) {
         self.begin_frame();
+        if revision.as_ref().is_none_or(|rev| {
+            !self
+                .retained
+                .typography
+                .ptr_eq(&std::rc::Rc::downgrade(rev))
+        }) {
+            self.clear_constraints();
+        }
         self.retained.begin(revision, self.frame);
     }
     pub(crate) fn begin_frame(&mut self) {
@@ -320,6 +356,7 @@ impl IntrinsicMeasurements {
         if self.frame_fonts != fonts {
             self.frame_metrics.clear();
             self.retained.entries.clear();
+            self.clear_constraints();
             self.frame_fonts = fonts;
         }
     }
@@ -651,7 +688,7 @@ pub(crate) fn measure_with_width(
     metrics
 }
 
-fn stable_measurement(node: &Node) -> bool {
+pub(super) fn stable_measurement(node: &Node) -> bool {
     if node.row_key.is_some() || node.list_view().metrics.is_some() {
         return false;
     }
@@ -1060,12 +1097,82 @@ pub(crate) fn cross_geometry(
     }
 }
 
+#[derive(Clone, Copy)]
 struct Item {
     index: usize,
     order: i64,
     main: AxisInfo,
     cross: AxisInfo,
     cross_alignment: CrossAxisAlignment,
+}
+
+// The fit and flow order are resolved every time. A stable sibling can
+// keep its measured contribution, including the width used to wrap text.
+struct LineSnapshot {
+    axis: Axis,
+    available: Size,
+    alignment: LayoutAlignment,
+    cross: CrossAxisAlignment,
+    items: Vec<(SharedNodeIdentity, Option<Item>)>,
+}
+
+impl LineSnapshot {
+    fn take(
+        node: &Node,
+        axis: Axis,
+        available: Size,
+        alignment: LayoutAlignment,
+        cross: CrossAxisAlignment,
+        text: &mut impl TextMeasurer,
+    ) -> Option<Self> {
+        let children = &node.children;
+        if !matches!(
+            node.kind,
+            ItemKind::HorizontalLayout | ItemKind::VerticalLayout
+        ) || !(8..=4096).contains(&children.len())
+        {
+            return None;
+        }
+        let cache = text.intrinsic_measurements()?;
+        if !cache.retains_constraints() {
+            return None;
+        }
+        let lines = &mut cache.lines;
+        let prior = lines.iter().rposition(|entry| {
+            entry.axis == axis
+                && entry.available == available
+                && entry.alignment == alignment
+                && entry.cross == cross
+                && entry.items.len() == children.len()
+                && [0, children.len() / 2, children.len() - 1]
+                    .into_iter()
+                    .any(|i| entry.items[i].0.matches(&children[i]))
+        });
+        Some(match prior {
+            Some(i) => lines.swap_remove(i),
+            None => Self {
+                axis,
+                available,
+                alignment,
+                cross,
+                items: Vec::with_capacity(children.len()),
+            },
+        })
+    }
+
+    fn store(self, text: &mut impl TextMeasurer, reused: usize) {
+        let Some(cache) = text.intrinsic_measurements() else {
+            return;
+        };
+        cache.constraints.linear_reused += reused;
+        cache.constraints.linear_solved += self.items.len() - reused;
+        let lines = &mut cache.lines;
+        let mut count = lines.iter().map(|line| line.items.len()).sum::<usize>();
+        while lines.len() >= 16 || count + self.items.len() > 4096 {
+            count -= lines.remove(0).items.len();
+        }
+        lines.push(self);
+    }
 }
 
 fn main_info(
@@ -1223,38 +1330,69 @@ pub(crate) fn children(
     let legacy = legacy_box(node.kind);
     let cross_properties = axis.other().properties();
 
-    let mut items = Vec::new();
+    let mut line = LineSnapshot::take(node, axis, available, alignment, default_cross, text);
+    let mut reused = 0;
+    let mut items = Vec::with_capacity(node.children.len());
     for (index, child) in node.children.iter().enumerate() {
-        if !linear_child(node, child) {
+        if let Some((source, item)) = line.as_ref().and_then(|cache| cache.items.get(index))
+            && source.matches(child)
+        {
+            if let Some(item) = item {
+                items.push(*item);
+            }
+            reused += 1;
             continue;
         }
-        let metrics = measure(child, available, text);
-        let mut main = metrics.along(axis);
-        let mut cross = metrics.along(axis.other());
-        let cross_alignment = match cross_alignment(child, Prop::CROSS_AXIS_SELF_ALIGNMENT) {
-            CrossAxisAlignment::Auto => default_cross,
-            value => value,
-        };
-        if legacy
-            && !cross_properties[..4]
-                .iter()
-                .any(|&id| child.properties.contains_key(id))
-        {
-            cross = AxisInfo::flexible(cross.preferred);
-        }
-        if matches!(axis, Axis::Vertical) {
-            let (_, width) = cross_geometry(cross, cross_alignment, cross_available);
-            if width != available.width {
-                main = measure_with_width(child, available, Some(width), text).along(axis);
+        let item = (|| {
+            if !linear_child(node, child) {
+                return None;
+            }
+            let metrics = measure(child, available, text);
+            let mut main = metrics.along(axis);
+            let mut cross = metrics.along(axis.other());
+            let cross_alignment = match cross_alignment(child, Prop::CROSS_AXIS_SELF_ALIGNMENT) {
+                CrossAxisAlignment::Auto => default_cross,
+                value => value,
+            };
+            if legacy
+                && !cross_properties[..4]
+                    .iter()
+                    .any(|&id| child.properties.contains_key(id))
+            {
+                cross = AxisInfo::flexible(cross.preferred);
+            }
+            if matches!(axis, Axis::Vertical) {
+                let (_, width) = cross_geometry(cross, cross_alignment, cross_available);
+                if width != available.width {
+                    main = measure_with_width(child, available, Some(width), text).along(axis);
+                }
+            }
+            Some(Item {
+                index,
+                order: item_order(node, child),
+                main: main_info(child, axis, alignment, legacy, main),
+                cross,
+                cross_alignment,
+            })
+        })();
+        if let Some(cache) = &mut line {
+            if stable_measurement(child) {
+                let entry = (child.snapshot_identity(), item);
+                if index == cache.items.len() {
+                    cache.items.push(entry);
+                } else {
+                    cache.items[index] = entry;
+                }
+            } else {
+                line = None;
             }
         }
-        items.push(Item {
-            index,
-            order: item_order(node, child),
-            main: main_info(child, axis, alignment, legacy, main),
-            cross,
-            cross_alignment,
-        });
+        if let Some(item) = item {
+            items.push(item);
+        }
+    }
+    if let Some(cache) = line {
+        cache.store(text, reused);
     }
     items.sort_by_key(|item| item.order);
     let mut result = vec![Rect::new(inner.x, inner.y, 0.0, 0.0); node.children.len()];

@@ -8,19 +8,19 @@ pub(crate) fn has_anchors(node: &Node) -> bool {
     node.properties.has_anchors()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Target {
     Parent,
     Sibling(usize),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Line {
     target: Target,
     fraction: Option<f32>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Constraints {
     start: Option<Line>,
     end: Option<Line>,
@@ -201,6 +201,56 @@ pub(crate) fn apply(
     );
 }
 
+pub(super) struct AxisSnapshot {
+    axis: Axis,
+    content: Rect,
+    sources: Vec<xrack_runtime::SharedNodeIdentity>,
+    inputs: Vec<Rect>,
+    output: Vec<Rect>,
+    lines: Vec<Constraints>,
+    order: Vec<usize>,
+}
+
+impl Constraints {
+    fn siblings(self) -> impl Iterator<Item = usize> {
+        [self.start, self.end, self.center, self.baseline]
+            .into_iter()
+            .flatten()
+            .filter_map(|line| match line.target {
+                Target::Sibling(index) => Some(index),
+                Target::Parent => None,
+            })
+    }
+}
+
+fn dependency_order(constraints: &[Constraints]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(constraints.len());
+    let mut dependents = vec![Vec::new(); constraints.len()];
+    let mut pending = vec![0; constraints.len()];
+    let mut ready = Vec::with_capacity(constraints.len());
+    for (index, lines) in constraints.iter().enumerate() {
+        for sibling in lines.siblings() {
+            dependents[sibling].push(index);
+            pending[index] += 1;
+        }
+        if pending[index] == 0 {
+            ready.push(index);
+        }
+    }
+    // Resolve each axis in dependency order. Cycles and their dependents keep
+    // the regular absolute placement on that axis.
+    while let Some(index) = ready.pop() {
+        order.push(index);
+        for &dependent in &dependents[index] {
+            pending[dependent] -= 1;
+            if pending[dependent] == 0 {
+                ready.push(dependent);
+            }
+        }
+    }
+    order
+}
+
 fn resolve_axis(
     axis: Axis,
     children: &[Node],
@@ -221,27 +271,54 @@ fn resolve_axis(
             }
         })
         .collect();
-    let mut dependents = vec![Vec::new(); children.len()];
-    let mut pending = vec![0; children.len()];
-    let mut ready = Vec::with_capacity(children.len());
-    for (index, lines) in constraints.iter().enumerate() {
-        for line in [lines.start, lines.end, lines.center, lines.baseline]
-            .into_iter()
-            .flatten()
-        {
-            if let Target::Sibling(sibling) = line.target {
-                dependents[sibling].push(index);
-                pending[index] += 1;
+
+    let cacheable = (4..=4096).contains(&children.len())
+        && text
+            .intrinsic_measurements()
+            .is_some_and(|cache| cache.retains_constraints())
+        && children.iter().all(crate::linear::stable_measurement);
+    let previous = if cacheable {
+        text.intrinsic_measurements().and_then(|cache| {
+            let entries = &mut cache.anchors;
+            let i = entries.iter().rposition(|entry| {
+                entry.axis == axis
+                    && entry.content == content
+                    && entry.lines == constraints
+                    && [0, children.len() / 2, children.len() - 1]
+                        .iter()
+                        .any(|&k| entry.sources[k].matches(&children[k]))
+            })?;
+            Some(entries.swap_remove(i))
+        })
+    } else {
+        None
+    };
+    let mut order = previous
+        .as_ref()
+        .map_or_else(|| dependency_order(&constraints), |_| Vec::new());
+    let inputs = cacheable.then(|| rects.to_vec());
+    let mut dirty = previous.as_ref().map(|prior| {
+        children
+            .iter()
+            .enumerate()
+            .map(|(i, node)| !prior.sources[i].matches(node) || prior.inputs[i] != rects[i])
+            .collect::<Vec<_>>()
+    });
+    let mut reused = 0;
+    for &index in previous.as_ref().map_or(&order, |p| &p.order) {
+        let lines = constraints[index];
+        if let (Some(prior), Some(dirty)) = (&previous, &mut dirty) {
+            dirty[index] |= lines.siblings().any(|sibling| dirty[sibling]);
+            if !dirty[index] {
+                let (origin, size) = axis.interval(prior.output[index]);
+                axis.set_interval(&mut rects[index], origin, size);
+                if lines != Constraints::default() {
+                    on_resolved(index);
+                }
+                reused += 1;
+                continue;
             }
         }
-        if pending[index] == 0 {
-            ready.push(index);
-        }
-    }
-    // Resolve each axis in dependency order. Cycles and their dependents keep
-    // the regular absolute placement on that axis.
-    while let Some(index) = ready.pop() {
-        let lines = constraints[index];
         let child = &children[index];
         let mut coordinate = |line: Line| {
             let rect = match line.target {
@@ -306,11 +383,31 @@ fn resolve_axis(
             axis.set_interval(&mut rects[index], origin, size);
             on_resolved(index);
         }
-        for &dependent in &dependents[index] {
-            pending[dependent] -= 1;
-            if pending[dependent] == 0 {
-                ready.push(dependent);
-            }
+    }
+    if let Some(inputs) = inputs
+        && let Some(cache) = text.intrinsic_measurements()
+    {
+        if let Some(prior) = previous {
+            order = prior.order;
         }
+        cache.constraints.anchor_reused += reused;
+        cache.constraints.anchor_solved += order.len() - reused;
+        let mut used = cache
+            .anchors
+            .iter()
+            .map(|entry| entry.sources.len())
+            .sum::<usize>();
+        while cache.anchors.len() >= 32 || used + children.len() > 8192 {
+            used -= cache.anchors.remove(0).sources.len();
+        }
+        cache.anchors.push(AxisSnapshot {
+            axis,
+            content,
+            inputs,
+            lines: constraints,
+            order,
+            output: rects.to_vec(),
+            sources: children.iter().map(Node::snapshot_identity).collect(),
+        });
     }
 }
