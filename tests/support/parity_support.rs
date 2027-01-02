@@ -141,8 +141,12 @@ impl<C: Component> ParityHarness<C> {
             ),
         ] {
             let item = ItemRef {
-                node: scene.at_path(&path).unwrap(),
-                layout: layout.at_path(&path).unwrap(),
+                node: scene
+                    .at_path(&path)
+                    .unwrap_or_else(|| panic!("missing node for {id} at {path:?}")),
+                layout: layout
+                    .at_path(&path)
+                    .unwrap_or_else(|| panic!("missing layout for {id} at {path:?}")),
             };
             let mut cache = ItemPaintCache::default();
             for warm in [false, true] {

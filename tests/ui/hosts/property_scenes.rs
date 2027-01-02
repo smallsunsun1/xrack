@@ -72,12 +72,16 @@ fn collect(ui: &mut dyn Component) -> [Rc<Node>; 4] {
 }
 
 pub fn snapshots() -> [[Rc<Node>; 4]; 3] {
-    let doc = xrack_compiler::parse(include_str!("behavior.xr")).unwrap();
-    let ir = xrack_compiler::lower(&doc, "behavior.xr").unwrap();
-    let program = xrack_interpreter::Program::from_module(&ir).unwrap();
+    let doc = xrack_compiler::parse(include_str!("behavior.xr"))
+        .unwrap_or_else(|e| panic!("failed to parse behavior.xr: {e:?}"));
+    let ir = xrack_compiler::lower(&doc, "behavior.xr")
+        .unwrap_or_else(|e| panic!("failed to lower behavior.xr: {e:?}"));
+    let mut interpreted = xrack_interpreter::Program::from_module(&ir)
+        .and_then(|program| program.create("PropertyScene"))
+        .unwrap_or_else(|e| panic!("failed to create PropertyScene: {e:?}"));
     [
         collect(&mut host_behavior_ui::PropertyScene::new()),
-        collect(&mut program.create("PropertyScene").unwrap()),
+        collect(&mut interpreted),
         collect(&mut native()),
     ]
 }

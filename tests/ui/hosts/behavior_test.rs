@@ -151,7 +151,7 @@ fn native() -> App {
 fn log(scene: &Node) -> &str {
     scene
         .find("audit")
-        .unwrap()
+        .unwrap_or_else(|| panic!("missing audit label in control fixture"))
         .text("text")
         .unwrap_or_default()
 }
@@ -248,22 +248,23 @@ fn native_controls() {
     exercise(&mut native());
 }
 
-fn native_typed() -> App {
+fn native_typed() -> Result<App, &'static str> {
     use xrack::ui::{
         Calendar, Dialog, SwipeContent, SwipeDelegate, SwipeLeft, TimePicker, Tumbler,
     };
     use xrack::{Date, SwipeSide, Time};
-    let appointment = State::new(Time::new(7, 24, 0).unwrap());
-    let day = State::new(Date::new(2024, 2, 29).unwrap());
-    let month = State::new(Date::new(2024, 2, 1).unwrap());
+    let appointment = State::new(Time::new(7, 24, 0).ok_or("invalid appointment time")?);
+    let day = State::new(Date::new(2024, 2, 29).ok_or("invalid leap day")?);
+    let month = State::new(Date::new(2024, 2, 1).ok_or("invalid initial month")?);
     let wheel = State::new(0i64);
     let revealed = State::new(SwipeSide::Closed);
     let query = State::new(String::new());
     let live = State::new(true);
     let showing = State::new(true);
     let trace = State::new(String::new());
-    let note = State::new(xrack::StyledText::from_markdown("Seed").unwrap());
-    app(move || {
+    let note =
+        State::new(xrack::StyledText::from_markdown("Seed").map_err(|_| "invalid initial note")?);
+    Ok(app(move || {
         let current_month = month.clone();
         let live_control = live.clone();
         let (applied, accepted) = (showing.clone(), showing.clone());
@@ -336,25 +337,25 @@ fn native_typed() -> App {
                     .on_styled_edited(trace.handler(|s, _| s.push('R')))
                     .on_edited(trace.handler(|s, _| s.push('E'))),
             )
-    })
+    }))
 }
 
-fn exercise_typed(ui: &mut dyn Component) {
+fn exercise_typed(ui: &mut dyn Component) -> Result<(), &'static str> {
     use xrack::{CalendarAction, Date, DialogCommand, DialogRole, SwipeSide, Tumbler};
     let scene = ui.render();
-    let hours = Tumbler::from_node(scene.at_path(&[0, 0]).unwrap());
-    assert!(ui.control_at(&scene, &[0, 0], hours.select(8).unwrap()));
-    assert!(!ui.control_at(&scene, &[0, 0], hours.select(9).unwrap()));
+    let hours = Tumbler::from_node(scene.at_path(&[0, 0]).ok_or("missing hour tumbler")?);
+    assert!(ui.control_at(&scene, &[0, 0], hours.select(8).ok_or("missing hour 8")?));
+    assert!(!ui.control_at(&scene, &[0, 0], hours.select(9).ok_or("missing hour 9")?));
     let scene = ui.render();
     assert_eq!(log(&scene), "T");
-    let date = Date::new(2024, 3, 9).unwrap();
+    let date = Date::new(2024, 3, 9).ok_or("invalid selected date")?;
     assert!(ui.control_at(&scene, &[1], Action::Calendar(CalendarAction::Select(date))));
     assert!(!ui.control_at(&scene, &[1], Action::Calendar(CalendarAction::Select(date))));
     let scene = ui.render();
     assert_eq!(log(&scene), "TCM");
-    let row = Tumbler::from_node(scene.at_path(&[2]).unwrap())
+    let row = Tumbler::from_node(scene.at_path(&[2]).ok_or("missing row tumbler")?)
         .select(2)
-        .unwrap();
+        .ok_or("missing tumbler row 2")?;
     assert!(ui.control_at(&scene, &[2], row));
     let scene = ui.render();
     assert_eq!(log(&scene), "TCMW");
@@ -382,31 +383,35 @@ fn exercise_typed(ui: &mut dyn Component) {
     assert_eq!(log(&original), "TCMWQSFPA");
 
     use xrack::{RoutedEvent, StyledText};
-    let strong = StyledText::from_markdown("**Seed**").unwrap();
+    let strong = StyledText::from_markdown("**Seed**").map_err(|_| "invalid formatted note")?;
     assert_eq!(
-        original.children[7].editable_styled_text().unwrap().text(),
+        original.children[7]
+            .editable_styled_text()
+            .ok_or("missing editable note")?
+            .text(),
         strong.text()
     );
     assert!(RoutedEvent::EditStyled(&strong).deliver_input(ui, &original, &[7]));
     let formatted = ui.render();
     assert_eq!(log(&formatted), "TCMWQSFPAR");
-    let changed = StyledText::from_markdown("New").unwrap();
+    let changed = StyledText::from_markdown("New").map_err(|_| "invalid updated note")?;
     // Equal visible text cannot make a stale edit valid after a formatting change.
     assert!(!RoutedEvent::EditStyled(&changed).deliver_input(ui, &original, &[7]));
     assert!(RoutedEvent::EditStyled(&changed).deliver_input(ui, &formatted, &[7]));
     let scene = ui.render();
     assert_eq!(scene.children[7].editable_styled_text(), Some(&changed));
     assert_eq!(log(&scene), "TCMWQSFPARRE");
+    Ok(())
 }
 
 #[test]
-fn typed_notifications_in_all_three_hosts() {
+fn typed_notifications_in_all_three_hosts() -> Result<(), &'static str> {
     let doc = xrack_compiler::parse(include_str!("behavior.xr")).unwrap();
     let ir = xrack_compiler::lower(&doc, "behavior.xr").unwrap();
     let program = xrack_interpreter::Program::from_module(&ir).unwrap();
-    exercise_typed(&mut host_behavior_ui::TypedControls::new());
-    exercise_typed(&mut program.create("TypedControls").unwrap());
-    exercise_typed(&mut native_typed());
+    exercise_typed(&mut host_behavior_ui::TypedControls::new())?;
+    exercise_typed(&mut program.create("TypedControls").unwrap())?;
+    exercise_typed(&mut native_typed()?)
 }
 
 mod property_scenes;
