@@ -959,7 +959,7 @@ fn fractional_rectangles_share_the_transient_opacity_atlas() {
 
     let mut scene = Node::new("Window", None);
     scene.write_input("background", Color(0x314567ff));
-    for index in 0..12 {
+    for index in 0u32..12 {
         let mut rectangle = Node::new("Rectangle", None);
         for (name, value) in [
             ("x", 12.125 + f64::from(index % 4) * 22.25),
@@ -987,7 +987,7 @@ fn fractional_rectangles_share_the_transient_opacity_atlas() {
         viewport.write_input(name, Length(value));
     }
     viewport.write_input("clip", true);
-    viewport.set_children(scene.children.clone());
+    assert!(viewport.set_children(scene.children.as_slice().to_vec()));
     clipped.push_child(viewport);
     for scale in [1.0, 1.25, 2.0, 3.0] {
         let mut renderer = test_renderer().unwrap();

@@ -3038,7 +3038,7 @@ fn canvas_named_texture_keeps_its_local_viewport_outside_window_clips()
         for mut scene in [aot.render(), dynamic.try_render()?.as_ref().clone()] {
             let parent = scene
                 .children_mut()
-                .first_mut()
+                .get_mut(0)
                 .ok_or("missing parent of Canvas source")?;
             parent.write_input("y", Length(y));
             parent.write_input("clip", true);
